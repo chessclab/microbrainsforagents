@@ -6,6 +6,7 @@ import base64
 import importlib.util
 import io
 import json
+import os
 import sys
 import threading
 import time
@@ -366,6 +367,24 @@ def test_powershell_analyze_shell_no_re_split_deprecation_warning():
     assert res["is_safe"] is True
     re_warnings = [w for w in caught if issubclass(w.category, DeprecationWarning) and "maxsplit" in str(w.message)]
     assert not re_warnings
+
+
+def test_bare_powershell_cmdlets_use_readonly_policy():
+    safe = (
+        "Get-Date",
+        "Get-Content README.md",
+        "Get-ChildItem | Select-Object Name",
+    )
+    for command in safe:
+        result = analyze_shell_command(command)
+        assert result["is_safe"] is True, (command, result)
+        if os.name == "nt":
+            assert result["allowlisted"] is True, (command, result)
+
+    if os.name == "nt":
+        for command in ("Remove-Item -Recurse", "Invoke-Expression 'Get-Date'"):
+            result = analyze_shell_command(command)
+            assert result["is_safe"] is False, (command, result)
 
 
 def test_hermes_host_env_var_recognized(monkeypatch, capsys):

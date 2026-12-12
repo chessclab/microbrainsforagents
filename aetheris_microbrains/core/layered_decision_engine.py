@@ -4647,6 +4647,28 @@ def analyze_shell_command(cmd_str: Optional[str], policy: Optional[PolicyConfig]
                 sensitive_env_access = True
             for e_var in ps_extra.get("sensitive_env_vars") or ():
                 sensitive_env_vars.append(e_var)
+        elif os.name == "nt" and exe in (
+            _PS_SAFE_READONLY_CMDLETS
+            | set(_PS_DANGEROUS_CMDLETS)
+            | _PS_MUTATING_CMDLETS
+            | _PS_UNIX_DELEGATED_DESTRUCTIVE
+        ):
+            # Bare PowerShell cmdlets (including each stage of a pipeline) use
+            # the same narrow inspection path as `powershell -Command`. Only
+            # known cmdlets are routed here so hyphenated native executables
+            # (e.g. clang-format) keep their normal classification; unknown
+            # cmdlets still escalate through the generic path below.
+            ps_handled = True
+            ps_extra = {}
+            ps_findings, ps_unrecognized, _ps_safe = _analyze_powershell_invocation(
+                ["-Command", sub], policy=policy, extra=ps_extra
+            )
+            findings.extend(ps_findings)
+            unrecognized.extend(ps_unrecognized)
+            protected_path_reads.extend(ps_extra.get("protected_path_reads") or ())
+            if ps_extra.get("sensitive_env_access"):
+                sensitive_env_access = True
+            sensitive_env_vars.extend(ps_extra.get("sensitive_env_vars") or ())
         if not ps_handled and not _is_command_allowlisted(exe, args, policy=policy):
             unrecognized.append(exe)
 
