@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import ast
-import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -209,7 +207,7 @@ def test_path_escape_protection(tmp_path: Path) -> None:
     assert outside.read_text(encoding="utf-8") == "secret"
 
 
-def test_zero_numpy_dependency() -> None:
+def test_zero_numpy_dependency(numpy_free_import) -> None:
     tx_path = Path(__file__).resolve().parents[1] / "core" / "workspace_tx.py"
     tree = ast.parse(tx_path.read_text(encoding="utf-8"), filename=str(tx_path))
     imported_roots: set[str] = set()
@@ -221,20 +219,11 @@ def test_zero_numpy_dependency() -> None:
             imported_roots.add(node.module.split(".")[0])
     assert "numpy" not in imported_roots
 
-    repo_root = str(Path(__file__).resolve().parents[2])
-    proc = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            (
-                "import sys; "
-                "import aetheris_microbrains.core.workspace_tx; "
-                "assert 'numpy' not in sys.modules, 'numpy was imported'"
-            ),
-        ],
-        cwd=repo_root,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    proc = numpy_free_import("import aetheris_microbrains.core.workspace_tx")
     assert proc.returncode == 0, proc.stderr or proc.stdout
+
+
+def test_numpy_isolation_check_detects_real_dependency(numpy_free_import) -> None:
+    """Negative control: the isolated check must fail when NumPy is really imported."""
+    proc = numpy_free_import("import numpy")
+    assert proc.returncode != 0

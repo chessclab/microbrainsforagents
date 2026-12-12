@@ -5,7 +5,6 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
-import subprocess
 import sys
 from pathlib import Path
 
@@ -32,23 +31,10 @@ from aetheris_microbrains.hook import (
 from aetheris_microbrains.hook_daemon import evaluate_request
 
 
-def test_lifecycle_engine_imports_without_numpy():
+def test_lifecycle_engine_imports_without_numpy(numpy_free_import):
     """lifecycle_engine must stay pure stdlib so hook startup does not pull in NumPy."""
-    repo_root = Path(__file__).resolve().parents[2]
-    proc = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import sys, aetheris_microbrains.core.lifecycle_engine; "
-            "assert 'numpy' not in sys.modules, 'numpy imported!'; print('OK')",
-        ],
-        cwd=str(repo_root),
-        capture_output=True,
-        text=True,
-        timeout=15,
-    )
+    proc = numpy_free_import("import aetheris_microbrains.core.lifecycle_engine")
     assert proc.returncode == 0, proc.stderr
-    assert "OK" in proc.stdout
 
 
 def test_outcome_classifier_categories():

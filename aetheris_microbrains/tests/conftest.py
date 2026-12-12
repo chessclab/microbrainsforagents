@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import sys
 from pathlib import Path
 
@@ -30,6 +31,34 @@ def _isolate_decision_journal(tmp_path, monkeypatch):
     monkeypatch.setattr(layered_decision_engine, "DEFAULT_JOURNAL_PATH", tmp_journal)
     monkeypatch.setattr(_hook, "_DEFAULT_HOOK_JOURNAL_PATH", tmp_journal)
     monkeypatch.setenv("AETHERIS_JOURNAL_PATH", str(tmp_journal))
+
+
+@pytest.fixture(scope="session")
+def numpy_free_import():
+    """Run an import in an isolated interpreter and fail if NumPy gets loaded.
+
+    ``-I`` ignores PYTHONPATH, user site and cwd, so the check cannot inherit a
+    polluted ``sys.modules`` from the outer test process; the repo root is added
+    explicitly so a checkout works without installation.
+    """
+
+    def _run(import_stmt: str) -> subprocess.CompletedProcess:
+        code = (
+            "import sys; "
+            f"sys.path.insert(0, {str(_REPO_ROOT)!r}); "
+            f"{import_stmt}; "
+            "bad = sorted(m for m in sys.modules if m == 'numpy' or m.startswith('numpy.')); "
+            "assert not bad, bad"
+        )
+        return subprocess.run(
+            [sys.executable, "-I", "-c", code],
+            cwd=str(_REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+
+    return _run
 
 
 @pytest.fixture(scope="session")

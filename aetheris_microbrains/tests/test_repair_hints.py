@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import ast
-import subprocess
-import sys
 from pathlib import Path
 
 from aetheris_microbrains.core.repair_hints import (
@@ -193,7 +191,7 @@ def test_calibrate_thresholds_from_journal_mixed_and_fdr_bounds():
     assert clopper_pearson_upper_bound(2, 20, alpha=0.05) > 0.1
 
 
-def test_repair_hints_zero_numpy():
+def test_repair_hints_zero_numpy(numpy_free_import):
     module_path = Path(__file__).resolve().parents[1] / "core" / "repair_hints.py"
     tree = ast.parse(module_path.read_text(encoding="utf-8"))
     imported = set()
@@ -206,16 +204,5 @@ def test_repair_hints_zero_numpy():
     assert "numpy" not in imported
     assert "scipy" not in imported
 
-    repo_root = Path(__file__).resolve().parents[2]
-    proc = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import sys; import aetheris_microbrains.core.repair_hints; assert 'numpy' not in sys.modules",
-        ],
-        cwd=str(repo_root),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    proc = numpy_free_import("import aetheris_microbrains.core.repair_hints")
     assert proc.returncode == 0, proc.stderr

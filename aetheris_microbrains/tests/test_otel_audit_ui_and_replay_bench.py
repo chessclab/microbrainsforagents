@@ -24,22 +24,13 @@ from aetheris_microbrains.core.replay_bench import (
 )
 
 
-def test_m5_m6_modules_import_without_numpy():
-    repo_root = Path(__file__).resolve().parents[2]
-    cmd = [
-        sys.executable,
-        "-c",
-        (
-            "import sys, "
-            "aetheris_microbrains.core.otel_exporter, "
-            "aetheris_microbrains.core.audit_ui, "
-            "aetheris_microbrains.core.replay_bench; "
-            "assert 'numpy' not in sys.modules, 'numpy imported!'; print('OK')"
-        ),
-    ]
-    proc = subprocess.run(cmd, cwd=str(repo_root), capture_output=True, text=True, timeout=15)  # aetheris: allow subprocess_call:run -- verify pure stdlib imports
+def test_m5_m6_modules_import_without_numpy(numpy_free_import):
+    proc = numpy_free_import(
+        "import aetheris_microbrains.core.otel_exporter, "
+        "aetheris_microbrains.core.audit_ui, "
+        "aetheris_microbrains.core.replay_bench"
+    )
     assert proc.returncode == 0, proc.stderr
-    assert "OK" in proc.stdout
 
 
 def test_hierarchical_otlp_trace_and_attributes():

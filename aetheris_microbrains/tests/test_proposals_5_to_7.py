@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import json
-import subprocess
-import sys
 import threading
 import time
 import urllib.error
@@ -33,25 +31,16 @@ from aetheris_microbrains.pr_gate import (
 )
 
 
-def test_proposals_5_to_7_import_without_numpy():
+def test_proposals_5_to_7_import_without_numpy(numpy_free_import):
     """All Proposals 5-7 modules must remain pure stdlib at module import time."""
-    repo_root = Path(__file__).resolve().parents[2]
-    cmd = [
-        sys.executable,
-        "-c",
-        (
-            "import sys, "
-            "aetheris_microbrains.core.otel_exporter, "
-            "aetheris_microbrains.core.audit_ui, "
-            "aetheris_microbrains.core.packaging_manifest, "
-            "aetheris_microbrains.cli, "
-            "aetheris_microbrains.pr_gate; "
-            "assert 'numpy' not in sys.modules, 'numpy imported!'; print('OK')"
-        ),
-    ]
-    proc = subprocess.run(cmd, cwd=str(repo_root), capture_output=True, text=True, timeout=15)  # aetheris: allow subprocess_call:run -- verify pure stdlib imports
+    proc = numpy_free_import(
+        "import aetheris_microbrains.core.otel_exporter, "
+        "aetheris_microbrains.core.audit_ui, "
+        "aetheris_microbrains.core.packaging_manifest, "
+        "aetheris_microbrains.cli, "
+        "aetheris_microbrains.pr_gate"
+    )
     assert proc.returncode == 0, proc.stderr
-    assert "OK" in proc.stdout
 
 
 def test_otel_genai_exporter_and_http_push(tmp_path):

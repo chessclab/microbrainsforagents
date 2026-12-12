@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import shutil
-import subprocess
 import sys
 from pathlib import Path
 
@@ -29,23 +28,12 @@ from aetheris_microbrains.core.trajectory_engine import (
 from aetheris_microbrains.hook import _build_sandbox_wrapped_command
 
 
-def test_phase2_modules_import_without_numpy():
+def test_phase2_modules_import_without_numpy(numpy_free_import):
     """trajectory_engine and repo_context must remain pure stdlib at import time."""
-    repo_root = Path(__file__).resolve().parents[2]
-    proc = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import sys, aetheris_microbrains.core.trajectory_engine, aetheris_microbrains.core.repo_context; "
-            "assert 'numpy' not in sys.modules, 'numpy imported!'; print('OK')",
-        ],
-        cwd=str(repo_root),
-        capture_output=True,
-        text=True,
-        timeout=15,
+    proc = numpy_free_import(
+        "import aetheris_microbrains.core.trajectory_engine, aetheris_microbrains.core.repo_context"
     )
     assert proc.returncode == 0, proc.stderr
-    assert "OK" in proc.stdout
 
 
 def test_traceprobe_all_four_loop_detectors(tmp_path):
