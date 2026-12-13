@@ -1,4 +1,21 @@
-"""Mini-OS 13–15: 2PC Transaction Coordinator, Saga Compensations, WAL Replay, and Signed Boot Manifest (pure stdlib)."""
+"""Mini-OS 13–15: 2PC Transaction Coordinator, Saga Compensations, WAL Replay, and Signed Boot Manifest (pure stdlib).
+
+Transaction invariants (``TwoPhaseTransactionCoordinator``):
+
+* the lifecycle is ``begin -> prepare -> commit``; ``commit`` prepares first
+  when it was not called explicitly;
+* the VFS commit is the point of no return: when it succeeds the workspace is
+  already visible, so a later failure must not compensate it;
+* when the VFS commit fails, saga compensations run in strict LIFO order and
+  the kernel transaction is rolled back;
+* crash window: a crash between the VFS commit and ``tx_commit`` leaves the
+  kernel WAL with a ``prepared`` transaction while the workspace is committed.
+  Recovery must roll *forward* (commit the kernel transaction), never run the
+  compensations for that transaction.  ``replay_kernel_wal_deterministic``
+  reconstructs the prepared state for that decision; it does not decide alone;
+* failed compensations are retained by ``SagaJournal`` for an explicit retry
+  instead of being silently dropped.
+"""
 
 from __future__ import annotations
 
@@ -25,25 +42,49 @@ class SagaJournal:
 
     def __init__(self) -> None:
         self._steps: List[SagaStep] = []
+        self._failed: List[SagaStep] = []
 
     @property
     def step_names(self) -> List[str]:
         return [s.name for s in self._steps]
 
+    @property
+    def pending_names(self) -> List[str]:
+        """Steps still awaiting a successful compensation (recorded + failed retries)."""
+        return [s.name for s in self._steps] + [s.name for s in self._failed]
+
+    @property
+    def failed_names(self) -> List[str]:
+        return [s.name for s in self._failed]
+
     def record(self, name: str, undo: Callable[[], Any], **metadata: Any) -> None:
         self._steps.append(SagaStep(name=str(name), undo=undo, metadata=dict(metadata)))
 
     def compensate_all(self) -> List[Dict[str, Any]]:
-        """Execute recorded undo handlers in strict LIFO order, collecting outcomes."""
+        """Execute recorded undo handlers in strict LIFO order, collecting outcomes.
+
+        Failed handlers are kept in ``_failed`` (not dropped) so
+        :meth:`retry_failed` can attempt them again; they are never retried
+        implicitly inside one pass.
+        """
         outcomes: List[Dict[str, Any]] = []
-        while self._steps:
-            step = self._steps.pop()
+        to_process, self._steps = self._steps, []
+        while to_process:
+            step = to_process.pop()
             try:
                 step.undo()
                 outcomes.append({"step": step.name, "ok": True})
             except Exception as exc:
+                self._failed.append(step)
                 outcomes.append({"step": step.name, "ok": False, "error": str(exc)})
         return outcomes
+
+    def retry_failed(self) -> List[Dict[str, Any]]:
+        """Retry previously failed compensations (LIFO across the failed set)."""
+        self._steps.extend(reversed(self._failed))
+        self._failed = []
+        return self.compensate_all()
+
 
 
 class TwoPhaseTransactionCoordinator:

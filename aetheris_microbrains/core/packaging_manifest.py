@@ -147,6 +147,8 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "core/isolation_provider",
     "core/policy_ir_schema",
     "core/cognitive_task_graph",
+    "core/cisa",
+    "core/epistemic_lifecycle",
     "core/context_provenance",
     "core/dual_channel_planner",
     "core/flight_data_pack",

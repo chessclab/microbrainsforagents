@@ -64,6 +64,7 @@ class MetaComputeRouter:
         escalation_tier: str = "human",
         prior: Tuple[float, float] = (1.0, 1.0),
         seed: int = 0,
+        window: int = 20,
     ) -> None:
         self.tiers: Dict[str, float] = dict(tiers or DEFAULT_TIERS)
         self.order: Sequence[str] = sorted(self.tiers, key=self.tiers.__getitem__)
@@ -74,7 +75,9 @@ class MetaComputeRouter:
                 raise ValueError(f"risk floor {floor!r} is not a known tier")
         self.escalation_tier = escalation_tier
         self.prior = prior
+        self.window = max(1, int(window))
         self._post: Dict[Tuple[str, str], list] = {}
+        self._recent: Dict[Tuple[str, str], list] = {}
         self._rng = random.Random(seed)
         self.counts: Dict[str, int] = {"deny": 0, "escalate": 0, **{t: 0 for t in self.tiers}}
         self.spent = 0.0
@@ -137,6 +140,10 @@ class MetaComputeRouter:
             return  # escalation / deny outcomes do not train the router
         cell = self._cell(context, tier)
         cell[0 if success else 1] += 1.0
+        recent = self._recent.setdefault((context, tier), [])
+        recent.append(bool(success))
+        if len(recent) > self.window:
+            del recent[0]
 
     def record_outcome(
         self,
@@ -199,10 +206,47 @@ class MetaComputeRouter:
                     tier = self.order[-1] if not ev.get("narrowed", True) else self.order[0]
             if tier not in self.tiers:
                 continue
-            success = not bool(ev.get("starved")) and not bool(ev.get("retried"))
+            success = (
+                not bool(ev.get("abstained"))
+                and not bool(ev.get("starved"))
+                and not bool(ev.get("retried"))
+            )
             self.update(ctx, tier, success)
             applied += 1
         return applied
+
+    def drift_report(self, *, z_threshold: float = 2.0, min_samples: int = 5) -> Dict[str, Dict[str, object]]:
+        """Flag (context, tier) cells whose recent outcomes deviate from the posterior.
+
+        A binomial z-score compares the mean success rate of the last
+        ``self.window`` outcomes with the all-time Beta posterior mean.  The
+        posterior includes the window, so the score is conservative.  This is
+        a monitoring heuristic, not a change-point proof.
+        """
+        import math
+
+        flagged: Dict[str, Dict[str, object]] = {}
+        for (ctx, tier), recent in sorted(self._recent.items()):
+            n = len(recent)
+            if n < max(2, int(min_samples)):
+                continue
+            a, b = self._cell(ctx, tier)
+            p = a / (a + b)
+            if not 0.0 < p < 1.0:
+                continue
+            rate = sum(recent) / n
+            z = (rate - p) / math.sqrt(p * (1 - p) / n)
+            if abs(z) >= z_threshold:
+                flagged[f"{ctx}|{tier}"] = {
+                    "context": ctx,
+                    "tier": tier,
+                    "posterior": round(p, 4),
+                    "recent_rate": round(rate, 4),
+                    "samples": n,
+                    "z": round(z, 3),
+                    "direction": "degrading" if z < 0 else "improving",
+                }
+        return flagged
 
     def policy_table(self) -> Dict[str, Dict[str, float]]:
         out: Dict[str, Dict[str, float]] = {}

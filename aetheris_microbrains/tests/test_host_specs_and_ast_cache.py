@@ -117,6 +117,25 @@ def test_compile_hook_config_from_spec_hosts() -> None:
         compile_hook_config_from_spec("unknown_host_xyz", pre_cmd=pre)
 
 
+def test_fail_closed_control_is_compiled_consistently() -> None:
+    """MB-006: every declared fail-closed host expresses it, and no other host claims it."""
+    custom_shapes = {"grok", "mcode", "zcode", "antigravity", "cline", "hermes"}
+    for name, spec in HOST_SPECS.items():
+        if spec.integration_kind != "hook" or name in custom_shapes:
+            continue
+        cfg = compile_hook_config_from_spec(name, pre_cmd="pre", post_cmd="post")
+        hook = cfg["hooks"]["PreToolUse"][0]["hooks"][0]
+        if spec.uses_on_failure_block:
+            assert hook.get("onFailure") == "block", name
+            assert "timeout" not in hook, name
+        else:
+            assert "onFailure" not in hook, name
+            assert hook.get("timeout") == spec.timeout_sec, name
+
+    hermes = compile_hook_config_from_spec("hermes", pre_cmd="pre")
+    assert hermes["hooks"]["pre_tool_call"][0]["fail_closed"] is HOST_SPECS["hermes"].uses_on_failure_block
+
+
 def test_ast_cache_deep_copy_isolation() -> None:
     cache = ASTDiffCache(max_entries=8)
     key = make_cache_key("src/app.py", "+x = 1", original_source="x = 0", policy_fingerprint="p1")

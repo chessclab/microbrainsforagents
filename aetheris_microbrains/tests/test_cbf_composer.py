@@ -131,3 +131,51 @@ def test_validation():
         CBFComposer(_integrator(), [("a", [])])
     with pytest.raises(TypeError):
         CBFComposer(_integrator(), [("a", ["not-a-barrier"])])
+
+
+def test_bounds_must_match_control_dim():
+    with pytest.raises(ValueError):
+        CBFComposer(_integrator(), [("s", [_wall(-1.0, -1.0)])], u_min=[-1.0, -1.0])
+    with pytest.raises(ValueError):
+        CBFComposer(_integrator(), [("s", [_wall(-1.0, -1.0)])], u_max=[1.0, 1.0])
+    with pytest.raises(ValueError):
+        CBFComposer(_integrator(), [("s", [_wall(-1.0, -1.0)])], u_min=[1.0], u_max=[-1.0])
+
+
+class _BrokenBackup:
+    def compute_safe_action(self, x):
+        raise RuntimeError("solver diverged")
+
+
+class _NonFiniteBackup:
+    def compute_safe_action(self, x):
+        return [float("nan")]
+
+
+def test_failing_backup_is_reported_and_fails_closed():
+    composer = CBFComposer(
+        _integrator(),
+        [("opposed", [_wall(-1.0, 0.0), _wall(1.0, 2.0)])],
+        u_min=[-2.0],
+        u_max=[2.0],
+        backup_controller=_BrokenBackup(),
+    )
+    res = composer.filter([1.0], [0.0])
+    assert res.verified_safe is False
+    assert res.status == "unsafe_no_solution"
+    assert res.backend == "python_numpy"
+    assert res.per_tier["_backup"]["status"] == "error"
+    assert "solver diverged" in res.per_tier["_backup"]["error"]
+
+
+def test_nonfinite_backup_action_is_rejected():
+    composer = CBFComposer(
+        _integrator(),
+        [("opposed", [_wall(-1.0, 0.0), _wall(1.0, 2.0)])],
+        u_min=[-2.0],
+        u_max=[2.0],
+        backup_controller=_NonFiniteBackup(),
+    )
+    res = composer.filter([1.0], [0.0])
+    assert res.verified_safe is False
+    assert res.status == "unsafe_no_solution"

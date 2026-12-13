@@ -115,3 +115,33 @@ def test_meta_orchestrator_end_to_end_dispatch_and_ledger_learning(tmp_path):
         orch.execute("agent:easy", risk="low", gate_decision="allow", task="read", verify_outcome=lambda o: o == "ok_easy")
     assert router.route("agent:easy", risk="low", gate_decision="allow", explore=False).tier == "local"
     assert ledger.exists() and router.sync_from_ledger(ledger_path=ledger) == 30
+
+
+def test_drift_report_flags_regime_change():
+    router = MetaComputeRouter(seed=0, window=10)
+    for _ in range(30):
+        router.update("agent:x", "local", True)
+    assert router.drift_report() == {}
+    for _ in range(10):
+        router.update("agent:x", "local", False)
+    report = router.drift_report()
+    assert "agent:x|local" in report
+    assert report["agent:x|local"]["direction"] == "degrading"
+    assert report["agent:x|local"]["samples"] == 10
+
+
+def test_drift_report_silent_for_stationary_cell():
+    router = MetaComputeRouter(seed=0, window=10)
+    for _ in range(40):
+        router.update("agent:y", "local", True)
+    assert router.drift_report() == {}
+
+
+def test_sync_from_ledger_treats_abstention_as_not_success(tmp_path):
+    ledger = tmp_path / "ledger.jsonl"
+    writer = MetaComputeRouter(seed=0)
+    writer.record_outcome("agent:q", "local", True, abstained=True, model_id="m1", ledger_path=ledger)
+    reader = MetaComputeRouter(seed=0)
+    assert reader.sync_from_ledger(ledger_path=ledger, tier_map={"m1": "local"}) == 1
+    _a, b = reader._cell("agent:q", "local")
+    assert b == 2.0  # prior 1 + one failure: an abstention is never a success

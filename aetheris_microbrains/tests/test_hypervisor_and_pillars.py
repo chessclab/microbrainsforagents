@@ -378,3 +378,34 @@ def test_rust_cdylib_macaroon_and_trajectory_cross_verification():
     )
     assert traj_res["decision"] == "escalate"
     assert traj_res["reason_code"] == "trajectory_reread_churn"
+
+
+def test_hypervisor_rollback_boundaries(tmp_path, monkeypatch):
+    """MB-009: rollback restores the edited file exactly, and reports its limits."""
+    monkeypatch.setenv("AETHERIS_STATE_DIR", str(tmp_path / "state"))
+    from aetheris_microbrains.core.hypervisor import AgentHypervisor, _MAX_CHECKPOINT_BYTES
+
+    hv = AgentHypervisor("hv-bound-1", state_dir=tmp_path / "hv")
+
+    # Oversize files are captured as skipped and cannot be rolled back.
+    big = tmp_path / "big.bin"
+    big.write_bytes(b"x" * (_MAX_CHECKPOINT_BYTES + 1))
+    assert hv._capture_checkpoint(big)["captured"] is False
+    rollback = hv._rollback_checkpoint(big, "test")
+    assert rollback["tx_rolled_back"] is False
+    assert rollback["reason"] == "no_restorable_checkpoint"
+
+    # An existing file is restored byte for byte.
+    small = tmp_path / "small.py"
+    small.write_text("original", encoding="utf-8")
+    assert hv._capture_checkpoint(small)["captured"] is True
+    small.write_text("changed", encoding="utf-8")
+    assert hv._rollback_checkpoint(small, "test")["tx_rolled_back"] is True
+    assert small.read_text(encoding="utf-8") == "original"
+
+    # A file created by the tool is removed.
+    created = tmp_path / "new.txt"
+    hv._capture_checkpoint(created)
+    created.write_text("new", encoding="utf-8")
+    assert hv._rollback_checkpoint(created, "test")["action"] == "removed_newly_created_file"
+    assert not created.exists()

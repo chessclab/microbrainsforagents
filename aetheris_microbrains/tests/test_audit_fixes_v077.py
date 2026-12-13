@@ -385,6 +385,10 @@ def test_bare_powershell_cmdlets_use_readonly_policy():
         for command in ("Remove-Item -Recurse", "Invoke-Expression 'Get-Date'"):
             result = analyze_shell_command(command)
             assert result["is_safe"] is False, (command, result)
+        # Delegated Unix-like names must not bounce between the PowerShell
+        # inspector and the shell analyzer (mutual recursion).
+        rm_result = analyze_shell_command("rm -rf build")
+        assert rm_result["allowlisted"] is False, rm_result
 
 
 def test_hermes_host_env_var_recognized(monkeypatch, capsys):

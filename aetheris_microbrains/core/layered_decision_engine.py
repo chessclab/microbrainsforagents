@@ -4651,13 +4651,15 @@ def analyze_shell_command(cmd_str: Optional[str], policy: Optional[PolicyConfig]
             _PS_SAFE_READONLY_CMDLETS
             | set(_PS_DANGEROUS_CMDLETS)
             | _PS_MUTATING_CMDLETS
-            | _PS_UNIX_DELEGATED_DESTRUCTIVE
-        ):
+        ) and exe not in _PS_UNIX_DELEGATED_DESTRUCTIVE:
             # Bare PowerShell cmdlets (including each stage of a pipeline) use
             # the same narrow inspection path as `powershell -Command`. Only
             # known cmdlets are routed here so hyphenated native executables
             # (e.g. clang-format) keep their normal classification; unknown
-            # cmdlets still escalate through the generic path below.
+            # cmdlets still escalate through the generic path below. The
+            # delegated destructive set is excluded because the PowerShell
+            # inspector hands those names back to `analyze_shell_command`,
+            # which would re-enter this branch (mutual recursion).
             ps_handled = True
             ps_extra = {}
             ps_findings, ps_unrecognized, _ps_safe = _analyze_powershell_invocation(

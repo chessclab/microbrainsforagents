@@ -83,6 +83,13 @@ class CBFComposer:
         self.tiers = tuple(clean)
         self.u_min = None if u_min is None else np.asarray(u_min, dtype=np.float64).flatten()
         self.u_max = None if u_max is None else np.asarray(u_max, dtype=np.float64).flatten()
+        for label, bound in (("u_min", self.u_min), ("u_max", self.u_max)):
+            if bound is not None and bound.shape != (dynamics.control_dim,):
+                raise ValueError(
+                    f"{label} must have shape ({dynamics.control_dim},), got {bound.shape}"
+                )
+        if self.u_min is not None and self.u_max is not None and np.any(self.u_min > self.u_max):
+            raise ValueError("u_min must not exceed u_max elementwise")
         self.backup_controller = backup_controller
         self.max_iters = int(max_iters)
         self.tol = float(tol)
@@ -142,9 +149,14 @@ class CBFComposer:
                 try:
                     raw = self.backup_controller.compute_safe_action(x_arr)
                     u_backup = np.asarray(raw, dtype=np.float64).flatten()
-                except Exception:  # noqa: BLE001 - a failing backup is reported, not hidden
-                    u_backup = np.zeros(self.dynamics.control_dim, dtype=np.float64)
-                if u_backup.shape == (self.dynamics.control_dim,) and np.all(np.isfinite(u_backup)):
+                except Exception as exc:  # noqa: BLE001 - a failing backup is reported, not hidden
+                    u_backup = None
+                    per_tier["_backup"] = {"status": "error", "error": f"{type(exc).__name__}: {exc}"}
+                if (
+                    u_backup is not None
+                    and u_backup.shape == (self.dynamics.control_dim,)
+                    and np.all(np.isfinite(u_backup))
+                ):
                     return ComposedFilterResult(
                         u_safe=self._clip(u_backup), verified_safe=False, status="simplex_braking_engaged",
                         active_tiers=[], relaxed_tiers=relaxed, min_slack=-1.0, per_tier=per_tier,

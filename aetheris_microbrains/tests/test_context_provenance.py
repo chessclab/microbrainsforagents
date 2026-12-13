@@ -251,3 +251,23 @@ def test_derive_cannot_raise_trust_domain():
     with pytest.raises(ProvenanceViolation):
         user_env.derive(source="x", trust_domain="system")
     assert user_env.derive(source="x", trust_domain="web").trust_domain == "web"
+
+
+def test_trust_grant_cannot_be_replayed_or_tampered():
+    grant = AUTHORITY.issue("policy:1", "policy")
+    replayed = DataEnvelope(
+        "policy", "policy", "policy:2", integrity="trusted", allowed_uses={"instruction", "data"},
+        trust_grant=grant,
+    )
+    assert replayed.verify_trust(TRUSTED_KEYS) is False
+
+    tampered = replace(grant, trust_domain="web")
+    tampered_env = DataEnvelope(
+        "web", "web", "policy:1", integrity="trusted", allowed_uses={"data"},
+        trust_grant=tampered,
+    )
+    assert tampered_env.verify_trust(TRUSTED_KEYS) is False
+
+    wrong_key = {AUTHORITY.authority_id: ed25519_public_key_from_seed(b"\x09" * 32)}
+    genuine = _trusted_env()
+    assert genuine.verify_trust(wrong_key) is False

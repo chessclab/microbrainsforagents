@@ -7,6 +7,20 @@ Bridges existing standalone primitives into a single closed-loop control plane a
   3. Speculative Edit Checkpointing & Automatic Rollback on Secret/Syntax/Injection Breach (`atomic`).
   4. Active Trajectory Loop Circuit-Breaker (`trajectory_engine` -> `escalate` + `repair_hint`).
   5. Closed-Loop Outcome Metareasoning (`meta_compute_router` + `economics_ledger`).
+
+Reversibility boundary (what "auto-rollback" does and does not cover):
+
+* file rollback restores the exact previous bytes of the edited target (or
+  removes a file the edit created) from a per-session checkpoint store, under a
+  file lock, via an atomic replace;
+* a checkpoint is only taken when the target existed and is at most
+  ``_MAX_CHECKPOINT_BYTES``; oversize files are reported as
+  ``skipped_oversize`` and cannot be rolled back;
+* nothing outside the edited file is undone: external processes, network
+  calls, database writes, and side effects of the tool itself remain;
+* ``checkpoint_session``/``restore_session`` cover kernel-tracked session
+  state (IFC, scheduler, VFS root), not arbitrary external state, and require
+  the Rust kernel to be available (fail-closed otherwise).
 """
 
 from __future__ import annotations
