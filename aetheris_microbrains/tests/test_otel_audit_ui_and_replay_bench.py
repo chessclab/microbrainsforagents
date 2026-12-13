@@ -231,6 +231,8 @@ def test_audit_ui_unified_snapshot_and_directive_endpoints(tmp_path):
 
 
 def test_replay_bench_scorecard_and_file(tmp_path, monkeypatch):
+    fixed_now = 1_700_000_000.0
+    monkeypatch.setattr(time, "time", lambda: fixed_now)
     monkeypatch.setenv("AETHERIS_STATE_DIR", str(tmp_path / "hv_state"))
     entries = [
         {"tool_name": "Read", "tool_input": {"file_path": "README.md", "limit": 50}},
@@ -242,7 +244,7 @@ def test_replay_bench_scorecard_and_file(tmp_path, monkeypatch):
                 "chiller_kw": 80.0,
                 "soc": 0.55,
                 "temp_c": 32.0,
-                "observed_at_s": time.time(),
+                "observed_at_s": fixed_now,
             },
         },
     ]
