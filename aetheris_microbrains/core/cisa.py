@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Tuple
+from typing import Any, Collection, Dict, FrozenSet, List, Mapping, Optional, Tuple
 
 from .cognitive_task_graph import (
     GraphRunResult,
@@ -29,6 +29,7 @@ from .cognitive_task_graph import (
     TaskGraphExecutor,
     TaskNode,
 )
+from .context_provenance import TrustGrant
 from .durable_execution import ActivitySpec, EventHistory
 
 
@@ -158,9 +159,52 @@ class CisaPlan:
         }
 
 
+def authorize_cisa_commit(
+    plan: CisaPlan,
+    op_id: str,
+    *,
+    grant: TrustGrant,
+    authorities: Mapping[str, bytes],
+    remaining_budget: int,
+    now_s: Optional[float] = None,
+    revoked_grant_ids: Optional[Collection[str]] = None,
+    revoked_keys: Optional[Collection[bytes]] = None,
+) -> Dict[str, Any]:
+    """Authorize a CISA ``COMMIT`` operation using verified TrustGrant and monotonic budget."""
+    by_id = plan.by_id()
+    if op_id not in by_id:
+        return {"allowed": False, "reason": "unknown_op", "remaining_budget": int(remaining_budget)}
+    op = by_id[op_id]
+    if op.kind is not CognitiveOpKind.COMMIT:
+        return {"allowed": False, "reason": "not_commit_op", "remaining_budget": int(remaining_budget)}
+    ancestors = plan._ancestors(by_id)
+    if not any(by_id[a].kind is CognitiveOpKind.VERIFY for a in ancestors[op_id]):
+        return {"allowed": False, "reason": "missing_verify_ancestor", "remaining_budget": int(remaining_budget)}
+    budget = int(remaining_budget)
+    if budget < 1:
+        return {"allowed": False, "reason": "budget_exhausted", "remaining_budget": budget}
+    key = authorities.get(grant.authority_id)
+    if key is None:
+        return {"allowed": False, "reason": "unknown_authority", "remaining_budget": budget}
+    if not grant.verify(
+        key,
+        now_s=now_s,
+        revoked_grant_ids=revoked_grant_ids,
+        revoked_keys=revoked_keys,
+    ):
+        return {"allowed": False, "reason": "invalid_or_revoked_grant", "remaining_budget": budget}
+    return {
+        "allowed": True,
+        "reason": "commit_authorized",
+        "remaining_budget": budget - 1,
+        "op_id": op_id,
+    }
+
+
 __all__ = [
     "CisaPlan",
     "CisaPlanError",
     "CognitiveOp",
     "CognitiveOpKind",
+    "authorize_cisa_commit",
 ]

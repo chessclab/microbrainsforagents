@@ -185,4 +185,50 @@ class CBFComposer:
         )
 
 
-__all__ = ["CBFComposer", "ComposedFilterResult"]
+class MonotonicRiskModulator:
+    """Semantic risk-adaptive modulator that can only tighten (never relax) CBF safety bounds."""
+
+    DEFAULT_RISK_DELTAS: Dict[str, Tuple[float, float]] = {
+        "human_occluded": (0.15, 0.70),
+        "human_nearby": (0.10, 0.80),
+        "slippery_surface": (0.12, 0.75),
+        "fragile_payload": (0.08, 0.85),
+        "high_clutter": (0.05, 0.90),
+    }
+
+    def __init__(
+        self,
+        risk_table: Optional[Dict[str, Tuple[float, float]]] = None,
+        *,
+        min_alpha_scale: float = 0.25,
+    ) -> None:
+        self.risk_table = dict(self.DEFAULT_RISK_DELTAS if risk_table is None else risk_table)
+        self.min_alpha_scale = max(0.05, min(1.0, float(min_alpha_scale)))
+
+    def modulate(
+        self,
+        base_margin: float,
+        base_alpha: float,
+        risk_tags: Sequence[str],
+    ) -> Dict[str, float]:
+        margin_f = float(base_margin)
+        alpha_f = float(base_alpha)
+        if not (math.isfinite(margin_f) and math.isfinite(alpha_f) and alpha_f > 0.0):
+            raise ValueError("base_margin must be finite and base_alpha must be positive/finite")
+        extra_margin = 0.0
+        alpha_scale = 1.0
+        for raw_tag in risk_tags:
+            tag = str(raw_tag or "").strip().lower()
+            if tag in self.risk_table:
+                dm, sc = self.risk_table[tag]
+                extra_margin += max(0.0, float(dm))
+                alpha_scale = min(alpha_scale, max(self.min_alpha_scale, min(1.0, float(sc))))
+        return {
+            "effective_margin": margin_f + extra_margin,
+            "effective_alpha": alpha_f * alpha_scale,
+            "margin_delta": extra_margin,
+            "alpha_scale": alpha_scale,
+        }
+
+
+__all__ = ["CBFComposer", "ComposedFilterResult", "MonotonicRiskModulator"]

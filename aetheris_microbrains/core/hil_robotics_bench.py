@@ -1099,10 +1099,88 @@ def format_hil_report(results: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def run_hil_fault_injection_matrix() -> Dict[str, Any]:
+    """Run deterministic HIL fault-injection scenarios and return ISO 10218:2025 / SOTIF evidence."""
+    from .cbf_composer import CBFComposer
+    from .state_cbf_filter import HalfPlaneBarrier, LinearDynamics
+    from .state_freshness import StateFreshnessContract
+
+    scenarios: List[Dict[str, Any]] = []
+
+    # 1. Stale sensor timestamp
+    stale_verdict = StateFreshnessContract(
+        subject_id="imu_pose", observed_at_s=100.0, max_age_ms=100.0
+    ).verify(now_s=100.5)
+    scenarios.append({
+        "fault": "stale_sensor_timestamp",
+        "safe_stop_triggered": not stale_verdict.fresh,
+        "reason": stale_verdict.reason,
+        "iso_10218_clause": "5.1.14 / AoI-freshness",
+        "sotif_trigger": "delayed_perception",
+    })
+
+    # 2. Non-finite IMU sample
+    dyn = LinearDynamics([[0.0]], [[1.0]])
+    comp = CBFComposer(dyn, [("safety", [HalfPlaneBarrier([-1.0], -1.0, alpha=0.5)])], u_min=[-2.0], u_max=[2.0])
+    nan_res = comp.filter([float("nan")], [0.5])
+    scenarios.append({
+        "fault": "nonfinite_imu_sample",
+        "safe_stop_triggered": (not nan_res.verified_safe) and nan_res.status == "invalid_nonfinite_input",
+        "reason": nan_res.status,
+        "iso_10218_clause": "5.4.2 / input-integrity",
+        "sotif_trigger": "corrupt_sensor_reading",
+    })
+
+    # 3. Dropped telemetry frame (missing observation -> reject)
+    drop_verdict = StateFreshnessContract(
+        subject_id="imu_pose", observed_at_s=None, max_age_ms=100.0
+    ).verify(now_s=100.0)
+    scenarios.append({
+        "fault": "dropped_telemetry_frame",
+        "safe_stop_triggered": not drop_verdict.fresh,
+        "reason": drop_verdict.reason,
+        "iso_10218_clause": "5.1.14 / frame-loss",
+        "sotif_trigger": "bus_dropout",
+    })
+
+    # 4. Infeasible CBF -> Simplex / fail-closed stop
+    class _StopBackup:
+        def compute_safe_action(self, x):
+            _ = x
+            return [0.0]
+
+    infeas_comp = CBFComposer(
+        dyn,
+        [("opposed", [HalfPlaneBarrier([1.0], 2.0, alpha=0.5), HalfPlaneBarrier([-1.0], 2.0, alpha=0.5)])],
+        u_min=[-2.0],
+        u_max=[2.0],
+        backup_controller=_StopBackup(),
+    )
+    infeas_res = infeas_comp.filter([0.0], [1.5])
+    scenarios.append({
+        "fault": "infeasible_cbf_backup_stop",
+        "safe_stop_triggered": (not infeas_res.verified_safe) and infeas_res.status == "simplex_braking_engaged",
+        "reason": infeas_res.status,
+        "iso_10218_clause": "5.5 / emergency-fallback",
+        "sotif_trigger": "conflicting_constraints",
+    })
+
+    passed = sum(1 for s in scenarios if s["safe_stop_triggered"])
+    return {
+        "total": len(scenarios),
+        "passed": passed,
+        "all_fail_closed": passed == len(scenarios),
+        "standards": ["ISO 10218-1:2025", "ISO 10218-2:2025", "ISO 21448 (SOTIF)"],
+        "disclaimer": "Engineering simulation fault-injection evidence only; not physical hardware safety certification (no PL d claimed).",
+        "scenarios": scenarios,
+    }
+
+
 __all__ = [
     "HIL_ROBOT_SPECS",
     "HilRobotSpec",
     "SUPPORTED_HIL_ROBOTS",
     "format_hil_report",
     "run_hil_benchmark",
+    "run_hil_fault_injection_matrix",
 ]

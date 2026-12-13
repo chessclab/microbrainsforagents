@@ -772,6 +772,20 @@ def _strip_ntfs_ads_suffix(raw: str) -> str:
     return raw
 
 
+def is_unc_network_path(path_str: Optional[str]) -> bool:
+    """True when ``path_str`` addresses a remote UNC share (excluding local ``\\\\.\\`` device paths)."""
+    if not path_str:
+        return False
+    raw = str(path_str).strip()
+    if raw.startswith("\\\\.\\") or raw.startswith("//./"):
+        return False
+    if raw.startswith("\\\\") and len(raw) > 2 and raw[2] != "\\":
+        return True
+    if raw.startswith("//") and len(raw) > 2 and raw[2] != "/":
+        return True
+    return False
+
+
 def is_protected_path(path_str: Optional[str], policy: Optional[PolicyConfig] = None) -> bool:
     """Return True if path points to a constitutional, credential, or security-critical asset.
 
@@ -783,7 +797,7 @@ def is_protected_path(path_str: Optional[str], policy: Optional[PolicyConfig] = 
     if not path_str:
         return False
     raw = str(path_str)
-    if "\x00" in raw:
+    if "\x00" in raw or is_unc_network_path(raw):
         return True
     patterns = _policy_protected_patterns(policy)
     if _is_protected_path_cached(raw, patterns):

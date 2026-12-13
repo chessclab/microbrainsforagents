@@ -992,3 +992,60 @@ class FleetCoordinator:
                 raise KeyError(f"unknown robot {name!r}")
             self.robots[name].position = (float(pos[0]), float(pos[1]))
         self.buffer.push(positions, now_s=self.clock())
+
+    def resolve_joint_conflicts(
+        self,
+        proposals: Mapping[str, Sequence[float]],
+        *,
+        min_separation_m: Optional[float] = None,
+        priority_order: Optional[Sequence[str]] = None,
+    ) -> Dict[str, Any]:
+        """Detect pairwise target-position conflicts and yield lower-priority robots deterministically."""
+        min_sep = self.min_separation if min_separation_m is None else float(min_separation_m)
+        if not (math.isfinite(min_sep) and min_sep >= 0.0):
+            raise ValueError("min_separation_m must be finite and non-negative")
+        rank: Dict[str, int] = {}
+        if priority_order is not None:
+            for idx, rname in enumerate(priority_order):
+                if rname not in rank:
+                    rank[str(rname)] = idx
+        ordered = sorted(
+            proposals.keys(),
+            key=lambda k: (rank.get(k, len(rank) + 1), str(k)),
+        )
+        parsed: Dict[str, Tuple[float, float]] = {}
+        decisions: Dict[str, str] = {}
+        for r in ordered:
+            coords = proposals[r]
+            px, py = float(coords[0]), float(coords[1])
+            if not (math.isfinite(px) and math.isfinite(py)):
+                decisions[r] = "yield"
+                continue
+            parsed[r] = (px, py)
+            decisions[r] = "proceed"
+
+        conflicts: List[Dict[str, Any]] = []
+        for i in range(len(ordered)):
+            r1 = ordered[i]
+            if r1 not in parsed or decisions[r1] == "yield":
+                continue
+            p1 = parsed[r1]
+            for j in range(i + 1, len(ordered)):
+                r2 = ordered[j]
+                if r2 not in parsed:
+                    continue
+                p2 = parsed[r2]
+                dist = math.hypot(p1[0] - p2[0], p1[1] - p2[1])
+                if dist < min_sep:
+                    decisions[r2] = "yield"
+                    conflicts.append({
+                        "winner": r1,
+                        "yielded": r2,
+                        "distance_m": round(dist, 6),
+                        "min_separation_m": min_sep,
+                    })
+        return {
+            "decisions": decisions,
+            "conflicts": conflicts,
+            "conflict_free": len(conflicts) == 0,
+        }

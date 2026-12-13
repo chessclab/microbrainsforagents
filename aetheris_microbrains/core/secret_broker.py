@@ -19,9 +19,15 @@ import os
 import re
 import secrets
 import tempfile
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import quote as _url_quote
 
 from .atomic import atomic_replace
@@ -438,3 +444,177 @@ class SecretBroker:
                     out = out.replace(variant, "[REDACTED_VAULT_SECRET]")
                     hits += cnt
         return out, hits
+
+
+class ZeroTrustEgressBroker:
+    """Host-side HTTP egress broker enforcing domain allowlists, SSRF DNS-pinning, and secret injection."""
+
+    def __init__(
+        self,
+        *,
+        allowed_domains: Sequence[str] = (),
+        secret_broker: Optional[SecretBroker] = None,
+        host: str = "127.0.0.1",
+        port: int = 0,
+        timeout_sec: float = 15.0,
+        allow_loopback_upstream: bool = False,
+        transport: Optional[Callable[[urllib.request.Request], Tuple[int, str]]] = None,
+    ) -> None:
+        self.allowed_domains = {
+            str(d).strip().lower().lstrip(".")
+            for d in allowed_domains
+            if str(d).strip()
+        }
+        self.secret_broker = secret_broker
+        self.host = str(host or "127.0.0.1")
+        self.port = int(port)
+        self.timeout_sec = max(0.5, float(timeout_sec))
+        self.allow_loopback_upstream = bool(allow_loopback_upstream)
+        self._transport = transport
+        self._server: Optional[ThreadingHTTPServer] = None
+        self._thread: Optional[threading.Thread] = None
+        self._lock = threading.Lock()
+        self.audit_log: List[Dict[str, Any]] = []
+        self._last_hash = "0" * 64
+
+    @property
+    def url(self) -> str:
+        if self._server is None:
+            return ""
+        host, port = self._server.server_address[:2]
+        return f"http://{host}:{port}"
+
+    def _record_audit(self, url: str, domain: str, allowed: bool, reason: str) -> None:
+        with self._lock:
+            payload = {
+                "ts": round(time.time(), 6),
+                "url": url,
+                "domain": domain,
+                "allowed": bool(allowed),
+                "reason": str(reason),
+                "prev_sha256": self._last_hash,
+            }
+            raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            entry_hash = hashlib.sha256(raw).hexdigest()
+            payload["entry_sha256"] = entry_hash
+            self._last_hash = entry_hash
+            self.audit_log.append(payload)
+
+    def _domain_allowed(self, hostname: str) -> bool:
+        h = str(hostname or "").strip().lower().strip("[]")
+        if not h or not self.allowed_domains:
+            return False
+        return any(h == d or h.endswith("." + d) for d in self.allowed_domains)
+
+    def forward_request(self, req_payload: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        from .mcp_security import safe_urlopen, validate_outbound_http_url
+
+        url = str(req_payload.get("url") or "").strip()
+        parsed = urllib.parse.urlparse(url)
+        host = (parsed.hostname or "").strip("[]").lower()
+        if parsed.scheme not in {"http", "https"} or not host:
+            self._record_audit(url, host, False, "invalid_egress_url")
+            return 400, {"allowed": False, "reason": "invalid_egress_url"}
+        if not self._domain_allowed(host):
+            self._record_audit(url, host, False, "domain_not_allowlisted")
+            return 403, {"allowed": False, "reason": "domain_not_allowlisted"}
+        if not self.allow_loopback_upstream:
+            ok_ssrf, ssrf_res = validate_outbound_http_url(url)
+            if not ok_ssrf:
+                self._record_audit(url, host, False, f"ssrf_blocked:{ssrf_res}")
+                return 403, {"allowed": False, "reason": f"ssrf_blocked:{ssrf_res}"}
+
+        headers = dict(req_payload.get("headers") or {})
+        body_text = req_payload.get("body")
+        server_name = str(req_payload.get("server_name") or host)
+        tool_name = str(req_payload.get("tool_name") or "http_egress")
+
+        if self.secret_broker is not None:
+            res_sec = self.secret_broker.resolve_for_call(
+                server_name,
+                tool_name,
+                {"body": body_text} if body_text is not None else {},
+                headers=headers,
+            )
+            if not res_sec.get("ok"):
+                reason = str(res_sec.get("reason_code") or "secret_scope_denied")
+                self._record_audit(url, host, False, reason)
+                return 403, {"allowed": False, "reason": reason}
+            headers = dict(res_sec.get("headers") or headers)
+            if body_text is not None:
+                body_text = (res_sec.get("arguments") or {}).get("body")
+
+        method = str(req_payload.get("method") or ("POST" if body_text is not None else "GET")).upper()
+        data_bytes = None if body_text is None else str(body_text).encode("utf-8")
+        out_req = urllib.request.Request(url, data=data_bytes, headers=headers, method=method)
+        try:
+            if self._transport is not None:
+                status, resp_body = self._transport(out_req)
+            else:
+                with safe_urlopen(
+                    out_req,
+                    timeout=self.timeout_sec,
+                    allow_loopback=self.allow_loopback_upstream,
+                ) as resp:
+                    status = int(resp.status)
+                    resp_body = resp.read().decode("utf-8", errors="replace")
+        except Exception as exc:
+            self._record_audit(url, host, False, f"upstream_error:{type(exc).__name__}")
+            return 502, {"allowed": False, "reason": f"upstream_error:{exc}"}
+
+        redacted = 0
+        if self.secret_broker is not None and resp_body:
+            resp_body, redacted = self.secret_broker.scrub_known_secrets(resp_body)
+        self._record_audit(url, host, True, "forwarded")
+        return status, {
+            "allowed": True,
+            "status": status,
+            "body": resp_body,
+            "redacted_secrets": redacted,
+        }
+
+    def start(self) -> "ZeroTrustEgressBroker":
+        broker = self
+
+        class _Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:  # noqa: N802
+                if self.path != "/egress":
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                length = int(self.headers.get("Content-Length") or "0")
+                raw = self.rfile.read(min(max(0, length), 1024 * 1024))
+                try:
+                    req_obj = json.loads(raw.decode("utf-8"))
+                except Exception:
+                    req_obj = {}
+                code, out = broker.forward_request(req_obj if isinstance(req_obj, dict) else {})
+                encoded = json.dumps(out, ensure_ascii=False).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(encoded)))
+                self.end_headers()
+                self.wfile.write(encoded)
+
+            def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+                _ = format, args
+
+        self._server = ThreadingHTTPServer((self.host, self.port), _Handler)
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+        return self
+
+    def stop(self) -> None:
+        if self._server is not None:
+            self._server.shutdown()
+            self._server.server_close()
+            self._server = None
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)
+            self._thread = None
+
+    def __enter__(self) -> "ZeroTrustEgressBroker":
+        return self.start()
+
+    def __exit__(self, *_exc: Any) -> None:
+        self.stop()

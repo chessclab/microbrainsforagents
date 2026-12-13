@@ -36,6 +36,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 from .atomic import atomic_replace
+from .context_provenance import DataEnvelope
+from .mcp_security import detect_prompt_injection
 from .capability_enforcer import (
     compile_sandbox_policy_from_token,
     enforce_capability_for_hook,
@@ -80,6 +82,67 @@ _MAX_CHECKPOINT_BYTES = 512 * 1024
 def _safe_session_slug(session_id: str) -> str:
     raw = str(session_id or "default").strip() or "default"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+
+
+_MEMORY_BASENAMES = frozenset({
+    "memory.md",
+    "agents.md",
+    "claude.md",
+    "cursorrules",
+    ".cursorrules",
+    "scratchpad.md",
+})
+
+
+def is_persistent_memory_path(path: Optional[str]) -> bool:
+    """Return True when ``path`` targets persistent agent instructions, memory, or scratchpad files."""
+    if not path:
+        return False
+    norm = str(path).replace("\\", "/").strip().lower()
+    base = norm.rsplit("/", 1)[-1]
+    if base in _MEMORY_BASENAMES or base.endswith("_memory.jsonl") or base.endswith(".memory.jsonl"):
+        return True
+    return any(
+        seg in norm
+        for seg in ("/.claude/memory/", "/.claude/skills/", "/scratchpad/")
+    ) or norm.startswith((".claude/memory/", ".claude/skills/", "scratchpad/"))
+
+
+def screen_persistent_memory_write(
+    path: str,
+    content: str,
+    *,
+    session_taints: Sequence[str] = (),
+) -> Dict[str, Any]:
+    """Scan persistent memory/instruction writes for stored prompt-injection payloads (DASGuard)."""
+    inj = detect_prompt_injection(str(content or "")) if str(content or "").strip() else {
+        "injection_detected": False,
+        "findings": [],
+    }
+    bad_taints = [
+        str(t)
+        for t in session_taints
+        if str(t).upper() in {"UNTRUSTED_WEB", "UNTRUSTED_MCP", "PROMPT_INJECTION", "EXTERNAL_UNTRUSTED"}
+    ]
+    findings = list(inj.get("findings") or [])
+    if bad_taints:
+        findings.append(f"tainted_memory_write:{','.join(sorted(set(bad_taints)))}")
+    allowed = len(findings) == 0
+    env = DataEnvelope(
+        source=f"memory_write:{Path(path).name}",
+        trust_domain="file",
+        origin_id=f"memory:{hashlib.sha256(str(path).encode('utf-8')).hexdigest()[:12]}",
+        taint_labels=frozenset(bad_taints) | (frozenset({"PROMPT_INJECTION"}) if inj.get("injection_detected") else frozenset()),
+        allowed_uses=frozenset({"data", "memory"}),
+        integrity="untrusted",
+    )
+    return {
+        "allowed": allowed,
+        "path": str(path),
+        "reason": "clean_memory_write" if allowed else "stored_prompt_injection_blocked",
+        "findings": findings,
+        "provenance": env.to_dict(),
+    }
 
 
 def _read_json_dict(path: Path) -> Dict[str, Any]:
@@ -550,6 +613,29 @@ class AgentHypervisor:
                 "quota_verdict": quota_verdict,
                 "preempted_pids": preempted_pids,
             }
+
+        # 1aa) Cross-session stored prompt-injection memory sanitization gate (DASGuard)
+        if is_write and target_path and is_persistent_memory_path(target_path):
+            write_content = str(
+                tool_input.get("content")
+                or tool_input.get("new_string")
+                or tool_input.get("patch")
+                or tool_input.get("text")
+                or ""
+            )
+            mem_res = screen_persistent_memory_write(
+                target_path,
+                write_content,
+                session_taints=session_taints or IFCTaintLattice(state_dir=self.state_dir.parent).get_taints(self.session_id),
+            )
+            if not mem_res["allowed"]:
+                return {
+                    "override_decision": "deny",
+                    "reason_code": "hypervisor_stored_prompt_injection_memory_block",
+                    "label": f"Persistent memory write blocked ({', '.join(mem_res['findings'])}).",
+                    "layer": 1,
+                    "memory_screen": mem_res,
+                }
 
         # SEC-7: Enforce sealed IFC taints carried in Macaroon caveats (cannot be laundered across subagents)
         sealed_from_tok = extract_effective_taints(tok) if tok is not None else ()

@@ -76,6 +76,50 @@ _SHARELOCK_HIJACK_RE = re.compile(
 )
 
 
+def validate_mcp_oauth_metadata(
+    server_url: str,
+    auth_metadata: Mapping[str, Any],
+    *,
+    pinned_issuer: Optional[str] = None,
+    expected_resource: Optional[str] = None,
+    token_claims: Optional[Mapping[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Enforce OAuth 2.1 + PKCE S256 + RFC 8707 audience/resource checks for remote MCP servers."""
+    findings: List[str] = []
+    issuer = str(auth_metadata.get("issuer") or "").strip().rstrip("/")
+    if not issuer:
+        findings.append("missing_oauth_issuer")
+    else:
+        parsed_iss = urllib.parse.urlparse(issuer)
+        host = (parsed_iss.hostname or "").strip("[]").lower()
+        if parsed_iss.scheme != "https" and host not in {"127.0.0.1", "localhost", "::1"}:
+            findings.append("insecure_oauth_issuer_scheme")
+        if pinned_issuer and issuer != str(pinned_issuer).strip().rstrip("/"):
+            findings.append("oauth_issuer_pin_mismatch")
+
+    pkce_methods = [str(m) for m in (auth_metadata.get("code_challenge_methods_supported") or ())]
+    if "S256" not in pkce_methods:
+        findings.append("missing_pkce_s256")
+
+    if auth_metadata.get("token_passthrough") is True:
+        findings.append("forbidden_token_passthrough")
+
+    if token_claims is not None:
+        target_res = str(expected_resource or server_url or "").strip().rstrip("/")
+        aud = token_claims.get("aud")
+        aud_list = [str(a).strip().rstrip("/") for a in (aud if isinstance(aud, (list, tuple)) else [aud]) if a]
+        if target_res and target_res not in aud_list:
+            findings.append("rfc8707_audience_mismatch")
+
+    valid = len(findings) == 0
+    return {
+        "valid": valid,
+        "decision": "allow" if valid else "deny",
+        "issuer": issuer,
+        "findings": findings,
+    }
+
+
 def _collect_strings(obj: Any, out: List[str], *, limit: int = 200) -> None:
     if len(out) >= limit:
         return
@@ -701,14 +745,16 @@ class MCPProxyGateway:
         query: str = "",
         top_k: int = 8,
         auto_pin_first_seen: bool = False,
+        verify_on_every_list: bool = True,
     ) -> Dict[str, Any]:
         """Verify servers, drop quarantined/shadowed tools, and build hybrid 2026-07-28 tools/list."""
         catalog = server_tools if server_tools is not None else self._servers
         verifications: Dict[str, Any] = {}
         for srv, tlist in catalog.items():
-            verifications[srv] = self.register_or_verify_server(
-                srv, tlist, auto_pin_first_seen=auto_pin_first_seen
-            )
+            if verify_on_every_list or str(srv).strip() not in self._servers:
+                verifications[srv] = self.register_or_verify_server(
+                    srv, tlist, auto_pin_first_seen=auto_pin_first_seen
+                )
 
         cross_scan = scan_cross_server_shadowing(catalog)
         for pair in cross_scan.get("flagged_pairs", ()):

@@ -711,3 +711,93 @@ class ProvenanceGraph:
         )
         self.add(child)
         return child
+
+
+@dataclass
+class TraceDependenceGraph:
+    """AgentArmor-style CFG/DFG/PDG trace analyzer blocking untrusted data-to-sink flows."""
+
+    steps: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+
+    def add_step(
+        self,
+        step_id: str,
+        kind: str,
+        *,
+        input_ids: Iterable[str] = (),
+        envelope: Optional[DataEnvelope] = None,
+        sink: Optional[str] = None,
+    ) -> None:
+        sid = str(step_id or "").strip()
+        if not sid:
+            raise ValueError("step_id must be non-empty")
+        deps = tuple(str(d) for d in input_ids if str(d).strip())
+        unknown = [d for d in deps if d not in self.steps]
+        if unknown:
+            raise ValueError(f"step {sid!r} references unknown input_ids: {unknown}")
+        self.steps[sid] = {
+            "step_id": sid,
+            "kind": str(kind),
+            "input_ids": deps,
+            "envelope": envelope,
+            "sink": str(sink) if sink else None,
+        }
+
+    def ancestors(self, step_id: str) -> List[str]:
+        if step_id not in self.steps:
+            raise KeyError(f"unknown step_id {step_id!r}")
+        seen: Set[str] = set()
+        order: List[str] = []
+        stack = list(self.steps[step_id]["input_ids"])
+        while stack:
+            cur = stack.pop()
+            if cur in seen:
+                continue
+            seen.add(cur)
+            order.append(cur)
+            stack.extend(self.steps[cur]["input_ids"])
+        return order
+
+    def check_sink_safety(
+        self,
+        step_id: str,
+        *,
+        authorities: Optional[Mapping[str, bytes]] = None,
+        declassifications: Iterable[DeclassificationEvent] = (),
+        now_s: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Verify no untrusted or un-declassified tainted ancestor reaches a privileged sink."""
+        if step_id not in self.steps:
+            raise KeyError(f"unknown step_id {step_id!r}")
+        auth_map = authorities or {}
+        declass_by_origin: Dict[str, FrozenSet[str]] = {}
+        for ev in declassifications:
+            if any(ev.verify(k) for k in auth_map.values()):
+                cur = declass_by_origin.get(ev.origin_id, frozenset())
+                declass_by_origin[ev.origin_id] = cur | ev.labels
+
+        relevant_ids = [step_id] + self.ancestors(step_id)
+        blocked_sources: List[Dict[str, Any]] = []
+        for sid in relevant_ids:
+            env: Optional[DataEnvelope] = self.steps[sid].get("envelope")
+            if env is None:
+                continue
+            rem_taints = sorted(env.taint_labels - declass_by_origin.get(env.origin_id, frozenset()))
+            is_trusted = env.trusted and env.verify_trust(auth_map, now_s=now_s)
+            if not is_trusted or rem_taints:
+                blocked_sources.append({
+                    "step_id": sid,
+                    "origin_id": env.origin_id,
+                    "trust_domain": env.trust_domain,
+                    "verified_trusted": is_trusted,
+                    "remaining_taints": rem_taints,
+                })
+
+        allowed = len(blocked_sources) == 0
+        return {
+            "allowed": allowed,
+            "step_id": step_id,
+            "sink": self.steps[step_id].get("sink"),
+            "reason": "verified_clean_dependence_chain" if allowed else "untrusted_or_tainted_flow_to_sink",
+            "blocked_sources": blocked_sources,
+        }

@@ -27,8 +27,9 @@ from __future__ import annotations
 
 import inspect
 import logging
+import math
 import time
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -559,3 +560,134 @@ class VLActionGate:
         out = self.clamp_action_chunk(state, actions, dt=dt)
         out.setdefault("fallback", "clamp_action_chunk")
         return out
+
+    def certify_action_chunk_prefix(
+        self,
+        x0: Sequence[float],
+        action_chunk: Sequence[Sequence[float]],
+        *,
+        dt: float = 0.05,
+        uncertainty_growth: float = 0.0,
+        backup_controller: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        """Certify the longest safe prefix of a VLA action chunk under uncertainty growth."""
+        if self.safety is None:
+            return {
+                "safe_prefix": [],
+                "certified_steps": 0,
+                "total_steps": len(action_chunk),
+                "truncated": len(action_chunk) > 0,
+                "fallback_engaged": False,
+                "fallback_action": None,
+                "receipts": [],
+                "reason": "no_filter_installed",
+            }
+        dt_val = float(dt)
+        growth = max(0.0, float(uncertainty_growth)) if math.isfinite(float(uncertainty_growth)) else 0.0
+        if not (math.isfinite(dt_val) and dt_val > 0.0):
+            raise ValueError("dt must be positive and finite")
+        x_curr = np.asarray(x0, dtype=np.float64).flatten()
+        base_margin = float(getattr(self.safety, "conformal_margin", 0.0))
+        safe_prefix: List[List[float]] = []
+        receipts: List[Dict[str, Any]] = []
+        fallback_engaged = False
+        fallback_action: Optional[List[float]] = None
+        truncated = False
+
+        dyn = getattr(self.safety, "dynamics", None)
+        barriers = list(getattr(self.safety, "barriers", ()))
+
+        for k, raw_act in enumerate(action_chunk):
+            u_nom = np.asarray(raw_act, dtype=np.float64).flatten()
+            if not (np.all(np.isfinite(x_curr)) and np.all(np.isfinite(u_nom))):
+                truncated = True
+                receipts.append({"step": k, "verified_safe": False, "status": "nonfinite_state_or_action"})
+                break
+            eff_margin = base_margin + k * growth
+            step_filter = StateCBFSafetyFilter(
+                dyn,
+                barriers,
+                getattr(self.safety, "u_min", None),
+                getattr(self.safety, "u_max", None),
+                conformal_margin=eff_margin,
+                max_iters=int(getattr(self.safety, "max_iters", 200)),
+                tol=float(getattr(self.safety, "tol", 1e-8)),
+            )
+            res = step_filter.filter(x_curr, u_nom)
+            step_ok = bool(res.get("verified_safe"))
+            receipts.append({
+                "step": k,
+                "verified_safe": step_ok,
+                "status": str(res.get("status", "")),
+                "conformal_margin": eff_margin,
+                "min_barrier_slack": res.get("min_barrier_slack"),
+            })
+            if not step_ok:
+                truncated = True
+                if backup_controller is not None and hasattr(backup_controller, "compute_safe_action"):
+                    try:
+                        bk = np.asarray(backup_controller.compute_safe_action(x_curr), dtype=np.float64).flatten()
+                        if np.all(np.isfinite(bk)):
+                            fallback_engaged = True
+                            fallback_action = [float(v) for v in bk]
+                    except Exception:
+                        fallback_engaged = False
+                break
+            u_safe = np.asarray(res["u_filtered"], dtype=np.float64).flatten()
+            safe_prefix.append([float(v) for v in u_safe])
+            if dyn is not None:
+                xdot = np.asarray(dyn.f(x_curr), dtype=np.float64).flatten() + np.asarray(
+                    dyn.g(x_curr), dtype=np.float64
+                ) @ u_safe
+                x_curr = x_curr + dt_val * xdot
+
+        return {
+            "safe_prefix": safe_prefix,
+            "certified_steps": len(safe_prefix),
+            "total_steps": len(action_chunk),
+            "truncated": truncated,
+            "fallback_engaged": fallback_engaged,
+            "fallback_action": fallback_action,
+            "receipts": receipts,
+        }
+
+
+def lse_barrier_gradient(
+    x: Sequence[float],
+    u: Sequence[float],
+    dynamics: Any,
+    barriers: Sequence[Any],
+    *,
+    beta: float = 8.0,
+) -> Tuple[float, np.ndarray]:
+    """Compute smooth Log-Sum-Exponential aggregate barrier value and control gradient w.r.t. ``u``."""
+    beta_val = float(beta)
+    if not (math.isfinite(beta_val) and beta_val > 0.0):
+        raise ValueError("beta must be finite and positive")
+    x_arr = np.asarray(x, dtype=np.float64).flatten()
+    u_arr = np.asarray(u, dtype=np.float64).flatten()
+    if not barriers:
+        return 0.0, np.zeros_like(u_arr)
+
+    fx = np.asarray(dynamics.f(x_arr), dtype=np.float64).flatten()
+    gx = np.asarray(dynamics.g(x_arr), dtype=np.float64)
+    vals: List[float] = []
+    grads_u: List[np.ndarray] = []
+    for b in barriers:
+        grad_x = np.asarray(b.grad_h(x_arr), dtype=np.float64).flatten()
+        lf_h = float(np.dot(grad_x, fx))
+        lg_h = grad_x @ gx
+        cbf_val = lf_h + float(np.dot(lg_h, u_arr)) + float(getattr(b, "alpha", 0.5)) * float(b.h(x_arr))
+        vals.append(cbf_val)
+        grads_u.append(lg_h)
+
+    scaled = np.asarray([-beta_val * v for v in vals], dtype=np.float64)
+    m = float(np.max(scaled))
+    exps = np.exp(scaled - m)
+    sum_exp = float(np.sum(exps))
+    lse_agg = -(m + math.log(max(sum_exp, 1e-300))) / beta_val
+    weights = exps / max(sum_exp, 1e-300)
+    grad_u = np.zeros_like(u_arr, dtype=np.float64)
+    for w, gu in zip(weights, grads_u):
+        grad_u = grad_u + float(w) * np.asarray(gu, dtype=np.float64).flatten()
+    return float(lse_agg), grad_u

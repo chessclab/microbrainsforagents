@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import sys
 from dataclasses import dataclass
-from typing import Any, Dict, FrozenSet, Optional, Protocol, Sequence, runtime_checkable
+from typing import Any, Dict, FrozenSet, Mapping, Optional, Protocol, Sequence, runtime_checkable
 
 ISOLATION_CAPABILITIES = frozenset({
     "filesystem_containment",
@@ -152,6 +152,92 @@ def isolation_report(provider: IsolationProvider, required: Sequence[str]) -> Di
     }
 
 
+def compile_sandbox_profile_from_policy(
+    policy_ir: Mapping[str, Any],
+    *,
+    workspace_dir: str,
+    platform: Optional[str] = None,
+    deny_net: bool = True,
+) -> Dict[str, Any]:
+    """Compile a canonical Policy IR / protected-path mapping into an OS sandbox spec."""
+    target_os = str(platform or sys.platform).strip().lower()
+    ws = str(workspace_dir or ".").strip() or "."
+    protected = [str(p) for p in (policy_ir.get("protected_paths") or ()) if str(p).strip()]
+    allow_domains = [str(d) for d in (policy_ir.get("allowed_web_domains") or ()) if str(d).strip()]
+    if target_os.startswith("linux"):
+        argv = [
+            "bwrap",
+            "--unshare-all",
+            *([] if not deny_net else ["--unshare-net"]),
+            "--ro-bind",
+            "/usr",
+            "/usr",
+            "--ro-bind",
+            "/lib",
+            "/lib",
+            "--bind",
+            ws,
+            ws,
+            "--chdir",
+            ws,
+            "--die-with-parent",
+        ]
+        for p in protected:
+            if p.startswith("/"):
+                argv.extend(["--ro-bind-try", p, p])
+        return {
+            "platform": "linux",
+            "backend": "bwrap",
+            "deny_net": bool(deny_net),
+            "argv": argv,
+            "protected_paths": protected,
+            "allowed_domains": allow_domains,
+        }
+    if target_os == "darwin":
+        deny_net_rule = "(deny network-outbound)" if deny_net else "(allow network-outbound)"
+        protected_rules = " ".join(f'(subpath "{p}")' for p in protected if "/" in p)
+        profile_lines = [
+            "(version 1)",
+            "(deny default)",
+            "(allow process-exec process-fork)",
+            "(allow file-read*)",
+            f'(allow file-write* (subpath "{ws}"))',
+        ]
+        if protected_rules:
+            profile_lines.append(f"(deny file-write* {protected_rules})")
+        profile_lines.append(deny_net_rule)
+        return {
+            "platform": "darwin",
+            "backend": "seatbelt",
+            "deny_net": bool(deny_net),
+            "argv": ["sandbox-exec", "-p", "\n".join(profile_lines)],
+            "profile": "\n".join(profile_lines),
+            "protected_paths": protected,
+            "allowed_domains": allow_domains,
+        }
+    argv = [
+        "aetheris-gate",
+        "sandbox",
+        "--cwd",
+        ws,
+        "--rw",
+        ws,
+        "--strip-secrets",
+    ]
+    if deny_net:
+        argv.append("--deny-net")
+    for dom in allow_domains:
+        argv.extend(["--allow-domain", dom])
+    return {
+        "platform": target_os,
+        "backend": "aetheris_gate_sandbox",
+        "deny_net": bool(deny_net),
+        "argv": argv,
+        "protected_paths": protected,
+        "allowed_domains": allow_domains,
+    }
+
+
 __all__ = [
     "ISOLATION_CAPABILITIES",
     "IsolationCapabilities",
@@ -159,6 +245,7 @@ __all__ = [
     "IsolationSelectionError",
     "NullIsolationProvider",
     "OsSandboxProvider",
+    "compile_sandbox_profile_from_policy",
     "isolation_report",
     "select_provider",
 ]
