@@ -61,6 +61,32 @@ export function scrubSecretsSync(value) {
 }
 
 let _wasmGateCache = new Map();
+let _wasmSdkModule;
+
+async function _importWasmSdk() {
+  // The extension ships inside aetheris_microbrains/host_bundles/..., while the
+  // wasm-sdk package lives at the repo root (or is supplied via env). Probe the
+  // known layouts instead of assuming one checkout depth.
+  if (_wasmSdkModule !== undefined) {
+    return _wasmSdkModule;
+  }
+  const env = typeof process !== "undefined" && process?.env ? process.env : {};
+  const candidates = [];
+  if (env.AETHERIS_WASM_SDK) {
+    candidates.push(String(env.AETHERIS_WASM_SDK));
+  }
+  candidates.push("../wasm-sdk/index.mjs", "../../wasm-sdk/index.mjs", "../../../wasm-sdk/index.mjs");
+  for (const cand of candidates) {
+    try {
+      _wasmSdkModule = await import(cand);
+      return _wasmSdkModule;
+    } catch {
+      // try the next layout
+    }
+  }
+  _wasmSdkModule = null;
+  return null;
+}
 
 export async function loadWasmGate(wasmPath = undefined) {
   const env = typeof process !== "undefined" && process?.env ? process.env : {};
@@ -72,7 +98,7 @@ export async function loadWasmGate(wasmPath = undefined) {
     return _wasmGateCache.get(cacheKey);
   }
   try {
-    const sdk = await import("../wasm-sdk/index.mjs");
+    const sdk = await _importWasmSdk();
     if (typeof sdk?.loadAetherisWasm !== "function") {
       return null;
     }
