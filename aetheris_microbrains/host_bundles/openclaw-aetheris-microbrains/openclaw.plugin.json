@@ -9,7 +9,10 @@
     "properties": {
       "profile": {
         "type": "string",
-        "enum": ["strict", "dev"],
+        "enum": [
+          "strict",
+          "dev"
+        ],
         "default": "dev"
       },
       "shadow": {
@@ -42,7 +45,16 @@
       },
       "sandboxWrap": {
         "type": "string",
-        "enum": ["none", "srt", "bwrap", "seatbelt", "landlock", "job", "aetheris-gate", "auto"],
+        "enum": [
+          "none",
+          "srt",
+          "bwrap",
+          "seatbelt",
+          "landlock",
+          "job",
+          "aetheris-gate",
+          "auto"
+        ],
         "default": "none"
       },
       "autoApproveEscalations": {
@@ -55,7 +67,9 @@
       },
       "matcher": {
         "type": "array",
-        "items": { "type": "string" }
+        "items": {
+          "type": "string"
+        }
       }
     }
   }

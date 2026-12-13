@@ -1,6 +1,6 @@
 """
 VSA Attention-as-Binding Algebraic Engine for Aetheris.
-Ported and evolved from December 2025 SOTA (arXiv:2512.xxxxx, "Attention as Binding: Vector Symbolic Perspective").
+Internal design note: VSA/HDC binding-and-unbinding attention (no external paper is cited; the arXiv-style reference that was here previously was a placeholder).
 
 Replaces Softmax Transformer Self-Attention (O(N^2)) with algebraic VSA binding and unbinding:
 1. Holographic Memory Store: Superposition of (Key_i (x) Value_i) using circular convolution in frequency domain.

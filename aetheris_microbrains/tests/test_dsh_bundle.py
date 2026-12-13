@@ -10,7 +10,7 @@ from aetheris_microbrains.install_dsh import BUNDLE_DIR_NAME, PACKAGE_NAME, self
 
 def test_dsh_bundle_structure_and_sanitization():
     repo_root = Path(__file__).resolve().parents[2]
-    bundle_dir = repo_root / BUNDLE_DIR_NAME
+    bundle_dir = repo_root / "aetheris_microbrains" / "host_bundles" / BUNDLE_DIR_NAME
 
     required = (
         "package.json",

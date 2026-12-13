@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 import json
 import shutil
 import socket
@@ -18,7 +20,7 @@ from aetheris_microbrains.hook import evaluate_hook_payload, evaluate_post_tool_
 from aetheris_microbrains.hook_daemon import serve_http
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-PLUGIN_FILE = REPO_ROOT / "opencode-aetheris-microbrains" / "aetheris-microbrains.js"
+PLUGIN_FILE = REPO_ROOT / "aetheris_microbrains" / "host_bundles" / "opencode-aetheris-microbrains" / "aetheris-microbrains.js"
 
 
 def _free_port() -> int:
@@ -105,6 +107,13 @@ def test_opencode_http_daemon_header_and_installer(tmp_path, capsys):
     assert cli_main(["install", "opencode", "--self-test"]) == 0
     assert "OPENCODE SELF-TEST PASSED" in capsys.readouterr().out
 
+    from aetheris_microbrains.doctor import run_doctor
+
+    report = run_doctor(project_dir=tmp_path, state_dir=tmp_path / "state")
+    by_name = {c["name"]: c for c in report["checks"]}
+    assert by_name["opencode:plugin"]["status"] == "ok"
+    assert by_name["opencode:daemon"]["status"] in {"ok", "warn"}
+
     port = _free_port()
     token = "test-opencode-token"
     t = threading.Thread(
@@ -155,7 +164,7 @@ def test_opencode_http_daemon_header_and_installer(tmp_path, capsys):
 def test_opencode_esm_plugin_smoke_with_node():
     node = shutil.which("node")
     if not node:
-        return
+        pytest.skip("node is not installed on PATH")
     fake_tok = _make_fixture_token(("sk", "live", "ABCDEF1234567890abcdef"))
     script = (
         f"import plugin from {json.dumps(PLUGIN_FILE.as_uri())};"

@@ -103,18 +103,18 @@ Microbrains works alongside any AI agent or framework:
 | **Qwen Code (`qwen`)** | **Qwen Code** | **Config & Contract Tested** | **Native Hook Adapter + CLI** (`aetheris install qwen` / `--host qwen`) | `PreToolUse`/`PostToolUse` hooks in `.qwen/settings(.local).json` (`timeout: 10`), native `run_shell_command`/`read_file`/`edit` matcher, `additionalContext` DLP, and `.qwen/` protection. |
 | **Google Antigravity Native Plugin** | **Google Antigravity** (IDE, CLI, 2.0) | **Local E2E / Contract Tested** | **Native Plugin + CLI** (`aetheris install antigravity`) | Top-level JSON `PreToolUse`/`PostToolUse` gate (`deny`/`force_ask`/`ask`), MCP tools, `AGENTS.md` rules, and skill. |
 | **Hermes Agent** | **Hermes Agent** | **Local E2E / Contract Tested** | **FastMCP + Lifecycle Hooks** (`aetheris-mcp` / `--host hermes`) | Zero-port `stdio` or HTTP MCP tools plus `pre_tool_call` (`block`/`approve` + Python AST inspection for `execute_code`). *(Note: `post_tool_call` findings are logged locally; Hermes ignores `post_tool_call` hook replies host-side.)* |
-| **DeepSeek Harness (DSH)** | **DeepSeek Harness** | **Advisory MCP** | **Cordis MCP Bundle** (`dsh-aetheris-microbrains-bundle`) | On-demand preflight, secret scrubbing, audit, and routing tools over Streamable HTTP (`127.0.0.1:8766/mcp`). |
+| **DeepSeek Harness (DSH)** | **DeepSeek Harness** | **Advisory MCP** | **Cordis MCP Bundle** (`aetheris_microbrains/host_bundles/dsh-aetheris-microbrains-bundle`) | On-demand preflight, secret scrubbing, audit, and routing tools over Streamable HTTP (`127.0.0.1:8766/mcp`). |
 | **Manus (Custom MCP)** | **Manus**, **Manus 2.0** | **Advisory MCP + Bearer Auth** | **Remote Streamable HTTP Profile** (`aetheris-mcp --profile manus` / [`docs/manus-integration.md`](docs/manus-integration.md)) | 5-tool advisory MCP allowlist (`preflight`, `scrub_and_scan`, `scan_mcp_tools`, `narrow_tools`, `health`), HTTPS/Bearer auth middleware, and path/state isolation. |
 | **Autonomous Coding Agents** | **SWE-agent**, **Aider** | **Python API** | **Python API** (`mb.decide(...)`) | Catches syntax errors, leaked credentials, and dangerous shell commands before tests run. |
 | **Grok Build** | **Grok Build** | **Grok Hook v1 Tested** | **Hooks + Project Skill + CLI** (`aetheris install grok` / `.cursor/skills/microbrains/`) | 8-event `.cursor/hooks.json` (`preToolUse`/`postToolUse` + `CallMcpTool`/`FetchMcpResource`/`EditNotebook` translation, `ask` on `preToolUse`, `beforeShellExecution`, `beforeMCPExecution`, `beforeReadFile`), `--replace-tool-output` DLP, `conversation_id` IFC, and auto `aetheris-gate` shim. |
 | **Devin** | **Devin** | **Hook & Installer Tested** | **Native Hook v1 + CLI** (`aetheris install devin` / `--host devin` / `--host auto`) | `.devin/hooks.v1.json` (`PreToolUse`/`PostToolUse` `decision: approve\|block` + exit 2), `DEVIN_PROJECT_DIR` auto-detect, structured `tool_response` DLP `additionalContext` alerts, and `.devin/` self-protection. |
 | **Cline** | **Cline (VS Code & CLI)** | **Hook & Installer Tested** | **Native Hooks + CLI** (`aetheris install cline` / `--host cline`) | `.clinerules/hooks/`, `~/Documents/Cline/Rules/Hooks/`, and `~/.cline/hooks/` (`CLINE_DIR` / `CLINE_HOOKS_DIR`), `PreToolUse`/`PostToolUse` (+ `.ps1`), `cancel: true/false`, `SEARCH/REPLACE` diff AST, and `.clinerules/`/`.cline/` protection. |
 | **MiniMax Code (`mcode`)** | **MiniMax Code** | **Hook & Installer Tested** | **Native Hooks + CLI** (`aetheris install mcode` / `--host mcode`) | `.minimax/hooks.json` (`PreToolUse`/`PostToolUse`, `commandWindows`, `timeout: 10`), lowercase native matcher, silent allow / `ask` / exit 2 deny, `additionalContext` DLP, and `.minimax/` protection. |
-| **OpenClaw** | **OpenClaw** | **Local E2E / Contract Tested** | **Native Gateway Plugin** (`openclaw-aetheris-microbrains/` / `aetheris install openclaw`) | Typed `before_tool_call` gate (`block`/`requireApproval`), `tool_result_persist` DLP scrubber, and managed daemon. |
-| **OpenCode** | **OpenCode** | **Config & Plugin Tested** | **Native Plugin + CLI** (`opencode-aetheris-microbrains/` / `aetheris install opencode`) | ESM `tool.execute.before` / `tool.execute.after` plugin blocking via `--host opencode` daemon, `.opencode/` protection, and secret scrubbing. |
-| **Kilo Code** | **Kilo Code** | **Config & Plugin Tested** | **Native Plugin + CLI** (`kilocode-aetheris-microbrains/` / `aetheris install kilocode`) | ESM `tool.execute.before` / `tool.execute.after` plugin blocking via `--host kilocode` daemon, `.kilo/` protection, and secret scrubbing. |
-| **Pi Coding Agent** | **Pi** | **Config & Extension Tested** | **Native Extension + CLI** (`pi-aetheris-microbrains/` / `aetheris install pi`) | Zero-dep ESM extension: `tool_call` (`block` + `ctx.ui.confirm` escalation), `tool_result` DLP scrubbing, `/aetheris` status command, and `.pi/` protection. |
-| **OMP (Oh My Pi)** | **OMP (`oh-my-pi`)** | **Config & Extension Tested** | **Native Extension + CLI** (`omp-aetheris-microbrains/` / `aetheris install omp`) | Zero-dep ESM extension: `tool_call` (`block` + `ctx.ui.confirm` escalation), `tool_result` DLP scrubbing, `/aetheris` & `/aetheris-config`, and `.omp/` protection. |
+| **OpenClaw** | **OpenClaw** | **Local E2E / Contract Tested** | **Native Gateway Plugin** (`aetheris_microbrains/host_bundles/openclaw-aetheris-microbrains/` / `aetheris install openclaw`) | Typed `before_tool_call` gate (`block`/`requireApproval`), `tool_result_persist` DLP scrubber, and managed daemon. |
+| **OpenCode** | **OpenCode** | **Config & Plugin Tested** | **Native Plugin + CLI** (`aetheris_microbrains/host_bundles/opencode-aetheris-microbrains/` / `aetheris install opencode`) | ESM `tool.execute.before` / `tool.execute.after` plugin blocking via `--host opencode` daemon, `.opencode/` protection, and secret scrubbing. |
+| **Kilo Code** | **Kilo Code** | **Config & Plugin Tested** | **Native Plugin + CLI** (`aetheris_microbrains/host_bundles/kilocode-aetheris-microbrains/` / `aetheris install kilocode`) | ESM `tool.execute.before` / `tool.execute.after` plugin blocking via `--host kilocode` daemon, `.kilo/` protection, and secret scrubbing. |
+| **Pi Coding Agent** | **Pi** | **Config & Extension Tested** | **Native Extension + CLI** (`aetheris_microbrains/host_bundles/pi-aetheris-microbrains/` / `aetheris install pi`) | Zero-dep ESM extension: `tool_call` (`block` + `ctx.ui.confirm` escalation), `tool_result` DLP scrubbing, `/aetheris` status command, and `.pi/` protection. |
+| **OMP (Oh My Pi)** | **OMP (`oh-my-pi`)** | **Config & Extension Tested** | **Native Extension + CLI** (`aetheris_microbrains/host_bundles/omp-aetheris-microbrains/` / `aetheris install omp`) | Zero-dep ESM extension: `tool_call` (`block` + `ctx.ui.confirm` escalation), `tool_result` DLP scrubbing, `/aetheris` & `/aetheris-config`, and `.omp/` protection. |
 | **ZCode** | **ZCode** | **Bundle & Contract Tested** | **Marketplace Plugin + CLI** (`.zcode-plugin/` / `aetheris install zcode`) | One-click Marketplace `PreToolUse`/`PostToolUse` process hooks (`zcode_gate.py`), `microbrains` skill, `/mb:audit`/`doctor`/`preflight`, and `.zcode/` protection. |
 | **Kimi Code (`kimi`)** | **Kimi Code CLI** | **Plugin & Contract Tested** | **Native Kimi Plugin + Adapter** (`kimi.plugin.json` / `.kimi-plugin/` / `--host kimi`) | One-command `/plugins install` `PreToolUse`/`PostToolUse` gate (`kimi_gate.py`), silent allow & host-defer escalation, exit-2 deny, journal-only DLP, optional `aetheris-mcp`, and `.kimi-code/`/`.kimi-plugin/` protection. |
 | **OpenHands** | **OpenHands** | **Hook & SDK Tested** | **Hook Installer + SDK Analyzer** (`.openhands/hooks.json` + `AetherisSecurityAnalyzer` / `aetheris install openhands`) | `PreToolUse`/`PostToolUse` gating for `terminal`/`file_editor`, Python SDK `SecurityAnalyzerBase` (`LOW`/`MEDIUM`/`HIGH`), and `.openhands/` protection. |
@@ -716,7 +716,7 @@ aetheris install qwen --workspace . --use-rust-shim --profile guardrails
 
 ## OpenClaw Integration (Native Gateway Plugin: `before_tool_call` + DLP)
 
-**OpenClaw** integrates natively via the Gateway plugin bundle in [`openclaw-aetheris-microbrains/`](openclaw-aetheris-microbrains/) (`@aetheris/openclaw-microbrains`) paired with the `--host openclaw` adapter in `hook.py` and `hook_daemon.py`.
+**OpenClaw** integrates natively via the Gateway plugin bundle in [`aetheris_microbrains/host_bundles/openclaw-aetheris-microbrains/`](aetheris_microbrains/host_bundles/openclaw-aetheris-microbrains/) (`@aetheris/openclaw-microbrains`) paired with the `--host openclaw` adapter in `hook.py` and `hook_daemon.py`.
 
 - **Pre-Flight Gate (`before_tool_call`, priority `100`):** Intercepts OpenClaw tool calls (`exec`, `apply_patch`, `fs_write`, `web_search`, `send_message`, `spawn_agent`, MCP tools) using a fail-closed HTTP call to the local warm daemon (`POST /v1/hook/pre` with `X-Aetheris-Host: openclaw`), returning `{ block: true, blockReason }`, native `requireApproval` (`timeoutBehavior: "deny"`), `{ params }` sandbox rewrites, or automatic blocking on unattended `trigger: "cron"` escalations.
 - **Synchronous Transcript Scrubbing (`tool_result_persist`):** Redacts API keys, DB credentials, and PEM private keys before OpenClaw writes tool outputs to session transcripts.
@@ -725,7 +725,7 @@ aetheris install qwen --workspace . --use-rust-shim --profile guardrails
 ```bash
 pip install -e .
 aetheris install openclaw --self-test
-openclaw plugins install --link ./openclaw-aetheris-microbrains
+openclaw plugins install --link ./aetheris_microbrains/host_bundles/openclaw-aetheris-microbrains
 # Or merge into ~/.openclaw/openclaw.json automatically:
 aetheris install openclaw
 openclaw gateway restart
@@ -735,7 +735,7 @@ openclaw gateway restart
 
 ## OpenCode Integration (Native `.opencode/plugins` ESM Plugin + Benchmarks)
 
-**OpenCode** is natively supported via [`opencode-aetheris-microbrains/aetheris-microbrains.js`](opencode-aetheris-microbrains/aetheris-microbrains.js) paired with the `--host opencode` adapter in `hook.py` and `hook_daemon.py`:
+**OpenCode** is natively supported via [`aetheris_microbrains/host_bundles/opencode-aetheris-microbrains/aetheris-microbrains.js`](aetheris_microbrains/host_bundles/opencode-aetheris-microbrains/aetheris-microbrains.js) paired with the `--host opencode` adapter in `hook.py` and `hook_daemon.py`:
 
 - **Pre/Post-Tool ESM Hooks:** `tool.execute.before` checks tool calls (`bash`, `write`, `edit`, `read`, MCP tools) over HTTP/1.1 keep-alive against `aetheris-daemon` (blocking unsafe calls or rewrites on `output.args`), while `tool.execute.after` synchronously scrubs leaked secrets from `output.output` and updates cross-turn IFC taint.
 - **Control-Plane Self-Protection:** `.opencode/`, `.opencode/plugins/`, `opencode.json`, and `opencode.jsonc` are write-protected by default.
@@ -779,7 +779,7 @@ aetheris-daemon --http --host kilocode --port 8765   # optional warm HTTP daemon
 
 ## Pi Coding Agent Integration (Zero-npm-Dep Native Extension + Benchmarks)
 
-Give **Pi** local pre-flight safety and **81% schema token savings** on CPU with a **zero-npm-dependency, single-file ESM extension** (`pi-aetheris-microbrains/index.js` — no `npm install` or build step on the Pi side) backed by the pure-stdlib Python security core and an **auto-starting loopback HTTP daemon** (`AETHERIS_AUTO_START=1`):
+Give **Pi** local pre-flight safety and **81% schema token savings** on CPU with a **zero-npm-dependency, single-file ESM extension** (`aetheris_microbrains/host_bundles/pi-aetheris-microbrains/index.js` — no `npm install` or build step on the Pi side) backed by the pure-stdlib Python security core and an **auto-starting loopback HTTP daemon** (`AETHERIS_AUTO_START=1`):
 
 - **Zero-friction & Pi-native:** Auto-discovered under `.pi/extensions/` or `~/.pi/agent/extensions/`, auto-spawns `aetheris-daemon` on localhost if not already running (and shuts it down cleanly on `session_shutdown`), supports `/reload`, `/aetheris`, and `/aetheris-config` (masked token + stats), and reads `.pi/settings.json` (`"aetheris": { ... }`) + env vars.
 - **Interactive Layer 3 Escalation:** Uses `ctx.ui.confirm()` in TUI and RPC modes before ambiguous actions execute (`blockOnEscalate` fallback when non-interactive).
@@ -792,7 +792,7 @@ aetheris install pi --workspace .                    # or omit --workspace for ~
 pi                                                   # auto-spawns loopback daemon (or run: aetheris-daemon --http --host pi --port 8765)
 ```
 
-*(Also supports **OMP (`oh-my-pi`)** natively via `omp-aetheris-microbrains/`: run `aetheris install omp --workspace .` for `.omp/` protection, `~/.omp/agent/extensions/` discovery, and auto-spawning `--host omp` daemon support.)*
+*(Also supports **OMP (`oh-my-pi`)** natively via `aetheris_microbrains/host_bundles/omp-aetheris-microbrains/`: run `aetheris install omp --workspace .` for `.omp/` protection, `~/.omp/agent/extensions/` discovery, and auto-spawning `--host omp` daemon support.)*
 
 | Benchmark Suite | Results (Pi + Microbrains, CPU-Only) |
 |---|---|
@@ -807,7 +807,7 @@ pi                                                   # auto-spawns loopback daem
 
 ## OMP (Oh My Pi) Integration (Zero-npm-Dep Extension + Benchmarks)
 
-Give **OMP (`oh-my-pi`)** local pre-flight guardrails, secret scrubbing, and **56–81% cache-adjusted token savings** via a **zero-npm-dependency native extension** (`omp-aetheris-microbrains/index.js`):
+Give **OMP (`oh-my-pi`)** local pre-flight guardrails, secret scrubbing, and **56–81% cache-adjusted token savings** via a **zero-npm-dependency native extension** (`aetheris_microbrains/host_bundles/omp-aetheris-microbrains/index.js`):
 
 - **Auto-discovered & auto-spawning:** Installs into `.omp/extensions/` or `~/.omp/agent/extensions/`, auto-starts the loopback HTTP daemon (`AETHERIS_AUTO_START=1`) on first check, and shuts it down cleanly on `session_shutdown`.
 - **Interactive gating & post-tool DLP:** `tool_call` pre-flight blocking + `ctx.ui.confirm()` Layer 3 escalation; `tool_result` synchronous scrubbing (Stripe, AWS, GitHub PAT, PEM, Base64-wrapped keys, real DB URIs — intentionally ignoring placeholder passwords like `pass`/`changeme`) + `<system>` prompt-injection flagging.
@@ -832,7 +832,7 @@ omp                                                   # auto-spawns loopback dae
 
 ## DeepSeek Harness (DSH) Integration (Cordis MCP Bundle)
 
-DeepSeek Harness connects directly to `aetheris_microbrains.mcp_server` via the bundled Cordis package in [`dsh-aetheris-microbrains-bundle/`](dsh-aetheris-microbrains-bundle/) (`@local/aetheris-microbrains-mcp`), using `@deepseek-ai/dsh-mcp-client` over Streamable HTTP (`http://127.0.0.1:8766/mcp`).
+DeepSeek Harness connects directly to `aetheris_microbrains.mcp_server` via the bundled Cordis package in [`aetheris_microbrains/host_bundles/dsh-aetheris-microbrains-bundle/`](aetheris_microbrains/host_bundles/dsh-aetheris-microbrains-bundle/) (`@local/aetheris-microbrains-mcp`), using `@deepseek-ai/dsh-mcp-client` over Streamable HTTP (`http://127.0.0.1:8766/mcp`).
 
 ### Quick Setup for DeepSeek Harness
 
@@ -845,7 +845,7 @@ DeepSeek Harness connects directly to `aetheris_microbrains.mcp_server` via the 
    ```bash
    python -m aetheris_microbrains.mcp_server --http --port 8766
    ```
-3. **Register `./dsh-aetheris-microbrains-bundle` in DeepSeek Harness:**
+3. **Register `./aetheris_microbrains/host_bundles/dsh-aetheris-microbrains-bundle` in DeepSeek Harness:**
    Load or install the bundle (`@local/aetheris-microbrains-mcp`) in DSH, start a new session, and verify with `mcp__microbrains__microbrain_health`.
    - `failOnStartupError: false` in `cordis.patch.yml` ensures DSH starts cleanly even if the local port `8766` server isn't started yet.
    - **Port note:** The MCP bundle uses port `8766` (`/mcp`), while the optional REST worker client ([`dsh_microbrain_client.py`](aetheris_microbrains/evolution/dsh_microbrain_client.py)) defaults to port `8080`.

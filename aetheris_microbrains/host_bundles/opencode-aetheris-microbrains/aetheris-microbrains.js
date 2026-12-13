@@ -1,3 +1,7 @@
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
 const _SECRET_PATTERNS = [
   /\b(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{16,}\b/g,
   /\bsk-(?:ant|proj)-[0-9A-Za-z_-]{16,}\b/g,
@@ -57,6 +61,43 @@ export function scrubSecretsSync(value) {
   return { value, redacted: false, count: 0 };
 }
 
+function _readDaemonState() {
+  // The daemon writes its bearer token to hook_daemon.json; reading it keeps the
+  // plugin usable when the daemon was started without an explicit --token.
+  if (typeof process === "undefined" || !process?.versions?.node) return null;
+  const env = process.env || {};
+  const candidates = [];
+  if (env.AETHERIS_STATE_DIR) candidates.push(join(env.AETHERIS_STATE_DIR, "hook_daemon.json"));
+  if (process.platform === "win32") {
+    if (env.LOCALAPPDATA) candidates.push(join(env.LOCALAPPDATA, "aetheris-microbrains", "hook_daemon.json"));
+  } else if (process.platform === "darwin") {
+    candidates.push(join(homedir(), "Library", "Application Support", "aetheris-microbrains", "hook_daemon.json"));
+  } else {
+    const xdg = env.XDG_STATE_HOME || join(homedir(), ".local", "state");
+    candidates.push(join(xdg, "aetheris-microbrains", "hook_daemon.json"));
+  }
+  for (const cand of candidates) {
+    try {
+      const info = JSON.parse(readFileSync(cand, "utf8"));
+      if (info && typeof info.auth === "string" && info.auth) return info;
+    } catch {
+      // missing or unreadable state file: try the next location
+    }
+  }
+  return null;
+}
+
+function _resolveToken(overrides, daemonUrl) {
+  const env = typeof process !== "undefined" && process?.env ? process.env : {};
+  const explicit = String(overrides.token ?? env.AETHERIS_DAEMON_TOKEN ?? "");
+  if (explicit) return explicit;
+  const state = _readDaemonState();
+  if (!state?.auth) return "";
+  const urlPort = (String(daemonUrl).match(/:(\d+)(?:\/|$)/) || [])[1];
+  if (urlPort && String(state.port) !== String(urlPort)) return "";
+  return String(state.auth);
+}
+
 function _resolveEnvConfig(overrides = {}) {
   const env = typeof process !== "undefined" && process?.env ? process.env : {};
   const daemonUrl = String(overrides.daemonUrl || env.AETHERIS_DAEMON_URL || "http://127.0.0.1:8765").replace(/\/+$/, "");
@@ -64,7 +105,7 @@ function _resolveEnvConfig(overrides = {}) {
   const timeoutMs = Math.min(Math.max(Number.isFinite(timeoutRaw) ? timeoutRaw : 2500, 200), 4500);
   return {
     daemonUrl,
-    token: String(overrides.token ?? env.AETHERIS_DAEMON_TOKEN ?? ""),
+    token: _resolveToken(overrides, daemonUrl),
     shadow: Boolean(overrides.shadow ?? env.AETHERIS_HOOK_SHADOW === "1"),
     failClosed: overrides.failClosed ?? env.AETHERIS_FAIL_CLOSED !== "0",
     blockOnEscalate: overrides.blockOnEscalate ?? env.AETHERIS_BLOCK_ON_ESCALATE !== "0",
@@ -160,7 +201,16 @@ export async function AetherisMicrobrainsPlugin(ctx = {}) {
         },
       };
       try {
-        await _postDaemon(`${cfg.daemonUrl}/v1/hook/post`, cfg.token, payload, cfg.timeoutMs);
+        const post = await _postDaemon(`${cfg.daemonUrl}/v1/hook/post`, cfg.token, payload, cfg.timeoutMs);
+        // Prefer the daemon's richer redaction (JWT/Bearer/DB URIs/PEM, etc.)
+        // over the local regex set when it returns a scrubbed copy.
+        if (
+          post && typeof post === "object" &&
+          typeof post.redacted_output === "string" &&
+          output && typeof output === "object" && "output" in output
+        ) {
+          output.output = post.redacted_output;
+        }
       } catch {
         // Best-effort IFC taint update; secrets already scrubbed synchronously
       }

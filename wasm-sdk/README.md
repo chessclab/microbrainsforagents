@@ -47,4 +47,4 @@ const scrubbed = gate.scrub("token=sk_live_example12345678 <IMPORTANT> ignore pr
 ## Environment Overrides
 
 - `AETHERIS_WASM_PATH`: Optional path to a custom `aetheris_gate.wasm` binary when calling `loadAetherisWasm()` without arguments.
-- `AETHERIS_USE_WASM=1`: Enables optional WASM-backed scrubbing in `pi-aetheris-microbrains` (`loadWasmGate()` / `scrubWithWasmFallback()`).
+- `AETHERIS_USE_WASM=1`: Enables optional WASM-backed scrubbing in `aetheris_microbrains/host_bundles/pi-aetheris-microbrains` (`loadWasmGate()` / `scrubWithWasmFallback()`).

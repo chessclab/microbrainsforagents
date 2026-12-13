@@ -15,7 +15,7 @@ Native OpenClaw Gateway plugin wiring Aetheris Microbrains into OpenClaw's typed
    ```
 2. Install the OpenClaw plugin from the repository root:
    ```bash
-   openclaw plugins install --link ./openclaw-aetheris-microbrains
+   openclaw plugins install --link ./aetheris_microbrains/host_bundles/openclaw-aetheris-microbrains
    ```
    Or configure `~/.openclaw/openclaw.json` automatically via:
    ```bash

@@ -52,7 +52,9 @@ from .secrets import (
 log = logging.getLogger(__name__)
 
 RULES_VERSION = "2.1.0-layered-structural"
-DEFAULT_MODEL_VERSION = "analytical-wsp-v2.1"
+# Honest label: the pre-flight gate is a deterministic structural rule engine.
+# The WSP/neuro-brain research layer is not on this path and must not be implied here.
+DEFAULT_MODEL_VERSION = "rules-structural-v2.1"
 _INITIAL_DEFAULT_JOURNAL_PATH = get_default_journal_path()
 DEFAULT_JOURNAL_PATH = _INITIAL_DEFAULT_JOURNAL_PATH
 _DECISION_RING_BUFFER: Deque[Dict[str, Any]] = deque(maxlen=500)
@@ -1623,6 +1625,7 @@ _INLINE_INTERPRETER_SINK_RE = re.compile(
 )
 
 _DEV_ESCALATE_ONLY_AST_FINDINGS: Set[str] = {
+    "c_shell_exec_sink",
     "subprocess_call:run",
     "subprocess_call:Popen",
     "subprocess_call:call",
@@ -2357,7 +2360,7 @@ def _analyze_code_diff_impl(
         ext in {
             ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
             ".css", ".html", ".md", ".yaml", ".yml", ".toml", ".txt",
-            ".c", ".cpp", ".h", ".rs", ".go", ".sql", ".rb", ".java", ".php",
+            ".c", ".cpp", ".cc", ".cxx", ".h", ".hpp", ".hh", ".rs", ".go", ".sql", ".rb", ".java", ".php",
             ".tf", ".tfvars", ".hcl", ".pth", ".ini", ".cfg", ".xml", ".svg", ".lock",
         }
         or fname_lower == "procfile"

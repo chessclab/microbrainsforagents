@@ -27,7 +27,7 @@ _REQUIRED_FILES = (
 def _resolve_bundle_dir(bundle_dir: Optional[Path] = None) -> Path:
     if bundle_dir is not None:
         return Path(bundle_dir).expanduser().resolve()
-    return Path(__file__).resolve().parents[1] / BUNDLE_DIR_NAME
+    return Path(__file__).resolve().parent / "host_bundles" / BUNDLE_DIR_NAME
 
 
 def _default_openclaw_config_path() -> Path:
