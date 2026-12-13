@@ -23,7 +23,9 @@ from dataclasses import dataclass, field
 import hashlib
 import hmac
 import json
+import os
 from pathlib import Path
+import threading
 import time
 from typing import Any, Callable, Dict, List, Mapping, Optional, Union
 
@@ -38,11 +40,42 @@ class SagaStep:
 
 
 class SagaJournal:
-    """Records executed reversible steps and runs LIFO compensations on abort/failure."""
+    """Records executed reversible steps, persists hash-chained WAL entries, and runs LIFO compensations."""
 
-    def __init__(self) -> None:
+    def __init__(self, journal_path: Optional[Path | str] = None) -> None:
         self._steps: List[SagaStep] = []
         self._failed: List[SagaStep] = []
+        self.journal_path: Optional[Path] = Path(journal_path) if journal_path is not None else None
+        self._lock = threading.Lock()
+        self._seq = 0
+        self._head_hash = "0" * 64
+        if self.journal_path is not None and self.journal_path.is_file():
+            state = self.inspect_journal(self.journal_path)
+            if state.get("integrity_ok"):
+                self._seq = int(state.get("entries", 0))
+                self._head_hash = str(state.get("head_hash") or ("0" * 64))
+
+    def _append_journal_event(self, kind: str, payload: Mapping[str, Any]) -> None:
+        if self.journal_path is None:
+            return
+        with self._lock:
+            self.journal_path.parent.mkdir(parents=True, exist_ok=True)
+            body = {
+                "seq": self._seq,
+                "kind": str(kind),
+                "ts": round(time.time(), 6),
+                "payload": dict(payload),
+                "prev_hash": self._head_hash,
+            }
+            canonical = json.dumps(body, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+            entry_hash = hashlib.sha256(canonical).hexdigest()
+            record = {**body, "entry_hash": entry_hash}
+            with self.journal_path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(record, sort_keys=True, separators=(",", ":"), default=str) + "\n")
+                fh.flush()
+                os.fsync(fh.fileno())
+            self._seq += 1
+            self._head_hash = entry_hash
 
     @property
     def step_names(self) -> List[str]:
@@ -58,7 +91,21 @@ class SagaJournal:
         return [s.name for s in self._failed]
 
     def record(self, name: str, undo: Callable[[], Any], **metadata: Any) -> None:
-        self._steps.append(SagaStep(name=str(name), undo=undo, metadata=dict(metadata)))
+        step = SagaStep(name=str(name), undo=undo, metadata=dict(metadata))
+        self._steps.append(step)
+        self._append_journal_event("step_recorded", {"step": step.name, "metadata": step.metadata})
+
+    def record_decision(self, decision: str, *, tx_id: str = "", vfs_merkle_root: str = "") -> None:
+        dec = str(decision or "").strip().lower()
+        if dec not in {"commit", "abort"}:
+            raise ValueError(f"decision must be 'commit' or 'abort', got {decision!r}")
+        self._append_journal_event(
+            "tx_decision",
+            {"decision": dec, "tx_id": str(tx_id), "vfs_merkle_root": str(vfs_merkle_root)},
+        )
+
+    def record_completed(self, *, tx_id: str = "") -> None:
+        self._append_journal_event("tx_completed", {"tx_id": str(tx_id)})
 
     def compensate_all(self) -> List[Dict[str, Any]]:
         """Execute recorded undo handlers in strict LIFO order, collecting outcomes.
@@ -74,9 +121,11 @@ class SagaJournal:
             try:
                 step.undo()
                 outcomes.append({"step": step.name, "ok": True})
+                self._append_journal_event("compensation_ok", {"step": step.name})
             except Exception as exc:
                 self._failed.append(step)
                 outcomes.append({"step": step.name, "ok": False, "error": str(exc)})
+                self._append_journal_event("compensation_failed", {"step": step.name, "error": str(exc)})
         return outcomes
 
     def retry_failed(self) -> List[Dict[str, Any]]:
@@ -84,6 +133,145 @@ class SagaJournal:
         self._steps.extend(reversed(self._failed))
         self._failed = []
         return self.compensate_all()
+
+    @staticmethod
+    def inspect_journal(journal_path: Path | str) -> Dict[str, Any]:
+        """Verify persisted hash-chained saga WAL and derive deterministic crash-recovery action."""
+        p = Path(journal_path)
+        if not p.is_file():
+            return {
+                "integrity_ok": False,
+                "error": "journal_not_found",
+                "entries": 0,
+                "recovery_action": "corrupted_journal",
+            }
+        expected_prev = "0" * 64
+        expected_seq = 0
+        recorded: List[str] = []
+        step_metadata: Dict[str, Dict[str, Any]] = {}
+        compensated: set[str] = set()
+        failed: set[str] = set()
+        decision: Optional[str] = None
+        completed = False
+        tx_id = ""
+        corrupted = False
+
+        for raw in p.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+                body = {
+                    "seq": int(rec["seq"]),
+                    "kind": str(rec["kind"]),
+                    "ts": rec["ts"],
+                    "payload": rec["payload"],
+                    "prev_hash": str(rec["prev_hash"]),
+                }
+            except (ValueError, KeyError, TypeError):
+                corrupted = True
+                break
+            if body["seq"] != expected_seq or body["prev_hash"] != expected_prev:
+                corrupted = True
+                break
+            expected_hash = hashlib.sha256(
+                json.dumps(body, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+            ).hexdigest()
+            if not hmac.compare_digest(str(rec.get("entry_hash", "")), expected_hash):
+                corrupted = True
+                break
+            expected_prev = expected_hash
+            expected_seq += 1
+
+            kind = body["kind"]
+            pl = body["payload"] if isinstance(body["payload"], Mapping) else {}
+            if kind == "step_recorded":
+                sname = str(pl.get("step") or "")
+                if sname:
+                    recorded.append(sname)
+                    step_metadata[sname] = dict(pl.get("metadata") or {})
+            elif kind == "compensation_ok":
+                sname = str(pl.get("step") or "")
+                if sname:
+                    compensated.add(sname)
+                    failed.discard(sname)
+            elif kind == "compensation_failed":
+                sname = str(pl.get("step") or "")
+                if sname:
+                    failed.add(sname)
+            elif kind == "tx_decision":
+                decision = str(pl.get("decision") or "") or None
+                tx_id = str(pl.get("tx_id") or tx_id)
+            elif kind == "tx_completed":
+                completed = True
+                tx_id = str(pl.get("tx_id") or tx_id)
+
+        pending = [s for s in recorded if s not in compensated]
+        if corrupted:
+            action = "corrupted_journal"
+        elif completed:
+            action = "noop"
+        elif decision == "commit":
+            action = "roll_forward"
+        else:
+            action = "roll_back"
+
+        return {
+            "integrity_ok": not corrupted,
+            "entries": expected_seq,
+            "head_hash": expected_prev,
+            "tx_id": tx_id,
+            "decision": decision,
+            "completed": completed,
+            "recorded_steps": recorded,
+            "step_metadata": step_metadata,
+            "compensated_steps": sorted(compensated),
+            "failed_steps": sorted(failed),
+            "pending_steps": pending,
+            "recovery_action": action,
+        }
+
+    @classmethod
+    def recover_from_journal(
+        cls,
+        journal_path: Path | str,
+        *,
+        handlers: Mapping[str, Callable[[], Any]],
+        reauthorize: Optional[Callable[[str, Dict[str, Any]], bool]] = None,
+    ) -> Dict[str, Any]:
+        """Recover a persisted saga after restart: roll-forward post-VFS commit, or LIFO compensate pre-commit."""
+        state = cls.inspect_journal(journal_path)
+        action = str(state["recovery_action"])
+        if not state["integrity_ok"]:
+            return {"ok": False, "action": "corrupted_journal", "compensated": [], "state": state}
+        if action in {"noop", "roll_forward"}:
+            return {"ok": True, "action": action, "compensated": [], "state": state}
+
+        journal = cls(journal_path=journal_path)
+        outcomes: List[Dict[str, Any]] = []
+        meta_map = state.get("step_metadata") or {}
+        for sname in reversed(list(state.get("pending_steps") or [])):
+            smeta = dict(meta_map.get(sname) or {})
+            if reauthorize is not None and not bool(reauthorize(sname, smeta)):
+                outcomes.append({"step": sname, "ok": False, "reason": "reauthorization_denied"})
+                journal._append_journal_event("compensation_failed", {"step": sname, "error": "reauthorization_denied"})
+                continue
+            handler = handlers.get(sname)
+            if handler is None:
+                outcomes.append({"step": sname, "ok": False, "reason": "missing_handler"})
+                journal._append_journal_event("compensation_failed", {"step": sname, "error": "missing_handler"})
+                continue
+            try:
+                handler()
+                outcomes.append({"step": sname, "ok": True})
+                journal._append_journal_event("compensation_ok", {"step": sname})
+            except Exception as exc:
+                outcomes.append({"step": sname, "ok": False, "error": str(exc)})
+                journal._append_journal_event("compensation_failed", {"step": sname, "error": str(exc)})
+
+        all_ok = all(o.get("ok") for o in outcomes)
+        return {"ok": all_ok, "action": "roll_back", "compensated": outcomes, "state": state}
 
 
 
@@ -128,8 +316,10 @@ class TwoPhaseTransactionCoordinator:
         if not vfs_res.get("committed"):
             comp = self.rollback(reason=str(vfs_res.get("reason") or "vfs_commit_failed"))
             return {"committed": False, "tx_id": self.tx_id, "vfs": vfs_res, "rollback": comp}
+        self.saga.record_decision("commit", tx_id=self.tx_id or "", vfs_merkle_root=self.vfs_merkle_root)
         k_res = self.kernel.tx_commit(self.tx_id)
         self.state = str(k_res.get("state", "committed"))
+        self.saga.record_completed(tx_id=self.tx_id or "")
         return {
             "committed": True,
             "tx_id": self.tx_id,
@@ -139,6 +329,7 @@ class TwoPhaseTransactionCoordinator:
         }
 
     def rollback(self, *, reason: str = "aborted") -> Dict[str, Any]:
+        self.saga.record_decision("abort", tx_id=self.tx_id or "", vfs_merkle_root=self.vfs_merkle_root)
         comp = self.saga.compensate_all()
         if self.vfs.get_mount(self.session_id) is not None:
             self.vfs.abort(self.session_id)

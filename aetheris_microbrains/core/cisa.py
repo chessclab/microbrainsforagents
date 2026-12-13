@@ -19,6 +19,10 @@ that execute it still run under the normal policy engine.
 
 from __future__ import annotations
 
+import hashlib
+import json
+import math
+import time
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Collection, Dict, FrozenSet, List, Mapping, Optional, Tuple
@@ -29,8 +33,10 @@ from .cognitive_task_graph import (
     TaskGraphExecutor,
     TaskNode,
 )
-from .context_provenance import TrustGrant
+from .context_provenance import DataEnvelope, TrustGrant
 from .durable_execution import ActivitySpec, EventHistory
+from .ed25519_and_uri_guard import ed25519_public_key_from_seed, ed25519_sign, ed25519_verify
+from .state_freshness import StateFreshnessContract
 
 
 class CisaPlanError(ValueError):
@@ -159,6 +165,206 @@ class CisaPlan:
         }
 
 
+@dataclass(frozen=True)
+class VerificationReceipt:
+    """Ed25519-signed receipt binding CISA VERIFY to a specific input and target state hash."""
+
+    op_id: str
+    verifier_id: str
+    input_digest: str
+    target_state_sha256: str = ""
+    issued_at_s: float = 0.0
+    expires_at_s: Optional[float] = None
+    public_key: bytes = b""
+    signature: bytes = b""
+
+    def canonical_payload(self) -> bytes:
+        body = {
+            "op_id": str(self.op_id),
+            "verifier_id": str(self.verifier_id),
+            "input_digest": str(self.input_digest),
+            "target_state_sha256": str(self.target_state_sha256),
+            "issued_at_s": float(self.issued_at_s),
+            "expires_at_s": None if self.expires_at_s is None else float(self.expires_at_s),
+        }
+        return json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+    @classmethod
+    def create(
+        cls,
+        *,
+        op_id: str,
+        verifier_id: str,
+        input_digest: str,
+        seed32: bytes,
+        target_state_sha256: str = "",
+        now_s: Optional[float] = None,
+        ttl_s: Optional[float] = 300.0,
+    ) -> "VerificationReceipt":
+        issued = float(time.time() if now_s is None else now_s)
+        exp = None if ttl_s is None else issued + max(0.0, float(ttl_s))
+        pub = ed25519_public_key_from_seed(seed32)
+        draft = cls(
+            op_id=str(op_id),
+            verifier_id=str(verifier_id),
+            input_digest=str(input_digest),
+            target_state_sha256=str(target_state_sha256),
+            issued_at_s=issued,
+            expires_at_s=exp,
+            public_key=pub,
+        )
+        sig = ed25519_sign(seed32, draft.canonical_payload())
+        return cls(
+            op_id=draft.op_id,
+            verifier_id=draft.verifier_id,
+            input_digest=draft.input_digest,
+            target_state_sha256=draft.target_state_sha256,
+            issued_at_s=draft.issued_at_s,
+            expires_at_s=draft.expires_at_s,
+            public_key=pub,
+            signature=sig,
+        )
+
+    def verify(
+        self,
+        trusted_key: bytes,
+        *,
+        expected_input_digest: Optional[str] = None,
+        current_state_sha256: Optional[str] = None,
+        now_s: Optional[float] = None,
+    ) -> bool:
+        if len(self.public_key) != 32 or len(self.signature) != 64:
+            return False
+        if self.expires_at_s is not None:
+            check_now = float(time.time() if now_s is None else now_s)
+            if not math.isfinite(check_now) or check_now > float(self.expires_at_s):
+                return False
+        if expected_input_digest is not None and str(expected_input_digest) != self.input_digest:
+            return False
+        if current_state_sha256 is not None and self.target_state_sha256 and str(current_state_sha256).lower() != self.target_state_sha256.lower():
+            return False
+        return bytes(trusted_key) == bytes(self.public_key) and ed25519_verify(
+            trusted_key, self.canonical_payload(), self.signature
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "op_id": self.op_id,
+            "verifier_id": self.verifier_id,
+            "input_digest": self.input_digest,
+            "target_state_sha256": self.target_state_sha256,
+            "issued_at_s": self.issued_at_s,
+            "expires_at_s": self.expires_at_s,
+            "public_key": bytes(self.public_key).hex(),
+            "signature": bytes(self.signature).hex(),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "VerificationReceipt":
+        return cls(
+            op_id=str(data["op_id"]),
+            verifier_id=str(data["verifier_id"]),
+            input_digest=str(data["input_digest"]),
+            target_state_sha256=str(data.get("target_state_sha256", "")),
+            issued_at_s=float(data.get("issued_at_s", 0.0)),
+            expires_at_s=None if data.get("expires_at_s") is None else float(data["expires_at_s"]),
+            public_key=bytes.fromhex(str(data.get("public_key", ""))),
+            signature=bytes.fromhex(str(data.get("signature", ""))),
+        )
+
+
+@dataclass(frozen=True)
+class ExecutionEnvelope:
+    """Typed compositional contract unifying provenance, authority, freshness, receipt, and constraints."""
+
+    op_id: str
+    provenance: Optional[DataEnvelope] = None
+    trust_grant: Optional[TrustGrant] = None
+    freshness: Optional[StateFreshnessContract] = None
+    receipt: Optional[VerificationReceipt] = None
+    domain_constraints: Tuple[Tuple[str, Any], ...] = ()
+    created_at_s: float = 0.0
+
+    def digest(self) -> str:
+        payload = {
+            "op_id": self.op_id,
+            "provenance": self.provenance.digest() if self.provenance is not None else "",
+            "trust_grant": self.trust_grant.grant_id if self.trust_grant is not None else "",
+            "freshness": self.freshness.subject_id if self.freshness is not None else "",
+            "receipt": self.receipt.input_digest if self.receipt is not None else "",
+            "domain_constraints": list(self.domain_constraints),
+            "created_at_s": float(self.created_at_s),
+        }
+        return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+    def verify_all(
+        self,
+        *,
+        authorities: Mapping[str, bytes],
+        verifier_keys: Optional[Mapping[str, bytes]] = None,
+        current_sha256: Optional[str] = None,
+        now_s: Optional[float] = None,
+        revoked_grant_ids: Optional[Collection[str]] = None,
+        revoked_keys: Optional[Collection[bytes]] = None,
+        require_receipt: bool = False,
+        expected_input_digest: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Compositional verification across provenance, trust grant, state freshness, and receipt."""
+        checks: Dict[str, bool] = {}
+        env_digest = self.digest()
+
+        if self.provenance is not None:
+            prov_ok = (
+                self.provenance.trusted
+                and not self.provenance.taint_labels
+                and self.provenance.verify_trust(
+                    authorities,
+                    now_s=now_s,
+                    revoked_grant_ids=revoked_grant_ids,
+                    revoked_keys=revoked_keys,
+                )
+            )
+            checks["provenance"] = bool(prov_ok)
+            if not prov_ok:
+                return {"allowed": False, "reason": "untrusted_or_tainted_provenance", "envelope_digest": env_digest, "checks": checks}
+
+        if self.trust_grant is not None:
+            auth_key = authorities.get(self.trust_grant.authority_id)
+            grant_ok = auth_key is not None and self.trust_grant.verify(
+                auth_key,
+                now_s=now_s,
+                revoked_grant_ids=revoked_grant_ids,
+                revoked_keys=revoked_keys,
+            )
+            checks["trust_grant"] = bool(grant_ok)
+            if not grant_ok:
+                return {"allowed": False, "reason": "invalid_or_revoked_grant", "envelope_digest": env_digest, "checks": checks}
+
+        if self.freshness is not None:
+            f_verdict = self.freshness.verify(current_sha256=current_sha256, now_s=now_s)
+            checks["freshness"] = bool(f_verdict.fresh)
+            if not f_verdict.fresh:
+                return {"allowed": False, "reason": f"stale_state:{f_verdict.reason}", "envelope_digest": env_digest, "checks": checks}
+
+        if require_receipt or self.receipt is not None:
+            v_keys = verifier_keys if verifier_keys is not None else authorities
+            r_ok = False
+            if self.receipt is not None:
+                v_key = v_keys.get(self.receipt.verifier_id)
+                if v_key is not None:
+                    r_ok = self.receipt.verify(
+                        v_key,
+                        expected_input_digest=expected_input_digest,
+                        current_state_sha256=current_sha256,
+                        now_s=now_s,
+                    )
+            checks["receipt"] = bool(r_ok)
+            if not r_ok:
+                return {"allowed": False, "reason": "missing_or_invalid_verification_receipt", "envelope_digest": env_digest, "checks": checks}
+
+        return {"allowed": True, "reason": "execution_envelope_verified", "envelope_digest": env_digest, "checks": checks}
+
+
 def authorize_cisa_commit(
     plan: CisaPlan,
     op_id: str,
@@ -169,8 +375,13 @@ def authorize_cisa_commit(
     now_s: Optional[float] = None,
     revoked_grant_ids: Optional[Collection[str]] = None,
     revoked_keys: Optional[Collection[bytes]] = None,
+    receipt: Optional[VerificationReceipt] = None,
+    verifier_keys: Optional[Mapping[str, bytes]] = None,
+    expected_input_digest: Optional[str] = None,
+    current_state_sha256: Optional[str] = None,
+    require_receipt: bool = False,
 ) -> Dict[str, Any]:
-    """Authorize a CISA ``COMMIT`` operation using verified TrustGrant and monotonic budget."""
+    """Authorize a CISA ``COMMIT`` operation using verified TrustGrant, receipt, and monotonic budget."""
     by_id = plan.by_id()
     if op_id not in by_id:
         return {"allowed": False, "reason": "unknown_op", "remaining_budget": int(remaining_budget)}
@@ -193,6 +404,20 @@ def authorize_cisa_commit(
         revoked_keys=revoked_keys,
     ):
         return {"allowed": False, "reason": "invalid_or_revoked_grant", "remaining_budget": budget}
+    if require_receipt or receipt is not None:
+        v_keys = verifier_keys if verifier_keys is not None else authorities
+        r_ok = False
+        if receipt is not None:
+            v_key = v_keys.get(receipt.verifier_id)
+            if v_key is not None:
+                r_ok = receipt.verify(
+                    v_key,
+                    expected_input_digest=expected_input_digest,
+                    current_state_sha256=current_state_sha256,
+                    now_s=now_s,
+                )
+        if not r_ok:
+            return {"allowed": False, "reason": "missing_or_invalid_verification_receipt", "remaining_budget": budget}
     return {
         "allowed": True,
         "reason": "commit_authorized",
@@ -206,5 +431,7 @@ __all__ = [
     "CisaPlanError",
     "CognitiveOp",
     "CognitiveOpKind",
+    "ExecutionEnvelope",
+    "VerificationReceipt",
     "authorize_cisa_commit",
 ]

@@ -4,6 +4,10 @@ All notable changes to `aetheris-microbrains` are documented in this file.
 
 ## [Unreleased]
 
+- **Compositional Safety, Durable Crash Recovery & Host-Independent Enforcement (Dec 2026):**
+  - *Unified Compositional Execution & Cryptographic CISA:* Added `VerificationReceipt` and `ExecutionEnvelope` plus receipt-verified `authorize_cisa_commit(..., require_receipt=True)` (`core/cisa.py`), exported in top-level lazy facade (`aetheris_microbrains/__init__.py`).
+  - *Durable Crash-Safe Saga Recovery (`MB-003` / `MB-007`):* Added persisted fsynced hash-chained JSONL WAL support to `SagaJournal(journal_path=...)` with `record_decision`, `record_completed`, `inspect_journal`, and `recover_from_journal` (roll-forward after VFS commit, reauthorized LIFO rollback before commit, fail-closed on tampering), wired into `TwoPhaseTransactionCoordinator` (`core/minios_runtime.py`).
+  - *Compositional Verification & A/B / Soak Benchmarks (`MB-012` / `MB-023`):* Added `spec/CompositionalSafety.tla` to `tla-model-check` CI, `build_mandatory_enforcement_bundle` (`core/isolation_provider.py`), `run_ab_security_utility_benchmark`, `run_concurrency_soak_check` (`core/replay_bench.py`), and Hypothesis stateful compositional fuzzing (`tests/test_compositional_and_durable_v1.py`).
 - **Robotics, Agentic & Cybersecurity SOTA upgrades (Dec 2026):**
   - *Robotics:* Added `VLActionGate.certify_action_chunk_prefix` and `lse_barrier_gradient` (`core/vla_gating.py`), `MonotonicRiskModulator` (`core/cbf_composer.py`), `FleetCoordinator.resolve_joint_conflicts` (`hosts/fleet_coordinator.py`), and `run_hil_fault_injection_matrix` with ISO 10218:2025 / SOTIF evidence reporting (`core/hil_robotics_bench.py`).
   - *Agentic runtime:* Added `TraceDependenceGraph` (`core/context_provenance.py`), cross-session stored prompt-injection screening (`is_persistent_memory_path` / `screen_persistent_memory_write` wired into `AgentHypervisor.pre_tool_use`), `authorize_cisa_commit` (`core/cisa.py`), and `run_post_injection_containment_bench` (`core/replay_bench.py`).

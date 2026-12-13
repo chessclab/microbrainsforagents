@@ -267,6 +267,15 @@ _LAZY_EXPORTS: Dict[str, Tuple[str, str]] = {
     "resolve_workspace_provider": (".core.workspace_fs", "resolve_workspace_provider"),
     "load_journal_entries": (".core.trace_replay", "load_journal_entries"),
     "replay_decision_journal": (".core.trace_replay", "replay_decision_journal"),
+    # Compositional v1.0 facade exports
+    "VerificationReceipt": (".core.cisa", "VerificationReceipt"),
+    "ExecutionEnvelope": (".core.cisa", "ExecutionEnvelope"),
+    "authorize_cisa_commit": (".core.cisa", "authorize_cisa_commit"),
+    "TraceDependenceGraph": (".core.context_provenance", "TraceDependenceGraph"),
+    "ZeroTrustEgressBroker": (".core.secret_broker", "ZeroTrustEgressBroker"),
+    "build_mandatory_enforcement_bundle": (".core.isolation_provider", "build_mandatory_enforcement_bundle"),
+    "run_ab_security_utility_benchmark": (".core.replay_bench", "run_ab_security_utility_benchmark"),
+    "run_concurrency_soak_check": (".core.replay_bench", "run_concurrency_soak_check"),
 }
 
 __all__ = ["__version__", *list(_LAZY_EXPORTS.keys())]

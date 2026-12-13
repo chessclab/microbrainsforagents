@@ -238,6 +238,42 @@ def compile_sandbox_profile_from_policy(
     }
 
 
+def build_mandatory_enforcement_bundle(
+    policy_ir: Mapping[str, Any],
+    *,
+    workspace_dir: str,
+    allowed_domains: Sequence[str] = (),
+    platform: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Build a host-independent mandatory OS-sandbox + egress-broker + MCP-pinning bundle."""
+    ir_domains = [str(d) for d in (policy_ir.get("allowed_web_domains") or ()) if str(d).strip()]
+    merged_domains = tuple(dict.fromkeys([*ir_domains, *(str(d).strip() for d in allowed_domains if str(d).strip())]))
+    merged_ir = dict(policy_ir)
+    merged_ir["allowed_web_domains"] = list(merged_domains)
+    sandbox_profile = compile_sandbox_profile_from_policy(
+        merged_ir,
+        workspace_dir=workspace_dir,
+        platform=platform,
+        deny_net=True,
+    )
+    return {
+        "schema": "aetheris-mandatory-enforcement/v1",
+        "enforcement_mode": "host_independent_proxy_sandbox",
+        "sandbox_profile": sandbox_profile,
+        "egress_broker_config": {
+            "deny_direct_net": True,
+            "allowed_domains": list(merged_domains),
+            "inject_secret_handles_at_edge": True,
+            "scrub_response_secrets": True,
+        },
+        "mcp_pinning_config": {
+            "verify_on_every_list": True,
+            "require_oauth_rfc8707": True,
+            "quarantine_on_rug_pull": True,
+        },
+    }
+
+
 __all__ = [
     "ISOLATION_CAPABILITIES",
     "IsolationCapabilities",
@@ -245,6 +281,7 @@ __all__ = [
     "IsolationSelectionError",
     "NullIsolationProvider",
     "OsSandboxProvider",
+    "build_mandatory_enforcement_bundle",
     "compile_sandbox_profile_from_policy",
     "isolation_report",
     "select_provider",
