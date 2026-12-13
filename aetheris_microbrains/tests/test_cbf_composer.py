@@ -207,3 +207,73 @@ def test_nonfinite_backup_action_is_rejected():
     res = composer.filter([1.0], [0.0])
     assert res.verified_safe is False
     assert res.status == "unsafe_no_solution"
+
+
+def test_randomized_property_vs_monolithic_qp():
+    from aetheris_microbrains.core.state_cbf_filter import StateCBFSafetyFilter
+
+    rng = np.random.default_rng(20261213)
+    dyn = LinearDynamics(np.array([[-0.1, 0.2], [0.0, -0.1]]), np.eye(2))
+    u_min = np.array([-3.0, -3.0])
+    u_max = np.array([3.0, 3.0])
+
+    # 1. Randomized multi-tier instances compared against monolithic StateCBFSafetyFilter
+    for _ in range(25):
+        x = rng.uniform(-1.0, 1.0, size=2)
+        u_nom = rng.uniform(-4.0, 4.0, size=2)
+        tiers = []
+        for t_idx in range(3):
+            barriers = []
+            for _b in range(2):
+                a = rng.normal(size=2)
+                if np.linalg.norm(a) < 0.2:
+                    a = np.array([1.0, 0.5])
+                b_val = float(rng.uniform(-2.0, 0.5))
+                alpha = float(rng.uniform(0.3, 1.5))
+                barriers.append(HalfPlaneBarrier(a, b_val, alpha=alpha))
+            tiers.append((f"tier_{t_idx}", barriers))
+
+        all_barriers = [b for _name, bs in tiers for b in bs]
+        mono_res = StateCBFSafetyFilter(dyn, all_barriers, u_min, u_max, max_iters=400, tol=1e-9).filter(x, u_nom)
+        composer = CBFComposer(dyn, tiers, u_min=u_min, u_max=u_max, max_iters=400, tol=1e-9)
+        comp_res = composer.filter(x, u_nom)
+
+        if mono_res.get("verified_safe"):
+            assert comp_res.verified_safe is True
+            assert comp_res.relaxed_tiers == []
+            assert np.all(comp_res.u_safe >= u_min - 1e-6)
+            assert np.all(comp_res.u_safe <= u_max + 1e-6)
+            fx = dyn.f(x)
+            gx = dyn.g(x)
+            for b in all_barriers:
+                grad = b.grad_h(x)
+                lhs = float(np.dot(grad, fx) + np.dot(grad, gx @ comp_res.u_safe) + b.alpha * b.h(x))
+                assert lhs >= -1e-4
+
+        # Any tier marked active must actually hold for u_safe; any tier after failure must be not_evaluated
+        failed_seen = False
+        for t_name, t_bs in tiers:
+            if failed_seen:
+                assert comp_res.per_tier[t_name]["status"] == "not_evaluated"
+            elif t_name in comp_res.relaxed_tiers:
+                failed_seen = True
+            else:
+                fx = dyn.f(x)
+                gx = dyn.g(x)
+                for b in t_bs:
+                    grad = b.grad_h(x)
+                    lhs = float(np.dot(grad, fx) + np.dot(grad, gx @ comp_res.u_safe) + b.alpha * b.h(x))
+                    assert lhs >= -1e-4
+
+    # 2. Explicit check: infeasible higher tier prevents evaluating later feasible tiers
+    for _ in range(5):
+        x = rng.uniform(-0.5, 0.5, size=2)
+        u_nom = rng.uniform(-1.0, 1.0, size=2)
+        infeasible_high = [HalfPlaneBarrier([1.0, 0.0], 10.0, alpha=1.0), HalfPlaneBarrier([-1.0, 0.0], 10.0, alpha=1.0)]
+        feasible_low = [HalfPlaneBarrier([0.0, 1.0], -5.0, alpha=1.0)]
+        comp = CBFComposer(dyn, [("high", infeasible_high), ("low", feasible_low)], u_min=u_min, u_max=u_max)
+        res = comp.filter(x, u_nom)
+        assert res.verified_safe is False
+        assert res.active_tiers == []
+        assert res.relaxed_tiers == ["high", "low"]
+        assert res.per_tier["low"]["status"] == "not_evaluated"

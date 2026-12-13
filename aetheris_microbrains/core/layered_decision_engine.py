@@ -1626,6 +1626,8 @@ _INLINE_INTERPRETER_SINK_RE = re.compile(
 
 _DEV_ESCALATE_ONLY_AST_FINDINGS: Set[str] = {
     "c_shell_exec_sink",
+    "c_unsafe_memory_sink",
+    "c_privilege_sink",
     "subprocess_call:run",
     "subprocess_call:Popen",
     "subprocess_call:call",

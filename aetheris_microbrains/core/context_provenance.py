@@ -23,7 +23,7 @@ import re
 import secrets
 import time
 from dataclasses import dataclass, field, replace
-from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, Optional, Set, Tuple
+from typing import Any, Collection, Dict, FrozenSet, Iterable, List, Mapping, Optional, Set, Tuple
 
 from .ed25519_and_uri_guard import ed25519_public_key_from_seed, ed25519_sign, ed25519_verify
 
@@ -66,6 +66,8 @@ class TrustGrant:
     issued_at_s: float
     public_key: bytes
     signature: bytes = b""
+    expires_at_s: Optional[float] = None
+    grant_id: str = ""
 
     def __post_init__(self) -> None:
         if not str(self.origin_id).strip() or not str(self.authority_id).strip():
@@ -76,14 +78,23 @@ class TrustGrant:
             raise ValueError("public_key must be 32 bytes")
         if not math.isfinite(float(self.issued_at_s)):
             raise ValueError("issued_at_s must be finite")
+        if self.expires_at_s is not None:
+            exp = float(self.expires_at_s)
+            if not math.isfinite(exp) or exp < float(self.issued_at_s):
+                raise ValueError("expires_at_s must be finite and >= issued_at_s")
 
     def canonical_payload(self) -> bytes:
-        return _canonical({
+        payload: Dict[str, Any] = {
             "origin_id": self.origin_id,
             "trust_domain": self.trust_domain,
             "authority_id": self.authority_id,
             "issued_at_s": float(self.issued_at_s),
-        })
+        }
+        if self.expires_at_s is not None:
+            payload["expires_at_s"] = float(self.expires_at_s)
+        if self.grant_id:
+            payload["grant_id"] = str(self.grant_id)
+        return _canonical(payload)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -94,6 +105,7 @@ class TrustGrant:
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "TrustGrant":
+        raw_exp = data.get("expires_at_s")
         return cls(
             origin_id=str(data["origin_id"]),
             trust_domain=str(data["trust_domain"]),
@@ -101,11 +113,30 @@ class TrustGrant:
             issued_at_s=float(data["issued_at_s"]),
             public_key=bytes.fromhex(str(data.get("public_key", ""))),
             signature=bytes.fromhex(str(data.get("signature", ""))),
+            expires_at_s=None if raw_exp is None else float(raw_exp),
+            grant_id=str(data.get("grant_id") or ""),
         )
 
-    def verify(self, trusted_key: bytes) -> bool:
+    def verify(
+        self,
+        trusted_key: bytes,
+        *,
+        now_s: Optional[float] = None,
+        revoked_grant_ids: Optional[Collection[str]] = None,
+        revoked_keys: Optional[Collection[bytes]] = None,
+    ) -> bool:
         if not self.signature:
             return False
+        if revoked_keys is not None:
+            revoked_set = {bytes(k) for k in revoked_keys}
+            if bytes(trusted_key) in revoked_set or bytes(self.public_key) in revoked_set:
+                return False
+        if self.grant_id and revoked_grant_ids is not None and self.grant_id in revoked_grant_ids:
+            return False
+        if self.expires_at_s is not None:
+            check_now = float(time.time() if now_s is None else now_s)
+            if not math.isfinite(check_now) or check_now > float(self.expires_at_s):
+                return False
         return bytes(trusted_key) == bytes(self.public_key) and ed25519_verify(
             trusted_key, self.canonical_payload(), self.signature,
         )
@@ -128,13 +159,31 @@ class TrustAuthority:
     def public_key(self) -> bytes:
         return ed25519_public_key_from_seed(self.seed32)
 
-    def issue(self, origin_id: str, trust_domain: str, *, now_s: Optional[float] = None) -> TrustGrant:
+    def issue(
+        self,
+        origin_id: str,
+        trust_domain: str,
+        *,
+        now_s: Optional[float] = None,
+        expires_at_s: Optional[float] = None,
+        ttl_s: Optional[float] = None,
+        grant_id: str = "",
+    ) -> TrustGrant:
+        issued = float(time.time() if now_s is None else now_s)
+        resolved_exp = expires_at_s
+        if ttl_s is not None and resolved_exp is None:
+            ttl_val = float(ttl_s)
+            if not math.isfinite(ttl_val) or ttl_val < 0.0:
+                raise ValueError("ttl_s must be finite and >= 0")
+            resolved_exp = issued + ttl_val
         grant = TrustGrant(
             origin_id=str(origin_id),
             trust_domain=str(trust_domain),
             authority_id=str(self.authority_id),
-            issued_at_s=float(time.time() if now_s is None else now_s),
+            issued_at_s=issued,
             public_key=self.public_key,
+            expires_at_s=resolved_exp,
+            grant_id=str(grant_id),
         )
         return replace(grant, signature=ed25519_sign(self.seed32, grant.canonical_payload()))
 
@@ -177,7 +226,14 @@ class DataEnvelope:
         """The *claim*; use :meth:`verify_trust` before relying on it."""
         return self.integrity == "trusted"
 
-    def verify_trust(self, authorities: Mapping[str, bytes]) -> bool:
+    def verify_trust(
+        self,
+        authorities: Mapping[str, bytes],
+        *,
+        now_s: Optional[float] = None,
+        revoked_grant_ids: Optional[Collection[str]] = None,
+        revoked_keys: Optional[Collection[bytes]] = None,
+    ) -> bool:
         """Cryptographically verify a trusted claim against configured authorities.
 
         Untrusted envelopes verify trivially (there is no claim to check).
@@ -192,7 +248,12 @@ class DataEnvelope:
             return False
         if grant.origin_id != self.origin_id or grant.trust_domain != self.trust_domain:
             return False
-        return grant.verify(key)
+        return grant.verify(
+            key,
+            now_s=now_s,
+            revoked_grant_ids=revoked_grant_ids,
+            revoked_keys=revoked_keys,
+        )
 
     def allows(self, use: str) -> bool:
         return str(use) in self.allowed_uses

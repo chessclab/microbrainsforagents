@@ -194,6 +194,14 @@ def test_multilang_ast_and_comment_immunity():
     go_bad = analyze_multilang_code(".go", "main.go", 'exec.Command("sh", "-c", raw)\n')
     assert "go_shell_exec_sink" in go_bad["findings"]
 
+    # C/C++ memory, privilege & comment stripping
+    c_mem = analyze_multilang_code(".c", "buf.c", "void f(char *dst, const char *src) { strcpy(dst, src); memcpy(dst, src, 4); }\n")
+    assert "c_unsafe_memory_sink" in c_mem["findings"]
+    c_priv = analyze_multilang_code(".cpp", "priv.cpp", "void p(const char *path) { chmod(path, 0777); setuid(0); }\n")
+    assert "c_privilege_sink" in c_priv["findings"]
+    c_cmt = analyze_code_diff("src/safe.c", "// strcpy(dst, src); chmod(p, 0777);\nint add(int a, int b) { return a + b; }\n")
+    assert c_cmt["security_clean"]
+
     # Rust
     rs_bad = analyze_multilang_code(".rs", "lib.rs", 'std::process::Command::new("sh").arg("-c").arg(cmd);\n')
     assert "rust_shell_command_sink" in rs_bad["findings"]

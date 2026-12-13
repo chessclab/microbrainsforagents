@@ -71,12 +71,12 @@ rollback, and WAL reconstruction/tamper detection. Not automated: choosing
 roll-forward vs roll-back from a persisted decision record after a crash.
 
 ### MB-004 - trust model
-Grants are Ed25519-signed over `(origin, domain, authority, issued_at)`;
-envelopes verify against configured authority keys and reject origin/domain
-mismatch. New tests prove a grant cannot be replayed onto another envelope, a
-tampered grant fails, and a wrong authority key fails. Open limitation: grants
-have no expiry or revocation list in this module - key lifecycle is the
-caller's responsibility.
+Grants are Ed25519-signed over `(origin, domain, authority, issued_at)` plus
+optional `expires_at_s` and `grant_id`; envelopes verify against configured
+authority keys and reject origin/domain mismatch, expired grants, tampered
+metadata, and revoked grant IDs or keys (`now_s`, `revoked_grant_ids`,
+`revoked_keys`). Distribution/storage of the revocation set across processes
+remains the caller's responsibility.
 
 ### MB-005 - CBF contracts
 `CBFComposer` now rejects bound vectors that do not match the control dimension

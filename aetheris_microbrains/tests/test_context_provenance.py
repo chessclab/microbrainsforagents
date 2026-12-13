@@ -13,6 +13,7 @@ from aetheris_microbrains.core.context_provenance import (
     ProvenanceGraph,
     ProvenanceViolation,
     TrustAuthority,
+    TrustGrant,
     join,
 )
 from aetheris_microbrains.core.ed25519_and_uri_guard import ed25519_public_key_from_seed
@@ -271,3 +272,31 @@ def test_trust_grant_cannot_be_replayed_or_tampered():
     wrong_key = {AUTHORITY.authority_id: ed25519_public_key_from_seed(b"\x09" * 32)}
     genuine = _trusted_env()
     assert genuine.verify_trust(wrong_key) is False
+
+
+def test_trust_grant_expiry_revocation_and_roundtrip():
+    grant = AUTHORITY.issue("policy:exp", "policy", now_s=1000.0, ttl_s=60.0, grant_id="grant-1")
+    env = DataEnvelope(
+        "policy", "policy", "policy:exp", integrity="trusted", allowed_uses={"instruction", "data"},
+        trust_grant=grant,
+    )
+    # Valid within TTL
+    assert grant.verify(AUTHORITY.public_key, now_s=1050.0) is True
+    assert env.verify_trust(TRUSTED_KEYS, now_s=1050.0) is True
+
+    # Round-trips through dict/JSON cleanly
+    restored = TrustGrant.from_dict(grant.to_dict())
+    assert restored == grant
+    assert restored.verify(AUTHORITY.public_key, now_s=1050.0) is True
+
+    # Expired after expires_at_s
+    assert grant.verify(AUTHORITY.public_key, now_s=1061.0) is False
+    assert env.verify_trust(TRUSTED_KEYS, now_s=1061.0) is False
+
+    # Tampered expiry or grant_id fails signature verification
+    assert replace(grant, expires_at_s=9999.0).verify(AUTHORITY.public_key, now_s=1050.0) is False
+    assert replace(grant, grant_id="grant-2").verify(AUTHORITY.public_key, now_s=1050.0) is False
+
+    # Revoked grant_id or revoked authority key fails closed
+    assert env.verify_trust(TRUSTED_KEYS, now_s=1050.0, revoked_grant_ids={"grant-1"}) is False
+    assert env.verify_trust(TRUSTED_KEYS, now_s=1050.0, revoked_keys={AUTHORITY.public_key}) is False

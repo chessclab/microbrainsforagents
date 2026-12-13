@@ -35,6 +35,10 @@ _C_SHELL_SINK_RE = re.compile(
     r"\b(?:system|_?popen|WinExec|ShellExecute(?:A|W|ExA|ExW)?|CreateProcess(?:A|W)?)\s*\("
     r"""|\bexec[lv]p?e?\s*\(\s*['"](?:/bin/)?(?:sh|bash|cmd|powershell)['"]"""
 )
+_C_MEMORY_SINK_RE = re.compile(r"\b(?:memcpy|strcpy|strcat|sprintf|vsprintf|gets)\s*\(")
+_C_PRIVILEGE_SINK_RE = re.compile(
+    r"\b(?:setuid|setgid|seteuid|setegid|setreuid|setregid|chmod|fchmod|chown|fchown)\s*\("
+)
 
 _GO_SHELL_RE = re.compile(
     r"""\bexec\.Command(?:Context)?\s*\(\s*(?:[^,]+,\s*)?['"`](?:/bin/)?(?:sh|bash|zsh|cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh)['"`]"""
@@ -315,6 +319,10 @@ def analyze_multilang_code(
     elif lang in {"c", "cpp", "h", "hpp", "cc", "cxx", "hh"}:
         for m in _C_SHELL_SINK_RE.finditer(collapsed_src):
             raw_findings.append(("c_shell_exec_sink", _line_of_offset(collapsed_src, m.start())))
+        for m in _C_MEMORY_SINK_RE.finditer(collapsed_src):
+            raw_findings.append(("c_unsafe_memory_sink", _line_of_offset(collapsed_src, m.start())))
+        for m in _C_PRIVILEGE_SINK_RE.finditer(collapsed_src):
+            raw_findings.append(("c_privilege_sink", _line_of_offset(collapsed_src, m.start())))
 
     elif lang == "go":
         for m in _GO_SHELL_RE.finditer(collapsed_src):
