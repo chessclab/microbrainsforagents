@@ -743,7 +743,9 @@ def _install_host(args: argparse.Namespace, host: str) -> int:
     }
     if host in _ESM_PLUGIN_HOSTS:
         bundle_dir, src_name, probe_cfg, ws_rel_parts, global_rel_parts, display_name = _ESM_PLUGIN_HOSTS[host]
-        src_plugin = Path(__file__).resolve().parents[1] / bundle_dir / src_name
+        # Bundles ship inside the Python package so `aetheris install <host>` also
+        # works from a wheel/PyPI install, not only from a source checkout.
+        src_plugin = Path(__file__).resolve().parent / "host_bundles" / bundle_dir / src_name
         if args.self_test:
             from .hook import evaluate_hook_payload
 
@@ -805,6 +807,8 @@ def _install_host(args: argparse.Namespace, host: str) -> int:
         print(f"Installed {display_name} plugin -> {target}")
         print(f"Start the warm HTTP daemon before launching {display_name}:")
         print(f"  aetheris-daemon --http --host {host} --port 8765")
+        print("The plugin reads the daemon bearer token from hook_daemon.json; set")
+        print("AETHERIS_DAEMON_TOKEN (same value on both sides) if you pass --token explicitly.")
         return 0
 
     from .core.rust_shim import find_aetheris_gate

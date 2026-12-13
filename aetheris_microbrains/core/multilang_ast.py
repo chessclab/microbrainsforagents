@@ -31,6 +31,11 @@ _JS_DANGEROUS_SINK_RE = re.compile(
     r"\bvm\.runIn(?:New|This)Context\s*\("
 )
 
+_C_SHELL_SINK_RE = re.compile(
+    r"\b(?:system|_?popen|WinExec|ShellExecute(?:A|W|ExA|ExW)?|CreateProcess(?:A|W)?)\s*\("
+    r"""|\bexec[lv]p?e?\s*\(\s*['"](?:/bin/)?(?:sh|bash|cmd|powershell)['"]"""
+)
+
 _GO_SHELL_RE = re.compile(
     r"""\bexec\.Command(?:Context)?\s*\(\s*(?:[^,]+,\s*)?['"`](?:/bin/)?(?:sh|bash|zsh|cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh)['"`]"""
     r"""|\bsyscall\.(?:Exec|ForkExec)\s*\(""",
@@ -95,8 +100,8 @@ def strip_comments_preserve_lines(code: str, lang: str) -> str:
     src = str(code or "")
     if not src:
         return ""
-    has_c_line = lang in {"js", "ts", "go", "rust", "tf"}
-    has_c_block = lang in {"js", "ts", "go", "rust", "tf", "sql"}
+    has_c_line = lang in {"js", "ts", "go", "rust", "tf", "c", "cpp", "h", "hpp", "cc", "cxx", "hh"}
+    has_c_block = lang in {"js", "ts", "go", "rust", "tf", "sql", "c", "cpp", "h", "hpp", "cc", "cxx", "hh"}
     has_hash_line = lang in {"tf", "yaml", "shell", "dockerfile"}
     has_dash_line = lang == "sql"
     has_backtick_str = lang in {"js", "ts", "go"}
@@ -306,6 +311,10 @@ def analyze_multilang_code(
         if _JS_SENSITIVE_ENV_RE.search(stripped_src) and _JS_NET_SINK_RE.search(stripped_src):
             m_env = _JS_SENSITIVE_ENV_RE.search(stripped_src)
             raw_findings.append(("js_secret_exfil_pattern", _line_of_offset(stripped_src, m_env.start() if m_env else 0)))
+
+    elif lang in {"c", "cpp", "h", "hpp", "cc", "cxx", "hh"}:
+        for m in _C_SHELL_SINK_RE.finditer(collapsed_src):
+            raw_findings.append(("c_shell_exec_sink", _line_of_offset(collapsed_src, m.start())))
 
     elif lang == "go":
         for m in _GO_SHELL_RE.finditer(collapsed_src):

@@ -351,6 +351,7 @@ _EDIT_WRITE_CANONICAL_TOOLS = {"write_file", "repo_write", "edit_file", "str_rep
 
 _PATH_KEYS = (
     "file_path",
+    "filePath",
     "notebook_path",
     "path",
     "Path",
@@ -540,6 +541,14 @@ def _normalize_hook_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
                     "new_string": str(tool_input.get("new_string") or ""),
                     "replace_all": bool(tool_input.get("replace_all", False)),
                 })
+        elif "oldString" in tool_input and "newString" in tool_input:
+            old_s = str(tool_input.get("oldString") or "")
+            if old_s:
+                edit_ops.append({
+                    "old_string": old_s,
+                    "new_string": str(tool_input.get("newString") or ""),
+                    "replace_all": bool(tool_input.get("replace_all", False) or tool_input.get("replaceAll", False)),
+                })
         elif "Target" in tool_input and "Replacement" in tool_input:
             old_s = str(tool_input.get("Target") or "")
             if old_s:
@@ -566,6 +575,8 @@ def _normalize_hook_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
             diff = str(tool_input.get("new_string") or "")
         elif diff is None and "new_str" in tool_input:
             diff = str(tool_input.get("new_str") or "")
+        elif diff is None and "newString" in tool_input:
+            diff = str(tool_input.get("newString") or "")
         elif diff is None and "file_text" in tool_input:
             diff = str(tool_input.get("file_text") or "")
         elif diff is None and "Replacement" in tool_input:

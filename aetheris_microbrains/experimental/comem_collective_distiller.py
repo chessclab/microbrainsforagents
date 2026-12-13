@@ -1,6 +1,6 @@
 """
 CoMem: Collective-Individual Memory Synergy Engine for Aetheris.
-Ported and evolved from September 2026 SOTA (arXiv:2609.xxxxx, "CoMem: Collective-Individual Memory Synergy").
+Internal design note: collective/individual memory consolidation for the micro-brain colony (no external paper is cited; the arXiv-style reference that was here previously was a placeholder).
 
 Prevents memory pollution and behavioral homogenization across 45+ micro-brains:
 1. Private Experience Sedimentation: Tracks domain-specific plastic weight delta dW for each micro-brain.

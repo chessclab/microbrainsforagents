@@ -106,7 +106,10 @@ include = ["aetheris_microbrains*"]
 exclude = ["aetheris_microbrains.tests*"]
 
 [tool.setuptools.package-data]
-"*" = ["*.json", "*.npz", "*.md", "py.typed", "_bin/*"]
+"*" = [
+    "*.json", "*.npz", "*.md", "py.typed", "_bin/*",
+    "host_bundles/*/*", "host_bundles/*/*/*", "host_bundles/*/*/*/*",
+]
 
 [tool.setuptools.exclude-package-data]
 "*" = ["*decision_journal*.jsonl", "memory/store/neuro_brains/_candidates/*"]

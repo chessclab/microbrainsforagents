@@ -385,6 +385,66 @@ def pin_command(server: str, unpin: bool, project_dir: Path, state_dir: Optional
     return 0
 
 
+def _check_opencode(rep: _Report, project_dir: Path) -> None:
+    """Verify the OpenCode ESM plugin install and the daemon token it depends on."""
+    plugin_name = "aetheris-microbrains.js"
+    candidates = [
+        project_dir / ".opencode" / "plugins" / plugin_name,
+        Path.home() / ".config" / "opencode" / "plugins" / plugin_name,
+    ]
+    installed = next((p for p in candidates if p.is_file()), None)
+    if installed is None:
+        rep.warn(
+            "opencode:plugin",
+            "not installed; run `aetheris install opencode --workspace .` (or without --workspace for global)",
+        )
+    else:
+        try:
+            low = installed.read_text(encoding="utf-8", errors="ignore").lower()
+        except OSError:
+            low = ""
+        if "i:\\" in low or "i:/" in low or "c:\\users\\" in low or "c:/users/" in low:
+            rep.fail("opencode:plugin", f"contains a machine-specific path: {installed}")
+        else:
+            rep.ok("opencode:plugin", str(installed))
+
+    daemon_url = str(os.getenv("AETHERIS_DAEMON_URL") or "http://127.0.0.1:8765").strip()
+    token = str(os.getenv("AETHERIS_DAEMON_TOKEN") or "").strip()
+    token_source = "AETHERIS_DAEMON_TOKEN" if token else ""
+    if not token:
+        # Mirror the plugin: it falls back to the token in hook_daemon.json.
+        try:
+            state = json.loads((get_state_dir() / "hook_daemon.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            state = {}
+        url_port = re.search(r":(\d+)(?:/|$)", daemon_url)
+        port_matches = not url_port or str(state.get("port")) == url_port.group(1)
+        if isinstance(state, dict) and state.get("auth") and port_matches:
+            token = str(state["auth"])
+            token_source = "hook_daemon.json"
+    if token:
+        rep.ok("opencode:token", f"daemon token available via {token_source}")
+    else:
+        rep.warn(
+            "opencode:token",
+            "no daemon token in AETHERIS_DAEMON_TOKEN or hook_daemon.json; the plugin fails closed (blocks tool calls) unless the daemon runs without auth",
+        )
+    if installed is not None and daemon_url.startswith(("http://127.0.0.1", "http://localhost")):
+        try:
+            import urllib.request
+
+            with urllib.request.urlopen(f"{daemon_url.rstrip('/')}/health", timeout=0.5) as resp:
+                if resp.status == 200:
+                    rep.ok("opencode:daemon", f"reachable at {daemon_url}")
+                else:
+                    rep.warn("opencode:daemon", f"unexpected status {resp.status} at {daemon_url}")
+        except Exception:
+            rep.warn(
+                "opencode:daemon",
+                f"not reachable at {daemon_url}; start `aetheris-daemon --http --host opencode --port 8765`",
+            )
+
+
 def _check_rust_shim(rep: _Report) -> None:
     import shutil
 
@@ -472,6 +532,7 @@ def run_doctor(
     _check_policy(rep, policy_path)
     _check_journal(rep, state_dir=state_dir)
     _check_mcp_pins(rep, root, state_dir=state_dir)
+    _check_opencode(rep, root)
     _check_daemon(rep, state_dir=state_dir)
     _check_secret_vault(rep, state_dir=state_dir)
     _check_rust_shim(rep)

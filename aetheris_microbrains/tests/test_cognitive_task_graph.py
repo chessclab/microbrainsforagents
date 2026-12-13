@@ -93,7 +93,60 @@ def test_failure_compensates_and_reports():
     assert result.halted is True
     assert "b failed" in result.reason
     assert ("undo-a", ()) in calls
-    assert result.results.get("a", "").startswith("a:")
+    # "a" was compensated: its result must not be reported as durable state.
+    assert "a" not in result.results
+    # "c" never ran and has no history entry, so it is not a replay either.
+    assert result.replayed == []
+
+
+def test_replay_after_compensation_reexecutes_compensated_nodes():
+    calls = []
+    graph = _graph(TaskNode("a"), TaskNode("b", depends_on=frozenset({"a"})))
+    history = EventHistory()
+    failed = TaskGraphExecutor(graph, history, _activities(calls, ("a", "b"), fail="b")).run()
+    assert failed.halted is True
+
+    calls.clear()
+    second = TaskGraphExecutor(
+        graph, history, _activities(calls, ("a", "b")),
+        reauthorize=lambda *_a: True,
+    ).run()
+    assert second.halted is False
+    # "a" was undone by compensation, so it must run again, not be replayed.
+    assert second.executed == ["a", "b"]
+    assert second.replayed == []
+
+
+def test_replay_counts_only_nodes_with_durable_completions():
+    def plain(calls, names=("a", "b", "c", "d"), fail=""):
+        def make(name):
+            def fn(*args):
+                calls.append((name, args))
+                if name == fail:
+                    raise RuntimeError(f"{name} failed")
+                return f"{name}:{sum(a for a in args if isinstance(a, int))}"
+            return fn
+        return {n: ActivitySpec(make(n), idempotent=False) for n in names}
+
+    calls = []
+    history = EventHistory()
+    TaskGraphExecutor(
+        _graph(TaskNode("a"), TaskNode("b", depends_on=frozenset({"a"}))),
+        history, plain(calls, ("a", "b")),
+    ).run()
+
+    graph = _graph(
+        TaskNode("a"),
+        TaskNode("b", depends_on=frozenset({"a"})),
+        TaskNode("c", depends_on=frozenset({"b"})),
+        TaskNode("d", depends_on=frozenset({"c"})),
+    )
+    result = TaskGraphExecutor(graph, history, plain(calls, fail="c")).run()
+    assert result.halted is True
+    # "a" and "b" are served from history; "c" failed and "d" never started,
+    # so neither may be reported as replayed.
+    assert result.replayed == ["a", "b"]
+    assert "c" not in result.replayed and "d" not in result.replayed
 
 
 def test_executor_requires_matching_activities():

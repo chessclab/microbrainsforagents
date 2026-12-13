@@ -13,7 +13,7 @@ Connects the local `aetheris_microbrains.mcp_server` to DeepSeek Harness through
    python -m aetheris_microbrains.mcp_server --http --port 8766
    ```
 3. **Load the bundle & verify** in DeepSeek Harness:
-   Install or register `./dsh-aetheris-microbrains-bundle` in DSH (`@local/aetheris-microbrains-mcp`), start a new DSH session, and run `mcp__microbrains__microbrain_health`. You can also validate the bundle offline with:
+   Install or register `./aetheris_microbrains/host_bundles/dsh-aetheris-microbrains-bundle` in DSH (`@local/aetheris-microbrains-mcp`), start a new DSH session, and run `mcp__microbrains__microbrain_health`. You can also validate the bundle offline with:
    ```bash
    python -m aetheris_microbrains.install_dsh --self-test
    ```

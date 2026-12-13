@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 import http.client
 import json
 import shutil
@@ -21,7 +23,7 @@ from aetheris_microbrains.hook_daemon import serve_http
 from aetheris_microbrains.install_openclaw import install_config, self_test as openclaw_self_test
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-BUNDLE_DIR = REPO_ROOT / "openclaw-aetheris-microbrains"
+BUNDLE_DIR = REPO_ROOT / "aetheris_microbrains" / "host_bundles" / "openclaw-aetheris-microbrains"
 
 
 def _free_port() -> int:
@@ -287,7 +289,7 @@ def test_openclaw_scrub_secrets_public_alias():
 def test_openclaw_esm_plugin_smoke_with_node():
     node = shutil.which("node")
     if not node:
-        return
+        pytest.skip("node is not installed on PATH")
     fake_tok = _make_fixture_token(("sk", "live", "ABCDEF1234567890abcdef"))
     script = (
         f"import plugin, {{ scrubSecretsSync }} from {json.dumps(BUNDLE_DIR.joinpath('index.mjs').as_uri())};"

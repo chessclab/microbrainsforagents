@@ -4,8 +4,8 @@ Real measurements from the Aetheris Microbrains HTTP server integrated with Herm
 
 ## Test Environment
 - **Server**: FastAPI + FastMCP on `127.0.0.1:8080`
-- **Hardware**: OpenCL GPU available
-- **Brains Loaded**: 80+ neuro-brains (5 preloaded)
+- **Hardware**: CPU (NumPy) policy path; OpenCL GPU was available but the accelerator is optional and off the hook critical path
+- **Brains Loaded**: 40+ neuro-brains (5 preloaded)
 - **Measurement Date**: 2026-11-22
 
 ## Performance Metrics
@@ -67,7 +67,7 @@ For a typical 10-step agent loop:
 2. **77-176x speedup** on core tasks vs LLM-based routing
 3. **47.7% token reduction** on tool schemas
 4. **Minimal server overhead** (4.44ms health checks)
-5. **80+ specialized brains** available for domain-specific tasks
+5. **40+ specialized brains** available for domain-specific tasks
 
 ## Integration
 

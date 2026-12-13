@@ -914,11 +914,13 @@ async def classify_intent(req: IntentRequest):
                         or result.get("top_candidate")
                     )
                     if raw_pred:
+                        raw_conf = result.get("confidence")
                         return IntentResponse(
                             intent=str(raw_pred),
-                            confidence=float(result.get("confidence", 0.85)),
+                            # Never invent a confidence: 0.0 marks "uncalibrated".
+                            confidence=float(raw_conf) if raw_conf is not None else 0.0,
                             alternatives=[],
-                            status="ok",
+                            status="ok" if raw_conf is not None else "ok_uncalibrated",
                             source="microbrain",
                         )
             intent = _simple_intent_classify(req.text)

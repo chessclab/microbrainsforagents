@@ -16,7 +16,7 @@ WASM_SDK_PKG = WASM_SDK_DIR / "package.json"
 WASM_SDK_INDEX = WASM_SDK_DIR / "index.mjs"
 WASM_SDK_DTS = WASM_SDK_DIR / "index.d.ts"
 WASM_SDK_README = WASM_SDK_DIR / "README.md"
-PI_INDEX = REPO_ROOT / "pi-aetheris-microbrains" / "index.js"
+PI_INDEX = REPO_ROOT / "aetheris_microbrains" / "host_bundles" / "pi-aetheris-microbrains" / "index.js"
 CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 RUST_WASM_RELEASE = (
     REPO_ROOT

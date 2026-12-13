@@ -134,7 +134,19 @@ class TaskGraphExecutor:
         self.activities = dict(activities)
 
     def _completed_results(self) -> Dict[str, Any]:
-        return {e.name: e.result for e in self.history.events if e.kind == "ActivityCompleted"}
+        """Latest durable results, with compensated activities removed again."""
+        results: Dict[str, Any] = {}
+        for event in self.history.events:
+            if event.kind == "ActivityCompleted":
+                results[event.name] = event.result
+            elif event.kind == "ActivityCompensated":
+                results.pop(event.name, None)
+        return results
+
+    def _replayed(self, order: List[str], executed: List[str]) -> List[str]:
+        """Nodes served from durable history, not merely ones that never ran."""
+        completed = self._completed_results()
+        return [t for t in order if t not in executed and t in completed]
 
     def run(self) -> GraphRunResult:
         order = self.graph.topological_order()
@@ -166,7 +178,7 @@ class TaskGraphExecutor:
                 results=self._completed_results(),
                 order=order,
                 executed=executed,
-                replayed=[t for t in order if t not in executed],
+                replayed=self._replayed(order, executed),
                 halted=True,
                 reason=f"{type(exc).__name__}: {exc}",
             )
@@ -174,7 +186,7 @@ class TaskGraphExecutor:
             results=results,
             order=order,
             executed=executed,
-            replayed=[t for t in order if t not in executed],
+            replayed=self._replayed(order, executed),
         )
 
 
