@@ -410,12 +410,24 @@ def _check_opencode(rep: _Report, project_dir: Path) -> None:
 
     daemon_url = str(os.getenv("AETHERIS_DAEMON_URL") or "http://127.0.0.1:8765").strip()
     token = str(os.getenv("AETHERIS_DAEMON_TOKEN") or "").strip()
+    token_source = "AETHERIS_DAEMON_TOKEN" if token else ""
+    if not token:
+        # Mirror the plugin: it falls back to the token in hook_daemon.json.
+        try:
+            state = json.loads((get_state_dir() / "hook_daemon.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            state = {}
+        url_port = re.search(r":(\d+)(?:/|$)", daemon_url)
+        port_matches = not url_port or str(state.get("port")) == url_port.group(1)
+        if isinstance(state, dict) and state.get("auth") and port_matches:
+            token = str(state["auth"])
+            token_source = "hook_daemon.json"
     if token:
-        rep.ok("opencode:token", "AETHERIS_DAEMON_TOKEN is set")
+        rep.ok("opencode:token", f"daemon token available via {token_source}")
     else:
         rep.warn(
             "opencode:token",
-            "AETHERIS_DAEMON_TOKEN is not set; the plugin fails closed (blocks tool calls) unless the daemon runs without auth",
+            "no daemon token in AETHERIS_DAEMON_TOKEN or hook_daemon.json; the plugin fails closed (blocks tool calls) unless the daemon runs without auth",
         )
     if installed is not None and daemon_url.startswith(("http://127.0.0.1", "http://localhost")):
         try:

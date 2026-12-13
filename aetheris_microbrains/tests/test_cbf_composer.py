@@ -57,6 +57,34 @@ def test_infeasible_tier_is_relaxed_explicitly():
     assert res.per_tier["safety"]["verified_safe"] is True
 
 
+def test_failed_top_tier_is_not_bypassed_by_lower_tier():
+    # The top tier is infeasible; a lower tier alone would be feasible. The
+    # composer must not return that lower-tier solution as verified_safe.
+    composer = CBFComposer(
+        _integrator(),
+        [("top", [_wall(-1.0, 0.0), _wall(1.0, 2.0)]), ("low", [_wall(-1.0, -1.0)])],
+        u_min=[-2.0], u_max=[2.0],
+        backup_controller=_Backup([0.5]),
+    )
+    res = composer.filter([1.0], [0.0])
+    assert res.verified_safe is False
+    assert res.status == "simplex_braking_engaged"
+    assert "low" not in res.active_tiers
+    assert res.relaxed_tiers == ["top", "low"]
+    assert res.per_tier["low"]["status"] == "not_evaluated"
+
+
+def test_failed_top_tier_without_backup_is_unsafe():
+    composer = CBFComposer(
+        _integrator(),
+        [("top", [_wall(-1.0, 0.0), _wall(1.0, 2.0)]), ("low", [_wall(-1.0, -1.0)])],
+        u_min=[-2.0], u_max=[2.0],
+    )
+    res = composer.filter([1.0], [0.0])
+    assert res.verified_safe is False
+    assert res.status == "unsafe_no_solution"
+
+
 def test_priority_order_decides_which_tier_survives():
     high_first = CBFComposer(
         _integrator(),

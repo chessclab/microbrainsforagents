@@ -116,7 +116,7 @@ class CBFComposer:
         last_safe: Optional[Dict[str, Any]] = None
         last_slack = -1.0
 
-        for name, barriers in self.tiers:
+        for idx, (name, barriers) in enumerate(self.tiers):
             trial = active_barriers + list(barriers)
             solver = StateCBFSafetyFilter(
                 self.dynamics, trial, self.u_min, self.u_max, max_iters=self.max_iters, tol=self.tol,
@@ -136,6 +136,13 @@ class CBFComposer:
                 last_slack = slack
             else:
                 relaxed.append(name)
+                # Lexicographic semantics: a lower-priority tier must never be
+                # solved on its own after a higher-priority tier failed, or the
+                # returned control could violate the top-priority barrier.
+                for later_name, _ in self.tiers[idx + 1:]:
+                    relaxed.append(later_name)
+                    per_tier[later_name] = {"status": "not_evaluated"}
+                break
 
         if last_safe is None:
             if self.backup_controller is not None:

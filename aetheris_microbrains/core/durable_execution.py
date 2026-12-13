@@ -266,12 +266,29 @@ class DurableEngine:
         return None
 
     def _completion_after(self, idx: int, name: str, digest: str) -> Optional[Event]:
-        for event in self.history.events[idx + 1:]:
+        events = self.history.events
+        completion_idx: Optional[int] = None
+        for i in range(idx + 1, len(events)):
+            event = events[i]
             if event.kind == "ActivityCompleted" and event.name == name and event.payload_digest == digest:
-                return event
+                completion_idx = i
+                break
             if event.kind == "ActivityScheduled":
                 break
-        return None
+        if completion_idx is None:
+            return None
+        # A completion that was later compensated is no longer durable state:
+        # replaying its stale result would silently skip the work. Only a newer
+        # completion of the same activity+payload revives it.
+        state: Optional[Event] = events[completion_idx]
+        for event in events[completion_idx + 1:]:
+            if event.name != name or getattr(event, "payload_digest", None) != digest:
+                continue
+            if event.kind == "ActivityCompensated":
+                state = None
+            elif event.kind == "ActivityCompleted":
+                state = event
+        return state
 
     def _activity(self, name: str, args: Tuple[Any, ...], kwargs: Dict[str, Any]) -> Any:
         spec = self.activities.get(name)

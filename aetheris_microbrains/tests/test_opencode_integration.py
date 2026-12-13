@@ -161,6 +161,32 @@ def test_opencode_http_daemon_header_and_installer(tmp_path, capsys):
     assert iso["numpy_violations"] == []
 
 
+def test_opencode_doctor_token_fallback_matches_plugin(tmp_path, monkeypatch):
+    from aetheris_microbrains.doctor import _Report, _check_opencode
+
+    monkeypatch.delenv("AETHERIS_DAEMON_TOKEN", raising=False)
+    monkeypatch.setenv("AETHERIS_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("AETHERIS_DAEMON_URL", "http://127.0.0.1:54321")
+    (tmp_path / "state").mkdir()
+    (tmp_path / "state" / "hook_daemon.json").write_text(
+        json.dumps({"mode": "http", "port": 54321, "auth": "state-file-token"}),
+        encoding="utf-8",
+    )
+
+    rep = _Report()
+    _check_opencode(rep, tmp_path)
+    token_check = next(c for c in rep.checks if c["name"] == "opencode:token")
+    assert token_check["status"] == "ok"
+    assert "hook_daemon.json" in token_check["detail"]
+
+    # A state file for a different port must not be trusted.
+    monkeypatch.setenv("AETHERIS_DAEMON_URL", "http://127.0.0.1:59999")
+    rep2 = _Report()
+    _check_opencode(rep2, tmp_path)
+    token_check2 = next(c for c in rep2.checks if c["name"] == "opencode:token")
+    assert token_check2["status"] == "warn"
+
+
 def test_opencode_esm_plugin_smoke_with_node():
     node = shutil.which("node")
     if not node:
