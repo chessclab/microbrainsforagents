@@ -859,3 +859,185 @@ class StateCBFSafetyFilter:
             "per_step": receipts,
             "final_state_prediction": x_run.tolist(),
         }
+
+
+class DelayCompensatedDOBCBF:
+    """Predictor + Disturbance Observer (DOB) CBF wrapper compensating actuation delay tau."""
+
+    def __init__(
+        self,
+        dynamics: ControlAffineDynamics,
+        barriers: Sequence[BarrierConstraint],
+        u_min: Optional[Sequence[float]] = None,
+        u_max: Optional[Sequence[float]] = None,
+        *,
+        delay_s: float = 0.02,
+        dob_gain: float = 0.3,
+        disturbance_margin_scale: float = 1.0,
+        base_margin: float = 0.0,
+    ) -> None:
+        self.dynamics = dynamics
+        self.barriers = list(barriers)
+        self.u_min = u_min
+        self.u_max = u_max
+        self.delay_s = max(0.0, float(delay_s))
+        self.dob_gain = max(0.0, min(1.0, float(dob_gain)))
+        self.disturbance_margin_scale = max(0.0, float(disturbance_margin_scale))
+        self.base_margin = max(0.0, float(base_margin))
+        self.d_hat = np.zeros(dynamics.state_dim, dtype=np.float64)
+        self.d_bound: float = 0.0
+
+    def update_disturbance(
+        self,
+        x_prev: Sequence[float],
+        u_prev: Sequence[float],
+        x_curr: Sequence[float],
+        dt: float = 0.01,
+    ) -> Dict[str, Any]:
+        dt_f = float(dt)
+        if not np.isfinite(dt_f) or dt_f <= 0.0:
+            raise ValueError("dt must be positive and finite")
+        xp = np.asarray(x_prev, dtype=np.float64).flatten()
+        up = np.asarray(u_prev, dtype=np.float64).flatten()
+        xc = np.asarray(x_curr, dtype=np.float64).flatten()
+        if not (np.all(np.isfinite(xp)) and np.all(np.isfinite(up)) and np.all(np.isfinite(xc))):
+            self.d_bound = float("inf")
+            return {"valid": False, "d_bound": self.d_bound}
+        x_model = xp + dt_f * (self.dynamics.f(xp) + self.dynamics.g(xp) @ up)
+        residual = (xc - x_model) / dt_f
+        self.d_hat = (1.0 - self.dob_gain) * self.d_hat + self.dob_gain * residual
+        self.d_bound = float(np.linalg.norm(self.d_hat))
+        return {"valid": True, "d_hat": self.d_hat.tolist(), "d_bound": self.d_bound}
+
+    def predict_delayed_state(
+        self,
+        x: Sequence[float],
+        u_history: Sequence[Sequence[float]] = (),
+        dt: float = 0.01,
+    ) -> np.ndarray:
+        x_pred = np.asarray(x, dtype=np.float64).flatten().copy()
+        dt_f = max(1e-6, float(dt))
+        steps = int(round(self.delay_s / dt_f)) if self.delay_s > 0.0 else 0
+        if steps <= 0:
+            return x_pred
+        hist = [np.asarray(u, dtype=np.float64).flatten() for u in u_history]
+        zero_u = np.zeros(self.dynamics.control_dim, dtype=np.float64)
+        for k in range(steps):
+            u_k = hist[k] if k < len(hist) else (hist[-1] if hist else zero_u)
+            x_pred = x_pred + dt_f * (self.dynamics.f(x_pred) + self.dynamics.g(x_pred) @ u_k + self.d_hat)
+        return x_pred
+
+    def filter(
+        self,
+        x: Sequence[float],
+        u_nom: Sequence[float],
+        *,
+        u_history: Sequence[Sequence[float]] = (),
+        dt: float = 0.01,
+    ) -> Dict[str, Any]:
+        x_arr = np.asarray(x, dtype=np.float64).flatten()
+        u_arr = np.asarray(u_nom, dtype=np.float64).flatten()
+        if not (np.all(np.isfinite(x_arr)) and np.all(np.isfinite(u_arr)) and np.isfinite(self.d_bound)):
+            return {
+                "u_filtered": np.zeros(self.dynamics.control_dim, dtype=np.float64).tolist(),
+                "verified_safe": False,
+                "status": "invalid_nonfinite_dob_or_state",
+                "predicted_state": x_arr.tolist(),
+                "disturbance_bound": float(self.d_bound),
+                "effective_margin": float("inf"),
+            }
+        x_pred = self.predict_delayed_state(x_arr, u_history=u_history, dt=dt)
+        eff_margin = self.base_margin + self.disturbance_margin_scale * self.d_bound
+        sf = StateCBFSafetyFilter(
+            self.dynamics,
+            self.barriers,
+            self.u_min,
+            self.u_max,
+            conformal_margin=eff_margin,
+        )
+        res = sf.filter(x_pred, u_arr)
+        return {
+            **res,
+            "predicted_state": x_pred.tolist(),
+            "disturbance_bound": float(self.d_bound),
+            "effective_margin": float(eff_margin),
+        }
+
+
+class ContactImpedanceSlipCBF:
+    """Passivity-tank, impact-energy, and Coulomb friction-cone filter for contact manipulation."""
+
+    def __init__(
+        self,
+        *,
+        mu_friction: float = 0.5,
+        max_impact_energy_j: float = 2.0,
+        tank_min_j: float = 0.0,
+        tank_max_j: float = 10.0,
+        initial_tank_j: float = 5.0,
+    ) -> None:
+        self.mu_friction = max(0.0, float(mu_friction))
+        self.max_impact_energy_j = max(0.0, float(max_impact_energy_j))
+        self.tank_min_j = float(tank_min_j)
+        self.tank_max_j = max(self.tank_min_j, float(tank_max_j))
+        self.tank_j = max(self.tank_min_j, min(self.tank_max_j, float(initial_tank_j)))
+
+    def filter_contact(
+        self,
+        normal_force_n: float,
+        tangential_force_n: float,
+        normal_vel_ms: float,
+        eff_mass_kg: float,
+        requested_power_w: float,
+        dt: float = 0.01,
+    ) -> Dict[str, Any]:
+        vals = (normal_force_n, tangential_force_n, normal_vel_ms, eff_mass_kg, requested_power_w, dt)
+        if not all(np.isfinite(float(v)) for v in vals) or float(dt) <= 0.0 or float(eff_mass_kg) <= 0.0:
+            return {
+                "safe": False,
+                "reason": "nonfinite_or_invalid_contact_input",
+                "tangential_force_clamped_n": 0.0,
+                "velocity_scale": 0.0,
+                "power_clamped_w": 0.0,
+                "slip_clamped": True,
+                "impact_exceeded": True,
+                "passivity_clamped": True,
+                "tank_j": self.tank_j,
+            }
+
+        fn = max(0.0, float(normal_force_n))
+        ft = float(tangential_force_n)
+        max_ft = self.mu_friction * fn
+        slip_clamped = abs(ft) > max_ft
+        ft_safe = float(np.clip(ft, -max_ft, max_ft)) if max_ft > 0.0 else 0.0
+
+        vn = float(normal_vel_ms)
+        m = float(eff_mass_kg)
+        ke = 0.5 * m * vn * vn
+        impact_exceeded = ke > self.max_impact_energy_j
+        vel_scale = 1.0 if (not impact_exceeded or ke <= 0.0) else float(np.sqrt(self.max_impact_energy_j / ke))
+
+        p_req = float(requested_power_w)
+        dt_f = float(dt)
+        next_tank = self.tank_j - p_req * dt_f
+        passivity_clamped = False
+        p_safe = p_req
+        if next_tank < self.tank_min_j:
+            passivity_clamped = True
+            avail = max(0.0, self.tank_j - self.tank_min_j)
+            p_safe = avail / dt_f if p_req > 0.0 else p_req
+            next_tank = self.tank_min_j
+        self.tank_j = max(self.tank_min_j, min(self.tank_max_j, next_tank))
+
+        return {
+            "safe": not (slip_clamped or impact_exceeded or passivity_clamped),
+            "reason": "nominal_contact" if not (slip_clamped or impact_exceeded or passivity_clamped) else "contact_barrier_clamped",
+            "tangential_force_clamped_n": ft_safe,
+            "velocity_scale": vel_scale,
+            "power_clamped_w": p_safe,
+            "slip_clamped": slip_clamped,
+            "impact_exceeded": impact_exceeded,
+            "passivity_clamped": passivity_clamped,
+            "impact_energy_j": ke,
+            "tank_j": self.tank_j,
+        }

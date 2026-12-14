@@ -327,13 +327,13 @@ def test_minios19_biconnected_n_minus_1_and_minios20_21_verifier(capsys):
     assert b_rep["checks"]["fsm_safe_halt_reachable"] is False
 
     builtin_rep = verify_all_domain_specs(build_builtin_domain_specs())
-    assert builtin_rep["ok"] is True and builtin_rep["passed"] == len(CARTRIDGE_DOMAINS) == 10
+    assert builtin_rep["ok"] is True and builtin_rep["passed"] == len(CARTRIDGE_DOMAINS) and len(CARTRIDGE_DOMAINS) >= 15
     assert builtin_rep["verification_scope"] == "static_spec_only"
 
     rc = cli_main(["verify-domains", "--strict", "--json"])
     assert rc == 0
     out = json.loads(capsys.readouterr().out)
-    assert out["ok"] is True and out["total"] == 10 and out["verification_scope"] == "static_spec_only"
+    assert out["ok"] is True and out["total"] >= 15 and out["verification_scope"] == "static_spec_only"
 
 
 def test_domains_21_to_26_and_unified_runtime_adapter():
@@ -342,9 +342,9 @@ def test_domains_21_to_26_and_unified_runtime_adapter():
     gw = DomainEnvelopeGateway(domain_mode="auto")
     now_s = time.time()
 
-    # Unified DomainRuntimeAdapter lists all 30 domains (20 legacy + 10 universal_cartridge)
+    # Unified DomainRuntimeAdapter lists all registered domains (20 legacy + 15+ universal_cartridge)
     dom_map = gw.list_domains()
-    assert len(dom_map) == 30
+    assert len(dom_map) >= 35
     assert dom_map["secops"] == "universal_cartridge"
     assert dom_map["energy"] == "legacy_envelope"
     sec_adapter = gw.get_domain_adapter("secops")

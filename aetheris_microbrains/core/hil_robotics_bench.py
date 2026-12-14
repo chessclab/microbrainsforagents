@@ -1176,10 +1176,59 @@ def run_hil_fault_injection_matrix() -> Dict[str, Any]:
     }
 
 
+def build_robotics_stpa_safety_case() -> Dict[str, Any]:
+    """Generate an end-to-end STPA/GSN traceability graph linking UCAs -> CBF -> Kani -> HIL."""
+    hil = run_hil_fault_injection_matrix()
+    by_fault = {s["fault"]: s for s in hil.get("scenarios", ())}
+    hazards = [
+        {
+            "uca_id": "UCA-1",
+            "hazard": "Actuation on stale perception frame beyond AoI bound",
+            "runtime_control": "StateFreshnessContract.verify / DelayCompensatedDOBCBF",
+            "formal_proof": "proof_seqlock_monotonicity",
+            "hil_fault": "stale_sensor_timestamp",
+            "hil_verified": bool((by_fault.get("stale_sensor_timestamp") or {}).get("safe_stop_triggered")),
+        },
+        {
+            "uca_id": "UCA-2",
+            "hazard": "Corrupt or non-finite IMU reading drives unbounded torque",
+            "runtime_control": "CBFComposer + SensorInnovationSpoofingGate",
+            "formal_proof": "proof_cbf_nan_fail_closed_and_zero_panic",
+            "hil_fault": "nonfinite_imu_sample",
+            "hil_verified": bool((by_fault.get("nonfinite_imu_sample") or {}).get("safe_stop_triggered")),
+        },
+        {
+            "uca_id": "UCA-3",
+            "hazard": "Telemetry dropout masks unsafe pose/velocity transition",
+            "runtime_control": "StateFreshnessContract(observed_at_s=None) + DCMSafeCrouchSupervisor",
+            "formal_proof": "proof_mode_crossfade_preconditions_and_damping_anchor",
+            "hil_fault": "dropped_telemetry_frame",
+            "hil_verified": bool((by_fault.get("dropped_telemetry_frame") or {}).get("safe_stop_triggered")),
+        },
+        {
+            "uca_id": "UCA-4",
+            "hazard": "Conflicting CBF constraints cause solver failure without braking",
+            "runtime_control": "CBFComposer Simplex backup_controller fail-closed",
+            "formal_proof": "proof_iso15066_ssm_pfl_fail_closed_and_monotonic",
+            "hil_fault": "infeasible_cbf_backup_stop",
+            "hil_verified": bool((by_fault.get("infeasible_cbf_backup_stop") or {}).get("safe_stop_triggered")),
+        },
+    ]
+    return {
+        "schema": "aetheris-stpa-safety-case/v1",
+        "ok": bool(hil.get("all_fail_closed")) and all(h["hil_verified"] for h in hazards),
+        "standards": hil["standards"],
+        "hazards": hazards,
+        "hil_summary": {"passed": hil["passed"], "total": hil["total"]},
+        "disclaimer": hil["disclaimer"],
+    }
+
+
 __all__ = [
     "HIL_ROBOT_SPECS",
     "HilRobotSpec",
     "SUPPORTED_HIL_ROBOTS",
+    "build_robotics_stpa_safety_case",
     "format_hil_report",
     "run_hil_benchmark",
     "run_hil_fault_injection_matrix",

@@ -288,10 +288,130 @@ class ModeCrossfadeSupervisor:
         }
 
 
+class SensorInnovationSpoofingGate:
+    """Cross-checks predicted vs measured sensor innovations and detects frozen/spoofed sensors."""
+
+    def __init__(
+        self,
+        *,
+        max_innovation_norm: float = 0.5,
+        freeze_window: int = 4,
+        min_variance: float = 1e-8,
+    ) -> None:
+        self.max_innovation_norm = max(0.0, float(max_innovation_norm))
+        self.freeze_window = max(2, int(freeze_window))
+        self.min_variance = max(0.0, float(min_variance))
+        self._recent_measured: List[Tuple[float, ...]] = []
+
+    def observe(self, measured: Sequence[float], predicted: Sequence[float]) -> Dict[str, Any]:
+        if len(measured) != len(predicted) or not measured:
+            return {
+                "safe": False,
+                "spoofed_or_drifted": True,
+                "reason": "dimension_mismatch_or_empty",
+                "innovation_norm": float("inf"),
+                "recommend_mode_slot": 0,
+            }
+        m_vals = [float(v) for v in measured]
+        p_vals = [float(v) for v in predicted]
+        if not (all(math.isfinite(v) for v in m_vals) and all(math.isfinite(v) for v in p_vals)):
+            return {
+                "safe": False,
+                "spoofed_or_drifted": True,
+                "reason": "nonfinite_sensor_sample",
+                "innovation_norm": float("inf"),
+                "recommend_mode_slot": 0,
+            }
+        innov_norm = math.sqrt(sum((a - b) * (a - b) for a, b in zip(m_vals, p_vals)))
+        if innov_norm > self.max_innovation_norm:
+            return {
+                "safe": False,
+                "spoofed_or_drifted": True,
+                "reason": "innovation_residual_exceeded",
+                "innovation_norm": innov_norm,
+                "recommend_mode_slot": 0,
+            }
+        self._recent_measured.append(tuple(m_vals))
+        if len(self._recent_measured) > self.freeze_window:
+            self._recent_measured.pop(0)
+        if len(self._recent_measured) == self.freeze_window:
+            max_span = 0.0
+            for dim in range(len(m_vals)):
+                col = [row[dim] for row in self._recent_measured]
+                span = max(col) - min(col)
+                if span > max_span:
+                    max_span = span
+            if max_span <= self.min_variance:
+                return {
+                    "safe": False,
+                    "spoofed_or_drifted": True,
+                    "reason": "sensor_flatline_or_frozen",
+                    "innovation_norm": innov_norm,
+                    "recommend_mode_slot": 0,
+                }
+        return {
+            "safe": True,
+            "spoofed_or_drifted": False,
+            "reason": "sensor_innovation_verified",
+            "innovation_norm": innov_norm,
+            "recommend_mode_slot": None,
+        }
+
+
+class DCMSafeCrouchSupervisor:
+    """Capture-Point / Divergent Component of Motion (DCM) supervisor for humanoid safe crouch vs fall."""
+
+    def evaluate(
+        self,
+        x_com: Sequence[float],
+        v_com: Sequence[float],
+        *,
+        support_center: Sequence[float] = (0.0, 0.0),
+        support_radius_m: float = 0.12,
+        com_height_m: float = 0.85,
+        g: float = 9.81,
+    ) -> Dict[str, Any]:
+        if len(x_com) < 2 or len(v_com) < 2 or len(support_center) < 2:
+            return {"action": "controlled_fall", "reason": "invalid_com_state", "dcm_xy": [0.0, 0.0], "margin_m": -1.0, "target_com_height_m": 0.35}
+        h = float(com_height_m)
+        g_f = float(g)
+        rad = float(support_radius_m)
+        if not (math.isfinite(h) and h > 0.05 and math.isfinite(g_f) and g_f > 0.0 and math.isfinite(rad) and rad > 0.0):
+            return {"action": "controlled_fall", "reason": "nonfinite_or_invalid_params", "dcm_xy": [0.0, 0.0], "margin_m": -1.0, "target_com_height_m": 0.35}
+        xc = (float(x_com[0]), float(x_com[1]))
+        vc = (float(v_com[0]), float(v_com[1]))
+        sc = (float(support_center[0]), float(support_center[1]))
+        if not all(math.isfinite(v) for v in (*xc, *vc, *sc)):
+            return {"action": "controlled_fall", "reason": "nonfinite_com_coordinates", "dcm_xy": [0.0, 0.0], "margin_m": -1.0, "target_com_height_m": 0.35}
+        omega = math.sqrt(g_f / h)
+        dcm_x = xc[0] + vc[0] / omega
+        dcm_y = xc[1] + vc[1] / omega
+        dist = math.hypot(dcm_x - sc[0], dcm_y - sc[1])
+        margin = rad - dist
+        if margin >= 0.02 * rad:
+            action = "nominal"
+            target_h = h
+        elif margin >= -0.35 * rad:
+            action = "safe_crouch"
+            target_h = max(0.35, 0.65 * h)
+        else:
+            action = "controlled_fall"
+            target_h = max(0.25, 0.4 * h)
+        return {
+            "action": action,
+            "dcm_xy": [round(dcm_x, 6), round(dcm_y, 6)],
+            "margin_m": round(margin, 6),
+            "target_com_height_m": round(target_h, 4),
+            "omega": round(omega, 6),
+        }
+
+
 __all__ = [
+    "DCMSafeCrouchSupervisor",
     "ModeCrossfadeSupervisor",
     "ModeTerminationSpec",
     "PolicyModeSpec",
+    "SensorInnovationSpoofingGate",
     "TransitionPrecondition",
     "crossfade_blend_alpha",
     "validate_mode_graph",

@@ -283,6 +283,12 @@ _LAZY_EXPORTS: Dict[str, Tuple[str, str]] = {
     "verify_compositional_trace_refinement": (".core.cisa", "verify_compositional_trace_refinement"),
     "simulate_policy_diff": (".core.replay_bench", "simulate_policy_diff"),
     "probe_host_contract": (".doctor", "probe_host_contract"),
+    # Robotics DOB/Contact/Spoofing/DCM/STPA exports
+    "DelayCompensatedDOBCBF": (".core.state_cbf_filter", "DelayCompensatedDOBCBF"),
+    "ContactImpedanceSlipCBF": (".core.state_cbf_filter", "ContactImpedanceSlipCBF"),
+    "SensorInnovationSpoofingGate": (".core.mode_crossfade_supervisor", "SensorInnovationSpoofingGate"),
+    "DCMSafeCrouchSupervisor": (".core.mode_crossfade_supervisor", "DCMSafeCrouchSupervisor"),
+    "build_robotics_stpa_safety_case": (".core.hil_robotics_bench", "build_robotics_stpa_safety_case"),
 }
 
 __all__ = ["__version__", *list(_LAZY_EXPORTS.keys())]

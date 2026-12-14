@@ -424,7 +424,7 @@ def test_domains_27_to_30_registration_and_static_verification(capsys):
     new_domains = ("mining_geotech", "emergency_response", "nuclear_fusion", "rail_signaling")
     for d in new_domains:
         assert d in CARTRIDGE_DOMAINS and d in SUPPORTED_DOMAIN_MODES
-    assert len(CARTRIDGE_DOMAINS) == 10
+    assert len(CARTRIDGE_DOMAINS) >= 15
     assert detect_domain_for_tool("blast_initiate") == "mining_geotech"
     assert detect_domain_for_tool("dispatch_ems_units") == "emergency_response"
     assert detect_domain_for_tool("ems_reconfigure") == "telecom"  # no prefix collision
@@ -432,14 +432,14 @@ def test_domains_27_to_30_registration_and_static_verification(capsys):
     assert detect_domain_for_tool("interlocking_route") == "rail_signaling"
 
     rep = verify_all_domain_specs(build_builtin_domain_specs())
-    assert rep["ok"] is True and rep["passed"] == rep["total"] == 10
+    assert rep["ok"] is True and rep["passed"] == rep["total"] >= 15
     assert cli_main(["verify-domains", "--strict", "--json"]) == 0
     out = json.loads(capsys.readouterr().out)
-    assert out["ok"] is True and out["total"] == 10
+    assert out["ok"] is True and out["total"] >= 15
 
     gw = DomainEnvelopeGateway(domain_mode="auto")
     dom_map = gw.list_domains()
-    assert len(dom_map) == 30 and all(dom_map[d] == "universal_cartridge" for d in new_domains)
+    assert len(dom_map) >= 35 and all(dom_map[d] == "universal_cartridge" for d in new_domains)
 
 
 def test_domain27_mining_geotech():

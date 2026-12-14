@@ -83,6 +83,11 @@ SUPPORTED_DOMAIN_MODES = frozenset({
     "emergency_response",
     "nuclear_fusion",
     "rail_signaling",
+    "datacenter_cooling",
+    "additive_manufacturing",
+    "subsea_rov",
+    "semiconductor_fab",
+    "rehab_exoskeleton",
 })
 
 
@@ -151,6 +156,16 @@ def detect_domain_for_tool(tool_name: str, args: Optional[Mapping[str, Any]] = N
         return "nuclear_fusion"
     if t.startswith(("rail_", "interlocking_", "train_", "switch_track_", "etcs_")):
         return "rail_signaling"
+    if t.startswith(("cdu_", "liquid_cool_", "manifold_", "chiller_", "rack_cool_")):
+        return "datacenter_cooling"
+    if t.startswith(("lpbf_", "laser_pbf_", "ded_", "recoater_", "powder_bed_")):
+        return "additive_manufacturing"
+    if t.startswith(("rov_", "auv_", "subsea_", "tether_", "ballast_")):
+        return "subsea_rov"
+    if t.startswith(("wafer_", "litho_", "etch_", "slit_valve_", "gas_purge_")):
+        return "semiconductor_fab"
+    if t.startswith(("exo_", "rehab_", "orthosis_", "teleop_force_", "assist_joint_")):
+        return "rehab_exoskeleton"
     return None
 
 

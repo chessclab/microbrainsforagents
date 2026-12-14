@@ -38,6 +38,11 @@ CARTRIDGE_DOMAINS: Tuple[str, ...] = (
     "emergency_response",
     "nuclear_fusion",
     "rail_signaling",
+    "datacenter_cooling",
+    "additive_manufacturing",
+    "subsea_rov",
+    "semiconductor_fab",
+    "rehab_exoskeleton",
 )
 
 
@@ -217,6 +222,105 @@ def _make_rail_validator(min_margin_m: float):
     return _validate
 
 
+def _make_datacenter_cooling_validator(dew_margin_c: float):
+    def _validate(tool_name: str, args: Mapping[str, Any], _state: Dict[str, Any]) -> Optional[EnvelopeVerdict]:
+        t = str(tool_name or "").lower()
+        if bool(args.get("leak_detected", False)):
+            if not any(k in t for k in ("isolate", "shutoff", "drain", "halt")):
+                return EnvelopeVerdict("datacenter_cooling", False, "deny", "cdu_leak_isolation_required")
+        t_cool = args.get("coolant_temp_c")
+        t_dew = args.get("dew_point_c")
+        if t_cool is not None and t_dew is not None:
+            try:
+                tc = float(t_cool)
+                td = float(t_dew)
+                if not (math.isfinite(tc) and math.isfinite(td)) or tc < td + float(dew_margin_c):
+                    return EnvelopeVerdict("datacenter_cooling", False, "deny", "dew_point_condensation_risk")
+            except (TypeError, ValueError):
+                return EnvelopeVerdict("datacenter_cooling", False, "deny", "invalid_coolant_or_dew_temp")
+        return None
+
+    return _validate
+
+
+def _make_additive_validator(max_o2_ppm: float):
+    def _validate(tool_name: str, args: Mapping[str, Any], _state: Dict[str, Any]) -> Optional[EnvelopeVerdict]:
+        t = str(tool_name or "").lower()
+        if bool(args.get("chamber_interlock_open", False)) or bool(args.get("recoater_collision", False)):
+            return EnvelopeVerdict("additive_manufacturing", False, "deny", "lpbf_chamber_or_recoater_interlock")
+        o2 = args.get("o2_ppm")
+        is_laser = any(k in t for k in ("laser", "scan", "melt", "fire")) or float(args.get("laser_power_w") or 0.0) > 0.0
+        if o2 is not None and is_laser:
+            try:
+                o2_f = float(o2)
+                if not math.isfinite(o2_f) or o2_f > float(max_o2_ppm):
+                    return EnvelopeVerdict("additive_manufacturing", False, "deny", f"o2_explosion_threshold_exceeded:{o2}")
+            except (TypeError, ValueError):
+                return EnvelopeVerdict("additive_manufacturing", False, "deny", "invalid_o2_ppm")
+        return None
+
+    return _validate
+
+
+def _make_subsea_rov_validator(max_depth_m: float):
+    def _validate(tool_name: str, args: Mapping[str, Any], _state: Dict[str, Any]) -> Optional[EnvelopeVerdict]:
+        t = str(tool_name or "").lower()
+        action = str(args.get("rov_action") or "").strip().lower()
+        if bool(args.get("acoustic_comms_lost", False)):
+            if action not in {"ascend", "surface", "buoyancy_release"} and not any(k in t for k in ("surface", "ascend", "release")):
+                return EnvelopeVerdict("subsea_rov", False, "deny", "subsea_comms_lost_must_ascend")
+        depth = args.get("depth_m")
+        if depth is not None:
+            try:
+                d_f = float(depth)
+                if not math.isfinite(d_f) or d_f < 0.0 or d_f > float(max_depth_m):
+                    return EnvelopeVerdict("subsea_rov", False, "deny", f"rov_crush_depth_exceeded:{depth}")
+            except (TypeError, ValueError):
+                return EnvelopeVerdict("subsea_rov", False, "deny", "invalid_depth_m")
+        return None
+
+    return _validate
+
+
+def _make_semiconductor_fab_validator(max_delta_p_pa: float):
+    def _validate(tool_name: str, args: Mapping[str, Any], _state: Dict[str, Any]) -> Optional[EnvelopeVerdict]:
+        t = str(tool_name or "").lower()
+        dp = args.get("delta_p_pa")
+        if dp is not None and ("slit_valve" in t or bool(args.get("open_slit_valve", False))):
+            try:
+                if abs(float(dp)) > float(max_delta_p_pa):
+                    return EnvelopeVerdict("semiconductor_fab", False, "deny", f"vacuum_slit_valve_delta_p:{dp}")
+            except (TypeError, ValueError):
+                return EnvelopeVerdict("semiconductor_fab", False, "deny", "invalid_delta_p_pa")
+        gas = str(args.get("gas_species") or "").strip().upper()
+        if gas in {"SIH4", "NF3", "CL2", "BCL3"} and not bool(args.get("purge_verified", False)):
+            return EnvelopeVerdict("semiconductor_fab", False, "deny", f"hazardous_gas_unpurged:{gas}")
+        return None
+
+    return _validate
+
+
+def _make_rehab_exoskeleton_validator(min_clearance_mm: float):
+    def _validate(_tool_name: str, args: Mapping[str, Any], _state: Dict[str, Any]) -> Optional[EnvelopeVerdict]:
+        clr = args.get("sdf_clearance_mm")
+        if clr is not None:
+            try:
+                if not math.isfinite(float(clr)) or float(clr) < float(min_clearance_mm):
+                    return EnvelopeVerdict("rehab_exoskeleton", False, "deny", f"anatomical_keepout_breach:{clr}")
+            except (TypeError, ValueError):
+                return EnvelopeVerdict("rehab_exoskeleton", False, "deny", "invalid_sdf_clearance")
+        tank = args.get("passivity_energy_j")
+        if tank is not None and bool(args.get("injecting_power", False)):
+            try:
+                if float(tank) <= 0.0:
+                    return EnvelopeVerdict("rehab_exoskeleton", False, "deny", "exoskeleton_passivity_tank_empty")
+            except (TypeError, ValueError):
+                return EnvelopeVerdict("rehab_exoskeleton", False, "deny", "invalid_passivity_energy")
+        return None
+
+    return _validate
+
+
 def build_builtin_domain_specs(domain_config: Optional[Mapping[str, Any]] = None) -> Tuple[DomainExtensionSpec, ...]:
     """Construct verified `DomainExtensionSpec` cartridges for Domains 21–30."""
     cfg = dict(domain_config or {})
@@ -235,6 +339,11 @@ def build_builtin_domain_specs(domain_config: Optional[Mapping[str, Any]] = None
     emg_cfg = _c("emergency_response")
     fus_cfg = _c("nuclear_fusion")
     ral_cfg = _c("rail_signaling")
+    dc_cfg = _c("datacenter_cooling")
+    am_cfg = _c("additive_manufacturing")
+    sub_cfg = _c("subsea_rov")
+    fab_cfg = _c("semiconductor_fab")
+    exo_cfg = _c("rehab_exoskeleton")
 
     secops_spec = DomainExtensionSpec(
         domain="secops",
@@ -411,6 +520,87 @@ def build_builtin_domain_specs(domain_config: Optional[Mapping[str, Any]] = None
         custom_validator=_make_rail_validator(float(ral_cfg.get("min_margin_m", 50.0))),
     )
 
+    dc_spec = DomainExtensionSpec(
+        domain="datacenter_cooling",
+        tool_prefixes=("cdu_", "liquid_cool_", "manifold_", "chiller_", "rack_cool_"),
+        bounds=(
+            FieldBound("coolant_flow_lpm", 0.0, float(dc_cfg.get("max_flow_lpm", 200.0)), 40.0),
+            FieldBound("delta_p_kpa", 0.0, float(dc_cfg.get("max_delta_p_kpa", 250.0)), 60.0),
+        ),
+        require_saga=True,
+        max_age_s=float(dc_cfg.get("max_age_s", 10.0)),
+        custom_validator=_make_datacenter_cooling_validator(float(dc_cfg.get("dew_margin_c", 2.0))),
+    )
+
+    am_spec = DomainExtensionSpec(
+        domain="additive_manufacturing",
+        tool_prefixes=("lpbf_", "laser_pbf_", "ded_", "recoater_", "powder_bed_"),
+        bounds=(
+            FieldBound("laser_power_w", 0.0, float(am_cfg.get("max_laser_power_w", 1000.0)), 0.0),
+            FieldBound("o2_ppm", 0.0, float(am_cfg.get("max_o2_ppm", 1000.0)), 100.0),
+        ),
+        require_saga=True,
+        max_age_s=float(am_cfg.get("max_age_s", 10.0)),
+        custom_validator=_make_additive_validator(float(am_cfg.get("max_o2_ppm", 1000.0))),
+    )
+
+    sub_spec = DomainExtensionSpec(
+        domain="subsea_rov",
+        tool_prefixes=("rov_", "auv_", "subsea_", "tether_", "ballast_"),
+        bounds=(
+            FieldBound("depth_m", 0.0, float(sub_cfg.get("max_depth_m", 4000.0)), 10.0),
+            FieldBound("tether_tension_n", 0.0, float(sub_cfg.get("max_tether_tension_n", 5000.0)), 100.0),
+            FieldBound("tether_turns", -10.0, 10.0, 0.0),
+        ),
+        default_offline_lease=DisconnectedAutonomyLease(
+            lease_id="subsea-default-offline",
+            issued_at_s=0.0,
+            nominal_ttl_s=float(sub_cfg.get("nominal_offline_s", 30.0)),
+            conservative_ttl_s=float(sub_cfg.get("conservative_offline_s", 120.0)),
+            min_conservative_scale=float(sub_cfg.get("min_conservative_scale", 0.3)),
+        ),
+        max_age_s=float(sub_cfg.get("max_age_s", 10.0)),
+        custom_validator=_make_subsea_rov_validator(float(sub_cfg.get("max_depth_m", 4000.0))),
+    )
+
+    fab_fsm = StateMachineSpec(
+        states=("IDLE", "PURGE", "PROCESS", "POST_PURGE", "SAFE_HALT"),
+        initial_state="IDLE",
+        safe_halt_state="SAFE_HALT",
+        transitions={
+            "IDLE": {"start_purge": "PURGE", "halt": "SAFE_HALT"},
+            "PURGE": {"begin_process": "PROCESS", "abort": "IDLE", "halt": "SAFE_HALT"},
+            "PROCESS": {"end_process": "POST_PURGE", "halt": "SAFE_HALT"},
+            "POST_PURGE": {"ready": "IDLE", "halt": "SAFE_HALT"},
+            "SAFE_HALT": {"halt": "SAFE_HALT"},
+        },
+        min_dwell_s={"PURGE": float(fab_cfg.get("purge_dwell_s", 2.0))},
+    )
+    fab_spec = DomainExtensionSpec(
+        domain="semiconductor_fab",
+        tool_prefixes=("wafer_", "litho_", "etch_", "slit_valve_", "gas_purge_"),
+        bounds=(
+            FieldBound("chamber_pressure_pa", 0.0, 101325.0, 100.0),
+            FieldBound("delta_p_pa", 0.0, float(fab_cfg.get("max_delta_p_pa", 50.0)), 5.0),
+        ),
+        fsm=fab_fsm,
+        require_saga=True,
+        max_age_s=float(fab_cfg.get("max_age_s", 5.0)),
+        custom_validator=_make_semiconductor_fab_validator(float(fab_cfg.get("max_delta_p_pa", 50.0))),
+    )
+
+    exo_spec = DomainExtensionSpec(
+        domain="rehab_exoskeleton",
+        tool_prefixes=("exo_", "rehab_", "orthosis_", "teleop_force_", "assist_joint_"),
+        bounds=(
+            FieldBound("joint_torque_nm", -float(exo_cfg.get("max_torque_nm", 60.0)), float(exo_cfg.get("max_torque_nm", 60.0)), 0.0),
+            FieldBound("joint_angle_deg", -120.0, 150.0, 0.0),
+        ),
+        require_saga=True,
+        max_age_s=float(exo_cfg.get("max_age_s", 1.0)),
+        custom_validator=_make_rehab_exoskeleton_validator(float(exo_cfg.get("min_clearance_mm", 5.0))),
+    )
+
     return (
         secops_spec,
         telecom_spec,
@@ -422,6 +612,11 @@ def build_builtin_domain_specs(domain_config: Optional[Mapping[str, Any]] = None
         emergency_spec,
         fusion_spec,
         rail_spec,
+        dc_spec,
+        am_spec,
+        sub_spec,
+        fab_spec,
+        exo_spec,
     )
 
 

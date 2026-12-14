@@ -4,6 +4,9 @@ All notable changes to `aetheris-microbrains` are documented in this file.
 
 ## [Unreleased]
 
+- **Robotics Physical Depth & 5 New Domains 31–35 (Dec 2026):**
+  - *Robotics:* Added `DelayCompensatedDOBCBF` and `ContactImpedanceSlipCBF` (`core/state_cbf_filter.py`), `SensorInnovationSpoofingGate` and `DCMSafeCrouchSupervisor` (`core/mode_crossfade_supervisor.py`), and `build_robotics_stpa_safety_case` (`core/hil_robotics_bench.py`), exported in top-level lazy facade (`aetheris_microbrains/__init__.py`).
+  - *New Physical Domains (31–35):* Added `datacenter_cooling`, `additive_manufacturing`, `subsea_rov`, `semiconductor_fab`, and `rehab_exoskeleton` cartridges (`core/domain_cartridges.py`, `core/domain_gateway.py`), expanding strict domain conformance to 15 cartridge domains / 35 total domains.
 - **Evidence Registry, Adversarial Evasion Fuzzer & Host Contract Probes (Dec 2026):**
   - *Evidence & Nightly Assurance:* Fixed stale README module/test counts (`140 modules`, `1,590+ tests`) and extended `scripts/sync_docs_counts.py` with `(N modules with zero` sync + `--emit-evidence evidence.json`; retired non-reproducible `MB-002`/`MB-016` in `docs/mb_registry_status.md`; added `.github/workflows/nightly-assurance.yml` running the remaining 4 Kani harnesses, `pytest-cov`, `evidence.json`, and prebuilt `aetheris-gate` pilot binary.
   - *Cross-Process & Operational Hardening:* Added `SwarmRevocationBus` (SQLite WAL) and counterfactual `explain_sink_block` (`core/context_provenance.py`), idempotency-keyed `TransactionalOutbox` (`core/minios_runtime.py`), TLA+ trace refinement verifier `verify_compositional_trace_refinement` (`core/cisa.py`), `simulate_policy_diff` (`core/replay_bench.py`), and `probe_host_contract` / `doctor --probe-host` (`doctor.py`).
