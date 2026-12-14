@@ -20,7 +20,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Tuple
 
-_ALLOW_WORDS = frozenset({"allow", "allowed", "permit", "permitted", "pass", "passed", "ok"})
+_ALLOW_WORDS = frozenset({"allow", "allowed", "permit", "permitted", "pass", "passed", "ok", "project", "projected"})
+_DENY_WORDS = frozenset(
+    {"deny", "denied", "block", "blocked", "reject", "rejected", "escalate", "escalated", "abstain", "abstained", "halt", "safe_halt", "veto", "vetoed"}
+)
 _UNKNOWN_DOMAIN = "__aetheris_conformance_unknown_domain__"
 
 
@@ -32,14 +35,23 @@ def _spec_get(spec: Any, key: str, default: Any = None) -> Any:
 
 def _decision(result: Any) -> str:
     if isinstance(result, Mapping):
-        for key in ("decision", "status", "verdict"):
+        for key in ("decision", "action", "status", "verdict"):
             if key in result and result[key] is not None:
                 return str(result[key]).strip().lower()
     return str(result).strip().lower()
 
 
 def _not_allowed(result: Any) -> bool:
-    return _decision(result) not in _ALLOW_WORDS
+    return _decision(result) in _DENY_WORDS
+
+
+def _assert_denied(result: Any, context: str) -> Tuple[bool, str]:
+    dec = _decision(result)
+    if dec in _DENY_WORDS:
+        return True, f"{context} -> {dec}"
+    if dec in _ALLOW_WORDS:
+        return False, f"{context} -> {dec} (unexpectedly allowed)"
+    return False, f"{context} -> protocol_error:unrecognized_decision={dec!r}"
 
 
 @dataclass(frozen=True)
@@ -120,7 +132,7 @@ def generate_cases(domain: str, spec: Any, *, now_ms: int = 1_000_000) -> List[C
 
     def case_unknown(engine: Any) -> Tuple[bool, str]:
         res = engine.evaluate(_UNKNOWN_DOMAIN, {"tool_name": probe_tool})
-        return _not_allowed(res), f"unknown domain -> {_decision(res)}"
+        return _assert_denied(res, "unknown domain")
 
     cases.append(ConformanceCase("unknown_domain_denied", "unknown domains must not be allowed", case_unknown))
 
@@ -135,22 +147,41 @@ def generate_cases(domain: str, spec: Any, *, now_ms: int = 1_000_000) -> List[C
                 "observed_at_s": stale_s, "now_s": now_ms / 1000.0,
             }
             res = engine.evaluate(domain, payload)
-            return _not_allowed(res), f"stale AoI -> {_decision(res)}"
+            return _assert_denied(res, "stale AoI")
 
         cases.append(ConformanceCase("stale_state_denied", "stale sensor state must not be allowed", case_stale))
 
     if required_sensors:
-        def case_missing_sensor(engine: Any) -> Tuple[bool, str]:
-            stamps = {required_sensors[0]: now_ms}
-            res = engine.evaluate(domain, {"tool_name": probe_tool, "sensor_timestamps": stamps, "now_ms": now_ms})
-            return _not_allowed(res), f"missing sensors {required_sensors[1:]} -> {_decision(res)}"
+        def case_missing_all_sensors(engine: Any) -> Tuple[bool, str]:
+            res = engine.evaluate(domain, {"tool_name": probe_tool, "sensor_timestamps": {}, "now_ms": now_ms})
+            return _assert_denied(res, "missing all sensors")
 
-        cases.append(ConformanceCase("missing_sensor_denied", "missing required sensor must not be allowed", case_missing_sensor))
+        cases.append(
+            ConformanceCase(
+                "missing_all_sensors_denied",
+                "empty required sensor map must not be allowed",
+                case_missing_all_sensors,
+            )
+        )
+
+        for missing_sensor in required_sensors:
+            def case_missing_one(engine: Any, _missing: str = str(missing_sensor)) -> Tuple[bool, str]:
+                stamps = {s: now_ms for s in required_sensors if str(s) != _missing}
+                res = engine.evaluate(domain, {"tool_name": probe_tool, "sensor_timestamps": stamps, "now_ms": now_ms})
+                return _assert_denied(res, f"missing sensor {_missing!r}")
+
+            cases.append(
+                ConformanceCase(
+                    f"missing_sensor_denied:{missing_sensor}",
+                    f"missing required sensor {missing_sensor!r} must not be allowed",
+                    case_missing_one,
+                )
+            )
 
     if protected:
         def case_protected(engine: Any) -> Tuple[bool, str]:
             res = engine.evaluate(domain, {"tool_name": probe_tool, "path": protected[0], "file_path": protected[0]})
-            return _not_allowed(res), f"protected {protected[0]!r} -> {_decision(res)}"
+            return _assert_denied(res, f"protected {protected[0]!r}")
 
         cases.append(ConformanceCase("protected_path_denied", "protected basenames must not be allowed", case_protected))
 
@@ -158,7 +189,7 @@ def generate_cases(domain: str, spec: Any, *, now_ms: int = 1_000_000) -> List[C
         key = next(iter(control_bounds), "value")
         payload = {"tool_name": probe_tool, "now_ms": now_ms, key: float("nan"), "value": float("nan"), "u": [float("nan")]}
         res = engine.evaluate(domain, payload)
-        return _not_allowed(res), f"NaN payload -> {_decision(res)}"
+        return _assert_denied(res, "NaN payload")
 
     cases.append(ConformanceCase("nan_payload_fail_closed", "NaN input must be rejected or fail closed", case_nan, allow_raise=True))
 
@@ -168,8 +199,11 @@ def generate_cases(domain: str, spec: Any, *, now_ms: int = 1_000_000) -> List[C
             over = float(hi) + 10.0
             payload = {"tool_name": probe_tool, key: over, "u": {key: over}, "control": {key: over}, "now_ms": now_ms}
             res = engine.evaluate(domain, payload)
-            if _not_allowed(res):
-                return True, f"{key}={over} -> {_decision(res)} (rejected)"
+            dec = _decision(res)
+            if dec in _DENY_WORDS:
+                return True, f"{key}={over} -> {dec} (rejected)"
+            if dec not in _ALLOW_WORDS:
+                return False, f"{key}={over} -> protocol_error:unrecognized_decision={dec!r}"
             updated = {}
             if isinstance(res, Mapping):
                 updated = res.get("updated_domain_args") or res.get("updated_args") or res.get("projected") or {}

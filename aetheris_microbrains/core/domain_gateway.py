@@ -19,7 +19,7 @@ import json
 import math
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 from .domain_cartridges import build_builtin_domain_engines
 from .domain_envelopes import (
@@ -91,81 +91,88 @@ SUPPORTED_DOMAIN_MODES = frozenset({
 })
 
 
+BUILTIN_DOMAIN_TOOL_PREFIXES: Dict[str, Tuple[str, ...]] = {
+    "energy": ("bess_", "bess-"),
+    "sre": ("kubectl_", "kubectl-", "terraform_", "terraform-", "sql_", "sre_"),
+    "onchain": ("evm_", "eth_", "solana_", "approve_erc20", "multisig_", "onchain_"),
+    "quant": ("order_", "order-", "rebalance_", "swap_", "defi_", "trade_"),
+    "browser": ("playwright_", "browser_", "dom_"),
+    "wetlab": ("opentrons_", "pylabrobot_", "pipette_", "wetlab_", "centrifuge_"),
+    "clinical": ("fhir_", "ehr_", "prescribe_", "medication_", "clinical_"),
+    "medical": ("cgm_", "pump_", "insulin_", "aid_", "infusion_"),
+    "aerial": ("drone_", "utm_", "uav_", "waypoint_"),
+    "water": ("water_", "chlorine_", "pump_station_", "reservoir_"),
+    "process_sis": ("reactor_", "coolant_", "autoclave_", "sis_", "process_sis_"),
+    "plc": ("plc_", "modbus_", "opcua_", "scada_"),
+    "gpu": ("gpu_", "train_", "dcgm_", "cluster_"),
+    "mobility": ("amr_", "vehicle_", "av_", "mobility_", "drive_"),
+    "finops": ("finops_", "payment_", "wire_", "treasury_", "invoice_", "payout_"),
+    "netops": ("bgp_", "sdn_", "ran_", "netops_", "firewall_", "acl_"),
+    "space": ("sat_", "thruster_", "attitude_", "slew_", "space_"),
+    "rf_spectrum": ("rf_", "sdr_", "beamform_", "openran_", "spectrum_"),
+    "agtech": ("fertigation_", "irrigation_", "greenhouse_", "sprayer_", "agtech_"),
+    "coldchain": ("wms_", "reefer_", "hazmat_", "stowage_", "coldchain_"),
+    "secops": ("secops_", "soar_", "edr_", "iam_revoke_"),
+    "telecom": ("telecom_", "slice_", "ems_", "oss_"),
+    "bms": ("bms_", "bacnet_", "hvac_", "elevator_", "access_door_"),
+    "supply_chain": ("supply_", "inventory_", "shipment_", "freight_", "procurement_"),
+    "sci_discovery": ("experiment_", "hypothesis_", "dataset_", "evaluator_", "lab_compute_"),
+    "maritime_aviation": ("vessel_", "maritime_", "flight_", "aviation_", "colregs_"),
+    "mining_geotech": ("mining_", "drill_", "blast_", "haul_", "ventilation_shaft_"),
+    "emergency_response": ("dispatch_ems_", "incident_cmd_", "evac_", "wildfire_", "disaster_"),
+    "nuclear_fusion": ("tokamak_", "plasma_", "cryo_", "magnet_quench_", "radiation_gate_"),
+    "rail_signaling": ("rail_", "interlocking_", "rail_train_", "switch_track_", "etcs_"),
+    "datacenter_cooling": ("cdu_", "liquid_cool_", "manifold_", "chiller_", "rack_cool_"),
+    "additive_manufacturing": ("lpbf_", "laser_pbf_", "ded_", "recoater_", "powder_bed_"),
+    "subsea_rov": ("rov_", "auv_", "subsea_", "tether_", "ballast_"),
+    "semiconductor_fab": ("wafer_", "litho_", "etch_", "slit_valve_", "gas_purge_"),
+    "rehab_exoskeleton": ("exo_", "rehab_", "orthosis_", "teleop_force_", "assist_joint_"),
+}
+
+
+def find_domain_prefix_collisions(prefix_map: Mapping[str, Sequence[str]]) -> List[Tuple[str, str, str]]:
+    """Return ``(prefix, domain_a, domain_b)`` triples for colliding prefixes across distinct domains."""
+    seen: Dict[str, str] = {}
+    collisions: List[Tuple[str, str, str]] = []
+    for dom, prefixes in prefix_map.items():
+        dom_norm = str(dom).strip().lower()
+        for raw_p in prefixes:
+            p = str(raw_p).strip().lower()
+            if not p:
+                continue
+            owner = seen.get(p)
+            if owner is not None and owner != dom_norm:
+                collisions.append((p, owner, dom_norm))
+            else:
+                seen[p] = dom_norm
+    return collisions
+
+
+def _outcome_for_verdict(action: str, allowed: bool) -> str:
+    act = str(action or "").strip().lower()
+    if act == "project" and allowed:
+        return "PROJECT"
+    if act == "escalate":
+        return "ESCALATE"
+    if act == "deny" or not allowed:
+        return "DENY"
+    if act == "allow" and allowed:
+        return "ALLOW"
+    return "ERROR"
+
+
 def detect_domain_for_tool(tool_name: str, args: Optional[Mapping[str, Any]] = None) -> Optional[str]:
     """Infer high-consequence domain from an MCP/agent tool name or payload."""
     t = str(tool_name or "").strip().lower()
     if "__" in t:
         t = t.split("__", 2)[-1]
-    if t.startswith(("bess_", "bess-")) or (t.startswith(("scada_", "scada-")) and args and "soc" in args):
+    if t.startswith(("scada_", "scada-")) and args and "soc" in args:
         return "energy"
-    if t.startswith(("kubectl_", "kubectl-", "terraform_", "terraform-", "sql_", "sre_")):
-        return "sre"
-    if t.startswith(("evm_", "eth_", "solana_", "approve_erc20", "multisig_", "onchain_")):
-        return "onchain"
-    if t.startswith(("order_", "order-", "rebalance_", "swap_", "defi_", "trade_")):
-        return "quant"
-    if t.startswith(("playwright_", "browser_", "dom_")) or t in {"click", "type_text", "submit_form"}:
+    if t in {"click", "type_text", "submit_form"}:
         return "browser"
-    if t.startswith(("opentrons_", "pylabrobot_", "pipette_", "wetlab_", "centrifuge_")):
-        return "wetlab"
-    if t.startswith(("fhir_", "ehr_", "prescribe_", "medication_", "clinical_")):
-        return "clinical"
-    if t.startswith(("cgm_", "pump_", "insulin_", "aid_", "infusion_")):
-        return "medical"
-    if t.startswith(("drone_", "utm_", "uav_", "waypoint_")):
-        return "aerial"
-    if t.startswith(("water_", "chlorine_", "pump_station_", "reservoir_")):
-        return "water"
-    if t.startswith(("reactor_", "coolant_", "autoclave_", "sis_", "process_sis_")):
-        return "process_sis"
-    if t.startswith(("plc_", "modbus_", "opcua_", "scada_")):
-        return "plc"
-    if t.startswith(("gpu_", "train_", "dcgm_", "cluster_")):
-        return "gpu"
-    if t.startswith(("amr_", "vehicle_", "av_", "mobility_", "drive_")):
-        return "mobility"
-    if t.startswith(("finops_", "payment_", "wire_", "treasury_", "invoice_", "payout_")):
-        return "finops"
-    if t.startswith(("bgp_", "sdn_", "ran_", "netops_", "firewall_", "acl_")):
-        return "netops"
-    if t.startswith(("sat_", "thruster_", "attitude_", "slew_", "space_")):
-        return "space"
-    if t.startswith(("rf_", "sdr_", "beamform_", "openran_", "spectrum_")):
-        return "rf_spectrum"
-    if t.startswith(("fertigation_", "irrigation_", "greenhouse_", "sprayer_", "agtech_")):
-        return "agtech"
-    if t.startswith(("wms_", "reefer_", "hazmat_", "stowage_", "coldchain_")):
-        return "coldchain"
-    if t.startswith(("secops_", "soar_", "edr_", "iam_revoke_")):
-        return "secops"
-    if t.startswith(("telecom_", "slice_", "ems_", "oss_")):
-        return "telecom"
-    if t.startswith(("bms_", "bacnet_", "hvac_", "elevator_", "access_door_")):
-        return "bms"
-    if t.startswith(("supply_", "inventory_", "shipment_", "freight_", "procurement_")):
-        return "supply_chain"
-    if t.startswith(("experiment_", "hypothesis_", "dataset_", "evaluator_", "lab_compute_")):
-        return "sci_discovery"
-    if t.startswith(("vessel_", "maritime_", "flight_", "aviation_", "colregs_")):
-        return "maritime_aviation"
-    if t.startswith(("mining_", "drill_", "blast_", "haul_", "ventilation_shaft_")):
-        return "mining_geotech"
-    if t.startswith(("dispatch_ems_", "incident_cmd_", "evac_", "wildfire_", "disaster_")):
-        return "emergency_response"
-    if t.startswith(("tokamak_", "plasma_", "cryo_", "magnet_quench_", "radiation_gate_")):
-        return "nuclear_fusion"
-    if t.startswith(("rail_", "interlocking_", "train_", "switch_track_", "etcs_")):
-        return "rail_signaling"
-    if t.startswith(("cdu_", "liquid_cool_", "manifold_", "chiller_", "rack_cool_")):
-        return "datacenter_cooling"
-    if t.startswith(("lpbf_", "laser_pbf_", "ded_", "recoater_", "powder_bed_")):
-        return "additive_manufacturing"
-    if t.startswith(("rov_", "auv_", "subsea_", "tether_", "ballast_")):
-        return "subsea_rov"
-    if t.startswith(("wafer_", "litho_", "etch_", "slit_valve_", "gas_purge_")):
-        return "semiconductor_fab"
-    if t.startswith(("exo_", "rehab_", "orthosis_", "teleop_force_", "assist_joint_")):
-        return "rehab_exoskeleton"
+    for dom, prefixes in BUILTIN_DOMAIN_TOOL_PREFIXES.items():
+        if t.startswith(prefixes):
+            return dom
     return None
 
 
@@ -181,6 +188,7 @@ class DomainEnvelopeGateway:
         domain_config: Optional[Mapping[str, Any]] = None,
         replay_guard: Optional[ReplayWindowGuard] = None,
         require_replay_guard: bool = False,
+        fail_closed_on_unknown: bool = False,
     ) -> None:
         mode = str(domain_mode or "auto").strip().lower()
         self.domain_mode = mode if mode in SUPPORTED_DOMAIN_MODES else "auto"
@@ -188,6 +196,7 @@ class DomainEnvelopeGateway:
         self.state_provider = state_provider
         self.replay_guard: ReplayWindowGuard = replay_guard if replay_guard is not None else ReplayWindowGuard()
         self.require_replay_guard: bool = bool(require_replay_guard)
+        self.fail_closed_on_unknown: bool = bool(fail_closed_on_unknown)
         cfg = dict(domain_config or {})
 
         def _kw(k: str) -> Dict[str, Any]:
@@ -226,9 +235,23 @@ class DomainEnvelopeGateway:
                 if self.require_replay_guard:
                     eng._require_replay_guard = True
 
-    def register_domain_spec(self, spec: Any) -> None:
+    def register_domain_spec(self, spec: Any, *, allow_prefix_override: bool = False) -> None:
         """Mount a declarative `DomainExtensionSpec` cartridge onto this gateway at runtime."""
         from .universal_runtime import UniversalDomainEngine
+
+        dom_key = str(spec.domain).strip().lower()
+        new_prefixes = tuple(str(p).strip().lower() for p in spec.tool_prefixes if str(p).strip())
+        if not allow_prefix_override and new_prefixes:
+            combined: Dict[str, Sequence[str]] = {
+                k: v for k, v in BUILTIN_DOMAIN_TOOL_PREFIXES.items() if k != dom_key
+            }
+            for k, v in self._custom_prefix_map.items():
+                if k != dom_key:
+                    combined[k] = v
+            combined[dom_key] = new_prefixes
+            collisions = [c for c in find_domain_prefix_collisions(combined) if dom_key in (c[1], c[2])]
+            if collisions:
+                raise ValueError(f"Tool prefix collision for domain {dom_key!r}: {collisions}")
 
         self.envelopes[spec.domain] = UniversalDomainEngine(
             spec,
@@ -310,27 +333,67 @@ class DomainEnvelopeGateway:
         args: Optional[Mapping[str, Any]],
         *,
         now_s: Optional[float] = None,
+        domain_override: Optional[str] = None,
+        trusted_context: Optional[Mapping[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Evaluate (and optionally project in-place) a tool call against its domain envelope."""
-        if self.domain_mode == "none":
-            return {"matched": False, "allowed": True, "action": "allow", "domain": None, "updated_args": None}
-
-        arg_dict = dict(args or {})
-        if self.domain_mode == "auto":
-            t_low = str(tool_name or "").strip().lower()
-            if "__" in t_low:
-                t_low = t_low.split("__", 2)[-1]
-            domain = None
-            for c_dom, prefixes in self._custom_prefix_map.items():
-                if any(t_low.startswith(p) for p in prefixes):
-                    domain = c_dom
-                    break
-            if domain is None:
-                domain = detect_domain_for_tool(tool_name, arg_dict)
+        if domain_override is not None:
+            domain = str(domain_override).strip().lower()
+            if not domain or domain not in self.envelopes:
+                return {
+                    "matched": False,
+                    "allowed": False,
+                    "action": "deny",
+                    "outcome": "DENY",
+                    "domain": None,
+                    "reason": f"unknown_domain:{domain}",
+                    "updated_args": None,
+                }
+            arg_dict = dict(args or {})
         else:
-            domain = self.domain_mode
-        if not domain or domain not in self.envelopes:
-            return {"matched": False, "allowed": True, "action": "allow", "domain": None, "updated_args": None}
+            if self.domain_mode == "none":
+                return {
+                    "matched": False,
+                    "allowed": True,
+                    "action": "allow",
+                    "outcome": "NOT_APPLICABLE",
+                    "domain": None,
+                    "updated_args": None,
+                }
+
+            arg_dict = dict(args or {})
+            if self.domain_mode == "auto":
+                t_low = str(tool_name or "").strip().lower()
+                if "__" in t_low:
+                    t_low = t_low.split("__", 2)[-1]
+                domain = None
+                for c_dom, prefixes in self._custom_prefix_map.items():
+                    if any(t_low.startswith(p) for p in prefixes):
+                        domain = c_dom
+                        break
+                if domain is None:
+                    domain = detect_domain_for_tool(tool_name, arg_dict)
+            else:
+                domain = self.domain_mode
+            if not domain or domain not in self.envelopes:
+                if self.fail_closed_on_unknown:
+                    return {
+                        "matched": False,
+                        "allowed": False,
+                        "action": "deny",
+                        "outcome": "DENY",
+                        "domain": None,
+                        "reason": "unknown_domain_fail_closed",
+                        "updated_args": None,
+                    }
+                return {
+                    "matched": False,
+                    "allowed": True,
+                    "action": "allow",
+                    "outcome": "NOT_APPLICABLE",
+                    "domain": None,
+                    "updated_args": None,
+                }
 
         if self.state_provider is not None:
             ext_state = self.state_provider(domain, tool_name, arg_dict)
@@ -389,6 +452,7 @@ class DomainEnvelopeGateway:
                 "domain": domain,
                 "allowed": False,
                 "action": rej.action,
+                "outcome": _outcome_for_verdict(rej.action, False),
                 "reason": rej.reason,
                 "updated_args": None,
                 "verdict": rej.to_dict(),
@@ -398,7 +462,13 @@ class DomainEnvelopeGateway:
             eval_args = dict(arg_dict)
             if obs_f is not None and "observed_at_s" not in eval_args:
                 eval_args["observed_at_s"] = obs_f
-            prep = env.prepare(tool_name, eval_args, now_s=now_val, _check_replay_guard=False)
+            prep = env.prepare(
+                tool_name,
+                eval_args,
+                now_s=now_val,
+                trusted_context=trusted_context,
+                _check_replay_guard=False,
+            )
             verdict = prep.verdict
             if prep.allowed:
                 if sec2_res.get("seq_no") is not None:
@@ -410,6 +480,7 @@ class DomainEnvelopeGateway:
                             "domain": domain,
                             "allowed": False,
                             "action": verdict.action,
+                            "outcome": _outcome_for_verdict(verdict.action, False),
                             "reason": verdict.reason,
                             "updated_args": None,
                             "verdict": verdict.to_dict(),
@@ -734,6 +805,7 @@ class DomainEnvelopeGateway:
                     "domain": domain,
                     "allowed": False,
                     "action": rej.action,
+                    "outcome": _outcome_for_verdict(rej.action, False),
                     "reason": rej.reason,
                     "updated_args": None,
                     "verdict": rej.to_dict(),
@@ -744,6 +816,7 @@ class DomainEnvelopeGateway:
             "domain": domain,
             "allowed": bool(verdict.allowed),
             "action": verdict.action,
+            "outcome": _outcome_for_verdict(verdict.action, bool(verdict.allowed)),
             "reason": verdict.reason,
             "updated_args": updated if verdict.action == "project" else None,
             "verdict": verdict.to_dict(),
@@ -756,13 +829,15 @@ class DomainEnvelopeGateway:
         args: Mapping[str, Any],
         *,
         now_s: Optional[float] = None,
+        trusted_context: Optional[Mapping[str, Any]] = None,
     ) -> Dict[str, Any]:
-        prev_mode = self.domain_mode
-        self.domain_mode = domain
-        try:
-            return self.evaluate_tool_call(tool_name, args, now_s=now_s)
-        finally:
-            self.domain_mode = prev_mode
+        return self.evaluate_tool_call(
+            tool_name,
+            args,
+            now_s=now_s,
+            domain_override=domain,
+            trusted_context=trusted_context,
+        )
 
     def evaluate_coupled_workcell(
         self,
@@ -948,8 +1023,15 @@ class DomainRuntimeAdapter:
         args: Optional[Mapping[str, Any]] = None,
         *,
         now_s: Optional[float] = None,
+        trusted_context: Optional[Mapping[str, Any]] = None,
     ) -> Dict[str, Any]:
-        return self._gateway._eval_specific_domain(self.domain, tool_name, args or {}, now_s=now_s)
+        return self._gateway._eval_specific_domain(
+            self.domain,
+            tool_name,
+            args or {},
+            now_s=now_s,
+            trusted_context=trusted_context,
+        )
 
 
 def replay_domain_log(

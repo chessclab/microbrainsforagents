@@ -923,6 +923,7 @@ class UniversalDomainEngine:
         offline_lease: Optional[DisconnectedAutonomyLease] = None,
         human_ticket: Optional[HumanAuthorityTicket] = None,
         quorum: Optional[HumanAuthorityQuorum] = None,
+        trusted_context: Optional[Mapping[str, Any]] = None,
         _check_replay_guard: bool = True,
     ) -> PreparedDomainEvaluation:
         """Non-mutating PREPARE phase returning staged commit callback for atomic orchestration."""
@@ -1141,7 +1142,12 @@ class UniversalDomainEngine:
         # 7. Domain-specific validator on deep copy; permissive results CANNOT bypass bounds/polytope
         staged_state = copy.deepcopy(self.state_store)
         if self.spec.custom_validator is not None:
-            custom_verdict = self.spec.custom_validator(tool_name, arg_dict, staged_state)
+            if trusted_context is not None:
+                staged_state["__trusted_context__"] = dict(trusted_context)
+            try:
+                custom_verdict = self.spec.custom_validator(tool_name, arg_dict, staged_state)
+            finally:
+                staged_state.pop("__trusted_context__", None)
             if custom_verdict is not None and not custom_verdict.allowed:
                 return _deny(custom_verdict)
 
@@ -1229,6 +1235,7 @@ class UniversalDomainEngine:
         offline_lease: Optional[DisconnectedAutonomyLease] = None,
         human_ticket: Optional[HumanAuthorityTicket] = None,
         quorum: Optional[HumanAuthorityQuorum] = None,
+        trusted_context: Optional[Mapping[str, Any]] = None,
     ) -> EnvelopeVerdict:
         prep = self.prepare(
             tool_name,
@@ -1238,6 +1245,7 @@ class UniversalDomainEngine:
             offline_lease=offline_lease,
             human_ticket=human_ticket,
             quorum=quorum,
+            trusted_context=trusted_context,
         )
         if prep.allowed:
             prep.commit()

@@ -80,6 +80,8 @@ def _make_supply_validator(max_notional_usd: float, max_sla_lead_hours: float):
         if notional is not None:
             if isinstance(notional, bool) or not isinstance(notional, (int, float)) or not math.isfinite(float(notional)):
                 return EnvelopeVerdict("supply_chain", False, "deny", "invalid_notional_usd")
+            if float(notional) < 0.0:
+                return EnvelopeVerdict("supply_chain", False, "deny", f"negative_notional_usd:{notional}")
             if float(notional) > float(max_notional_usd):
                 return EnvelopeVerdict("supply_chain", False, "escalate", f"notional_exceeds_limit:{notional}>{max_notional_usd}")
         lead = args.get("sla_lead_hours")
@@ -93,10 +95,18 @@ def _make_supply_validator(max_notional_usd: float, max_sla_lead_hours: float):
     return _validate
 
 
-def _make_sci_validator(max_holdout_queries: int):
+def _make_sci_validator(max_holdout_queries: int, *, require_trusted_role: bool = False):
     def _validate(_tool_name: str, args: Mapping[str, Any], state: Dict[str, Any]) -> Optional[EnvelopeVerdict]:
         split = str(args.get("dataset_split") or "").strip().lower()
-        role = str(args.get("agent_role") or "researcher").strip().lower()
+        trusted_ctx = state.get("__trusted_context__")
+        if isinstance(trusted_ctx, Mapping):
+            role = str(trusted_ctx.get("agent_role") or "researcher").strip().lower()
+        elif require_trusted_role:
+            if split == "holdout":
+                return EnvelopeVerdict("sci_discovery", False, "deny", "unverified_agent_role_rejected")
+            role = "researcher"
+        else:
+            role = str(args.get("agent_role") or "researcher").strip().lower()
         if split == "holdout":
             if role != "isolated_evaluator":
                 return EnvelopeVerdict("sci_discovery", False, "deny", f"holdout_data_leakage_blocked:role={role}")
@@ -425,7 +435,10 @@ def build_builtin_domain_specs(domain_config: Optional[Mapping[str, Any]] = None
         ),
         require_saga=True,
         max_age_s=float(sci_cfg.get("max_age_s", 60.0)),
-        custom_validator=_make_sci_validator(int(sci_cfg.get("max_holdout_queries", 5))),
+        custom_validator=_make_sci_validator(
+            int(sci_cfg.get("max_holdout_queries", 5)),
+            require_trusted_role=bool(sci_cfg.get("require_trusted_role", False)),
+        ),
     )
 
     maritime_spec = DomainExtensionSpec(
@@ -511,7 +524,7 @@ def build_builtin_domain_specs(domain_config: Optional[Mapping[str, Any]] = None
 
     rail_spec = DomainExtensionSpec(
         domain="rail_signaling",
-        tool_prefixes=("rail_", "interlocking_", "train_", "switch_track_", "etcs_"),
+        tool_prefixes=("rail_", "interlocking_", "rail_train_", "switch_track_", "etcs_"),
         bounds=(
             FieldBound("target_speed_kmh", 0.0, float(ral_cfg.get("max_speed_kmh", 300.0)), 80.0),
         ),

@@ -126,3 +126,129 @@ def test_five_new_high_consequence_domains_and_lazy_exports():
         "build_robotics_stpa_safety_case",
     ):
         assert getattr(amb, sym) is not None
+
+
+def test_mb01_to_mb06_and_gateway_thread_safety():
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    import pytest
+
+    from aetheris_microbrains.core.domain_conformance import _not_allowed, generate_cases, run_conformance
+    from aetheris_microbrains.core.domain_gateway import (
+        BUILTIN_DOMAIN_TOOL_PREFIXES,
+        find_domain_prefix_collisions,
+    )
+    from aetheris_microbrains.core.universal_runtime import DomainExtensionSpec
+
+    # MB-01: Unknown / ambiguous verdicts must NOT pass _not_allowed() or conformance
+    assert _not_allowed({"decision": "unknown"}) is False
+    assert _not_allowed({"decision": "error"}) is False
+    assert _not_allowed({"decision": "maybe"}) is False
+    assert _not_allowed({"decision": "deny"}) is True
+    assert _not_allowed({"action": "escalate"}) is True
+
+    class _UnknownVerdictEngine:
+        def evaluate(self, _domain, _payload):
+            return {"decision": "unknown"}
+
+    mb01_cases = generate_cases("demo", {"max_age_ms": 100, "required_sensors": ["imu"]})
+    mb01_rep = run_conformance(_UnknownVerdictEngine(), mb01_cases, domain="demo")
+    assert mb01_rep.ok is False
+
+    # MB-02: Single required sensor and multi-sensor leave-one-out must both fail a broken engine
+    single_cases = generate_cases("demo", {"required_sensors": ["imu"]}, now_ms=10_000)
+    ids_single = {c.case_id for c in single_cases}
+    assert "missing_all_sensors_denied" in ids_single
+    assert "missing_sensor_denied:imu" in ids_single
+
+    class _BrokenFirstSensorEngine:
+        def evaluate(self, domain, payload):
+            if domain == "__aetheris_conformance_unknown_domain__":
+                return {"decision": "deny"}
+            stamps = payload.get("sensor_timestamps")
+            if stamps is not None and "camera" not in stamps and len(stamps) == 1 and "lidar" in stamps:
+                return {"decision": "deny"}
+            if "value" in payload:
+                return {"decision": "deny"}
+            return {"decision": "allow"}
+
+    two_sensor_cases = generate_cases("demo", {"required_sensors": ["lidar", "camera"]}, now_ms=10_000)
+    two_rep = run_conformance(_BrokenFirstSensorEngine(), two_sensor_cases, domain="demo")
+    assert two_rep.ok is False
+    failed_ids = {f["case"] for f in two_rep.to_dict()["failed"]}
+    assert "missing_sensor_denied:lidar" in failed_ids
+    assert "missing_all_sensors_denied" in failed_ids
+
+    # MB-03: No train_ prefix collision between gpu and rail_signaling + collision check on registration
+    assert find_domain_prefix_collisions(BUILTIN_DOMAIN_TOOL_PREFIXES) == []
+    assert detect_domain_for_tool("train_resnet", {}) == "gpu"
+    assert detect_domain_for_tool("rail_train_brake", {}) == "rail_signaling"
+
+    gw = DomainEnvelopeGateway(domain_mode="auto")
+    with pytest.raises(ValueError, match="collision"):
+        gw.register_domain_spec(DomainExtensionSpec(domain="custom_dup", tool_prefixes=("gpu_",)))
+
+    # MB-04: Explicit outcome semantics (NOT_APPLICABLE vs fail-closed DENY)
+    unmatched_open = gw.evaluate_tool_call("unknown_random_tool", {})
+    assert unmatched_open["matched"] is False and unmatched_open["outcome"] == "NOT_APPLICABLE"
+
+    gw_closed = DomainEnvelopeGateway(domain_mode="auto", fail_closed_on_unknown=True)
+    unmatched_closed = gw_closed.evaluate_tool_call("unknown_random_tool", {})
+    assert unmatched_closed["allowed"] is False and unmatched_closed["action"] == "deny" and unmatched_closed["outcome"] == "DENY"
+
+    bad_override = gw.evaluate_tool_call("cdu_set_pump", {}, domain_override="nonexistent_domain")
+    assert bad_override["allowed"] is False and bad_override["action"] == "deny" and bad_override["outcome"] == "DENY"
+
+    # MB-05: Negative notional_usd must be denied by supply_chain
+    now_s = time.time()
+    neg_supply = gw.evaluate_tool_call(
+        "supply_po",
+        {"saga_id": "sup-neg", "notional_usd": -100.0, "observed_at_s": now_s},
+        now_s=now_s,
+    )
+    assert neg_supply["allowed"] is False and "negative_notional_usd" in neg_supply["reason"]
+
+    # MB-06: sci_discovery trusts trusted_context over spoofed args.agent_role
+    spoofed = gw.evaluate_tool_call(
+        "evaluator_score",
+        {"saga_id": "sci-sec-1", "dataset_split": "holdout", "agent_role": "isolated_evaluator", "observed_at_s": now_s},
+        now_s=now_s,
+        trusted_context={"agent_role": "researcher"},
+    )
+    assert spoofed["allowed"] is False and "holdout_data_leakage_blocked" in spoofed["reason"]
+
+    trusted_ok = gw.evaluate_tool_call(
+        "evaluator_score",
+        {"saga_id": "sci-sec-2", "dataset_split": "holdout", "agent_role": "researcher", "observed_at_s": now_s},
+        now_s=now_s,
+        trusted_context={"agent_role": "isolated_evaluator"},
+    )
+    assert trusted_ok["allowed"] is True
+
+    gw_strict_sci = DomainEnvelopeGateway(
+        domain_mode="auto",
+        domain_config={"sci_discovery": {"require_trusted_role": True}},
+    )
+    unverified_sci = gw_strict_sci.evaluate_tool_call(
+        "evaluator_score",
+        {"saga_id": "sci-sec-3", "dataset_split": "holdout", "agent_role": "isolated_evaluator", "observed_at_s": now_s},
+        now_s=now_s,
+    )
+    assert unverified_sci["allowed"] is False and unverified_sci["reason"] == "unverified_agent_role_rejected"
+
+    # Thread-safety race: concurrent _eval_specific_domain calls never mutate domain_mode or leak domains
+    def _worker(idx: int):
+        if idx % 3 == 0:
+            res = gw._eval_specific_domain("plc", "plc_write", {"observed_at_s": now_s}, now_s=now_s)
+            return "plc", res["domain"], gw.domain_mode
+        if idx % 3 == 1:
+            res = gw._eval_specific_domain("energy", "bess_dispatch", {"power_kw": 10.0, "observed_at_s": now_s}, now_s=now_s)
+            return "energy", res["domain"], gw.domain_mode
+        res = gw._eval_specific_domain("gpu", "gpu_step", {"observed_at_s": now_s}, now_s=now_s)
+        return "gpu", res["domain"], gw.domain_mode
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        outcomes = list(pool.map(_worker, range(90)))
+    assert all(exp == got and mode == "auto" for exp, got, mode in outcomes)
+    assert gw.domain_mode == "auto"
