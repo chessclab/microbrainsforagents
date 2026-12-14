@@ -30,6 +30,8 @@ import threading
 import time
 from typing import Any, Callable, Dict, List, Mapping, Optional, Union
 
+from .runtime_paths import file_lock
+
 
 @dataclass
 class SagaStep:
@@ -615,27 +617,29 @@ class TransactionalOutbox:
         self._entries: Dict[str, Dict[str, Any]] = {}
         if self.outbox_path is not None:
             self.outbox_path.parent.mkdir(parents=True, exist_ok=True)
-            conn = self._connect()
-            try:
-                conn.execute(
-                    "CREATE TABLE IF NOT EXISTS outbox ("
-                    "idempotency_key TEXT PRIMARY KEY, "
-                    "op_name TEXT NOT NULL, "
-                    "payload_json TEXT NOT NULL, "
-                    "dispatched INTEGER NOT NULL, "
-                    "created_at REAL NOT NULL, "
-                    "dispatched_at REAL)"
-                )
-                conn.commit()
-            finally:
-                conn.close()
+            with self._lock, file_lock(self.outbox_path):
+                conn = self._connect(enable_wal=True)
+                try:
+                    conn.execute(
+                        "CREATE TABLE IF NOT EXISTS outbox ("
+                        "idempotency_key TEXT PRIMARY KEY, "
+                        "op_name TEXT NOT NULL, "
+                        "payload_json TEXT NOT NULL, "
+                        "dispatched INTEGER NOT NULL, "
+                        "created_at REAL NOT NULL, "
+                        "dispatched_at REAL)"
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
 
-    def _connect(self) -> sqlite3.Connection:
+    def _connect(self, *, enable_wal: bool = False) -> sqlite3.Connection:
         if self.outbox_path is None:
             raise RuntimeError("outbox_path is not configured")
-        conn = sqlite3.connect(str(self.outbox_path), timeout=5.0)
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA busy_timeout=5000")
+        conn = sqlite3.connect(str(self.outbox_path), timeout=30.0)
+        if enable_wal:
+            conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=30000")
         return conn
 
     def enqueue(self, idempotency_key: str, op_name: str, payload: Mapping[str, Any]) -> Dict[str, Any]:
@@ -646,7 +650,7 @@ class TransactionalOutbox:
         payload_dict = dict(payload)
         if self.outbox_path is not None:
             pjson = json.dumps(payload_dict, sort_keys=True, separators=(",", ":"), default=str)
-            with self._lock:
+            with self._lock, file_lock(self.outbox_path):
                 conn = self._connect()
                 try:
                     cur = conn.execute(
@@ -694,7 +698,7 @@ class TransactionalOutbox:
         key = str(idempotency_key or "").strip()
         now = round(time.time(), 6)
         if self.outbox_path is not None:
-            with self._lock:
+            with self._lock, file_lock(self.outbox_path):
                 conn = self._connect()
                 try:
                     cur = conn.execute(
@@ -715,7 +719,7 @@ class TransactionalOutbox:
 
     def pending_entries(self) -> List[Dict[str, Any]]:
         if self.outbox_path is not None:
-            with self._lock:
+            with self._lock, file_lock(self.outbox_path):
                 conn = self._connect()
                 try:
                     rows = conn.execute(
