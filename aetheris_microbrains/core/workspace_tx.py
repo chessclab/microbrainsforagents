@@ -271,6 +271,7 @@ class WorkspaceTransactionManager:
 
         restored_files: List[str] = []
         deleted_created_files: List[str] = []
+        unrestored_files: List[str] = []
         deleted_set: Set[Path] = set()
 
         for path, rec in sorted(self._snapshots.items()):
@@ -282,6 +283,17 @@ class WorkspaceTransactionManager:
                 continue
 
             if rec.skipped_oversize or rec.content is None:
+                init_stat = self._initial_stats.get(path)
+                if not path.exists():
+                    unrestored_files.append(self._rel_posix(path))
+                else:
+                    try:
+                        st = path.stat()
+                        cur_stat = (int(st.st_mtime_ns), int(st.st_size))
+                        if init_stat is None or cur_stat != init_stat:
+                            unrestored_files.append(self._rel_posix(path))
+                    except OSError:
+                        unrestored_files.append(self._rel_posix(path))
                 continue
 
             needs_restore = False
@@ -324,7 +336,9 @@ class WorkspaceTransactionManager:
                 pass
 
         report: Dict[str, Any] = {
-            "rolled_back": True,
+            "rolled_back": len(unrestored_files) == 0,
+            "partial_rollback": len(unrestored_files) > 0,
+            "unrestored_files": sorted(unrestored_files),
             "reason": reason,
             "restored_files": sorted(restored_files),
             "deleted_created_files": sorted(deleted_created_files),

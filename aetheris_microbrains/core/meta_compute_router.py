@@ -78,6 +78,7 @@ class MetaComputeRouter:
         self.window = max(1, int(window))
         self._post: Dict[Tuple[str, str], list] = {}
         self._recent: Dict[Tuple[str, str], list] = {}
+        self._ledger_cursors: Dict[Tuple[str, str], int] = {}
         self._rng = random.Random(seed)
         self.counts: Dict[str, int] = {"deny": 0, "escalate": 0, **{t: 0 for t in self.tiers}}
         self.spent = 0.0
@@ -191,8 +192,12 @@ class MetaComputeRouter:
         from .economics_ledger import read_savings_events
 
         events = read_savings_events(ledger_path=ledger_path, session_id=session_id)
+        cursor_key = (str(ledger_path or "<default>"), str(session_id or ""))
+        start_idx = self._ledger_cursors.get(cursor_key, 0)
+        if start_idx > len(events):
+            start_idx = 0
         applied = 0
-        for ev in events:
+        for ev in events[start_idx:]:
             if ev.get("event_kind") != "router_outcome":
                 continue
             raw_cluster = str(ev.get("tool_cluster") or "general")
@@ -213,6 +218,7 @@ class MetaComputeRouter:
             )
             self.update(ctx, tier, success)
             applied += 1
+        self._ledger_cursors[cursor_key] = len(events)
         return applied
 
     def drift_report(self, *, z_threshold: float = 2.0, min_samples: int = 5) -> Dict[str, Dict[str, object]]:

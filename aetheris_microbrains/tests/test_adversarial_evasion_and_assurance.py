@@ -420,3 +420,55 @@ def test_receipt_op_id_revocation_tdg_revocation_fail_closed_trace_and_ed25519_w
             raise AssertionError("expected PermissionError under prod policy without native Ed25519")
         except PermissionError:
             pass
+
+
+def test_meta_router_idempotent_sync_outbox_concurrency_and_workspace_partial_rollback(tmp_path):
+    import concurrent.futures
+    from aetheris_microbrains.core.meta_compute_router import MetaComputeRouter
+    from aetheris_microbrains.core.workspace_tx import WorkspaceTransactionManager
+
+    # BUG-04: repeated sync_from_ledger must not double-count outcomes
+    ledger = tmp_path / "meta_ledger.jsonl"
+    writer = MetaComputeRouter(seed=0)
+    for _ in range(5):
+        writer.record_outcome("agent:read", "local", True, model_id="local", ledger_path=ledger)
+
+    reader = MetaComputeRouter(seed=0)
+    first_n = reader.sync_from_ledger(ledger_path=ledger)
+    second_n = reader.sync_from_ledger(ledger_path=ledger)
+    assert first_n == 5
+    assert second_n == 0
+
+    writer.record_outcome("agent:read", "local", True, model_id="local", ledger_path=ledger)
+    third_n = reader.sync_from_ledger(ledger_path=ledger)
+    assert third_n == 1
+
+    # BUG-05: independent TransactionalOutbox instances sharing SQLite WAL lose zero updates
+    ob_db = tmp_path / "outbox.sqlite3"
+
+    def _enq_worker(idx: int):
+        ob = TransactionalOutbox(ob_db)
+        r_new = ob.enqueue(f"key-{idx}", "send", {"idx": idx})
+        r_shared = ob.enqueue("shared-dup-key", "send", {"idx": idx})
+        return r_new["accepted"], r_shared["accepted"]
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(_enq_worker, range(12)))
+    assert all(r[0] is True for r in results)
+    assert sum(1 for r in results if r[1]) == 1
+
+    ob_reader = TransactionalOutbox(ob_db)
+    assert len(ob_reader.pending_entries()) == 13
+
+    # BUG-07: WorkspaceTransactionManager reports partial_rollback when oversize file is modified
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    big = ws / "big_data.bin"
+    big.write_bytes(b"A" * 2048)
+    mgr = WorkspaceTransactionManager(ws, max_file_bytes=256)
+    mgr.begin()
+    big.write_bytes(b"B" * 4096)
+    rb = mgr.rollback("abort_oversize")
+    assert rb["rolled_back"] is False
+    assert rb["partial_rollback"] is True
+    assert "big_data.bin" in rb["unrestored_files"]
