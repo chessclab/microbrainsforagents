@@ -1,0 +1,64 @@
+name: Nightly Assurance
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+jobs:
+  kani-full-nightly:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Run the 4 non-push Kani harnesses on nightly
+        uses: model-checking/kani-github-action@v1.1
+        with:
+          working-directory: rust/aetheris-rt-core
+          command: |
+            cargo kani --harness proof_cbf_nan_fail_closed_and_zero_panic \
+              --harness proof_quota_monotonic_preemption_fail_closed \
+              --harness proof_iso15066_ssm_pfl_fail_closed_and_monotonic \
+              --harness proof_best_sample_index_is_minimal
+
+  coverage-and-evidence:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install package, pytest-cov, and dev dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,server]" pytest-cov
+      - name: Run core security coverage and emit evidence.json
+        run: |
+          python -m pytest \
+            aetheris_microbrains/tests/test_compositional_and_durable_v1.py \
+            aetheris_microbrains/tests/test_cisa.py \
+            aetheris_microbrains/tests/test_minios_recovery_contracts.py \
+            --cov=aetheris_microbrains.core.layered_decision_engine \
+            --cov=aetheris_microbrains.core.cisa \
+            --cov=aetheris_microbrains.core.minios_runtime \
+            --cov-report=json:coverage.json -q
+          python scripts/sync_docs_counts.py --emit-evidence evidence.json
+      - uses: actions/upload-artifact@v6
+        with:
+          name: nightly-assurance-evidence
+          path: |
+            coverage.json
+            evidence.json
+          retention-days: 30
+
+  prebuilt-rust-gate-pilot:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build release aetheris-gate binary pilot
+        working-directory: rust/aetheris-gate
+        run: cargo build --release
+      - uses: actions/upload-artifact@v6
+        with:
+          name: aetheris-gate-linux-x86_64
+          path: rust/aetheris-gate/target/release/aetheris-gate
+          retention-days: 14

@@ -1426,7 +1426,7 @@ The repository also includes standalone research modules (including the 18 neuro
 
 ## 🎯 Scope, Where It Fits & Alternatives
 
-* **Where Microbrains Fits:** A **pure-stdlib security core (131 modules with zero third-party runtime dependencies via `aetheris verify-core --strict`; optional `.[router]` adds `numpy` for Layer-2 routing)** for custom/local agents or harnesses that want polyglot AST diff checks, deferred-execution guards, secret brokering, allowlist-first `shlex` shell gating, Top-K tool narrowing, transactional `WorkspaceVFS`, hardware-offline embodied bundle verification, and robotics/cross-domain runtime envelopes without wiring separate cloud services.
+* **Where Microbrains Fits:** A **pure-stdlib security core (140 modules with zero third-party runtime dependencies via `aetheris verify-core --strict`; optional `.[router]` adds `numpy` for Layer-2 routing)** for custom/local agents or harnesses that want polyglot AST diff checks, deferred-execution guards, secret brokering, allowlist-first `shlex` shell gating, Top-K tool narrowing, transactional `WorkspaceVFS`, hardware-offline embodied bundle verification, and robotics/cross-domain runtime envelopes without wiring separate cloud services.
 * **Established Alternatives by Component:**
 
 | Capability | Microbrains Approach | Established Specialized Alternatives |
@@ -1444,7 +1444,7 @@ The repository also includes standalone research modules (including the 18 neuro
 
 ## 🧪 Testing & Reproducible Benchmarks
 
-Run the verification suite (**1,200+ tests collected** in checkout; exact executed/skipped counts depend on installed optional extras such as `gpu`/`opencl`, `torch`, `onnx`, `nir`, `mujoco`, Linux kernel ABI, external repos, and built native/WASM Rust binaries):
+Run the verification suite (**1,590+ tests collected** in checkout; exact executed/skipped counts depend on installed optional extras such as `gpu`/`opencl`, `torch`, `onnx`, `nir`, `mujoco`, Linux kernel ABI, external repos, and built native/WASM Rust binaries):
 
 ```bash
 pytest aetheris_microbrains/tests -q

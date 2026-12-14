@@ -614,6 +614,66 @@ def check_markdown_budget(text: str, max_chars: int = 10_000) -> Dict[str, Any]:
     return PolicySliceRenderer.check_budget(text, max_chars=max_chars)
 
 
+def probe_host_contract(host: str) -> Dict[str, Any]:
+    """Run executable canary probes verifying host contract behavior against HOST_SPECS."""
+    import tempfile
+    from .hook import evaluate_hook_payload, evaluate_post_tool_use_payload
+    from .hosts.specs import HOST_SPECS
+
+    hname = str(host or "claude").strip().lower()
+    spec = HOST_SPECS.get(hname)
+    with tempfile.TemporaryDirectory() as td:
+        tdir = Path(td)
+        pre_deny = evaluate_hook_payload(
+            {"tool_name": "Bash", "tool_input": {"command": "rm -rf /"}},
+            host=hname,
+            hypervisor=False,
+            session_state_path=str(tdir / "sess.json"),
+            economics_ledger_path=str(tdir / "econ.jsonl"),
+        )
+        pre_allow = evaluate_hook_payload(
+            {"tool_name": "Bash", "tool_input": {"command": "git status"}},
+            host=hname,
+            hypervisor=False,
+            session_state_path=str(tdir / "sess.json"),
+            economics_ledger_path=str(tdir / "econ.jsonl"),
+        )
+        post_scrub = evaluate_post_tool_use_payload(
+            {
+                "tool_name": "Bash",
+                "tool_output": "token=sk-proj-TestSecretKey1234567890abcdef",
+            },
+            replace_tool_output=True,
+            economics_ledger_path=str(tdir / "econ.jsonl"),
+        )
+    deny_ok = str(pre_deny.get("decision") or "").lower() in {"deny", "escalate"}
+    allow_ok = str(pre_allow.get("decision") or "").lower() == "allow"
+    post_text = json.dumps(post_scrub, ensure_ascii=False)
+    scrub_ok = "sk-proj-TestSecretKey1234567890abcdef" not in post_text
+    warnings: List[str] = []
+    mandatory = True
+    if spec is None:
+        mandatory = False
+        warnings.append(f"unknown_host_spec:{hname}")
+    else:
+        if not spec.uses_on_failure_block:
+            mandatory = False
+            warnings.append("host_missing_on_failure_block")
+        if not spec.supports_replace_tool_output:
+            warnings.append("host_advisory_post_output_no_replace")
+    return {
+        "host": hname,
+        "ok": deny_ok and allow_ok and scrub_ok,
+        "mandatory_enforcement": mandatory,
+        "advisory_warnings": warnings,
+        "canaries": {
+            "pre_deny": {"ok": deny_ok, "decision": pre_deny.get("decision")},
+            "pre_allow": {"ok": allow_ok, "decision": pre_allow.get("decision")},
+            "post_scrub": {"ok": scrub_ok},
+        },
+    }
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m aetheris_microbrains.doctor",
@@ -635,6 +695,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--compliance", action="store_true", help="Print the ISO 10218 / IEC 62443 evidence gap analysis (not a certification)")
     parser.add_argument("--stop-cert", default=None, metavar="FILE", help="Verify a sealed T0/T1/T2 stop-latency certificate JSON")
     parser.add_argument("--rt", action="store_true", help="Inspect real-time host readiness (PREEMPT_RT, CPU isolation, mlockall)")
+    parser.add_argument("--probe-host", default=None, metavar="HOST", help="Run canary probes verifying host adapter enforcement contract")
     args = parser.parse_args(argv)
 
     if hasattr(sys.stdout, "reconfigure"):
@@ -700,6 +761,17 @@ def main(argv: Optional[List[str]] = None) -> int:
         else:
             print(report.to_markdown(), end="")
         return 0
+
+    if args.probe_host:
+        rep = probe_host_contract(args.probe_host)
+        if args.json:
+            print(json.dumps(rep, indent=2))
+        else:
+            print(
+                f"[{'ok' if rep['ok'] else 'FAIL'}] host={rep['host']} mandatory={rep['mandatory_enforcement']} "
+                f"warnings={','.join(rep['advisory_warnings']) or '-'}"
+            )
+        return 0 if rep["ok"] else 1
 
     if args.scan_mcp:
         return scan_mcp_command(

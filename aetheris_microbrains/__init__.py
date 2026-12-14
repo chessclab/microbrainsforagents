@@ -276,6 +276,13 @@ _LAZY_EXPORTS: Dict[str, Tuple[str, str]] = {
     "build_mandatory_enforcement_bundle": (".core.isolation_provider", "build_mandatory_enforcement_bundle"),
     "run_ab_security_utility_benchmark": (".core.replay_bench", "run_ab_security_utility_benchmark"),
     "run_concurrency_soak_check": (".core.replay_bench", "run_concurrency_soak_check"),
+    # Evidence, revocation bus, outbox, trace refinement, explainer & host probe exports
+    "SwarmRevocationBus": (".core.context_provenance", "SwarmRevocationBus"),
+    "explain_sink_block": (".core.context_provenance", "explain_sink_block"),
+    "TransactionalOutbox": (".core.minios_runtime", "TransactionalOutbox"),
+    "verify_compositional_trace_refinement": (".core.cisa", "verify_compositional_trace_refinement"),
+    "simulate_policy_diff": (".core.replay_bench", "simulate_policy_diff"),
+    "probe_host_contract": (".doctor", "probe_host_contract"),
 }
 
 __all__ = ["__version__", *list(_LAZY_EXPORTS.keys())]

@@ -481,3 +481,74 @@ def verify_boot_manifest(manifest: Mapping[str, Any], root_secret: Union[str, by
     if not hmac.compare_digest(sig, expected):
         return {"ok": False, "reason": "boot_manifest_hmac_mismatch"}
     return {"ok": True, "reason": "verified", "version": body.get("version"), "issued_at": body.get("issued_at")}
+
+
+class TransactionalOutbox:
+    """Idempotency-keyed outbox preventing duplicate external side effects across crash/replay."""
+
+    def __init__(self, outbox_path: Optional[Path | str] = None) -> None:
+        self.outbox_path: Optional[Path] = Path(outbox_path) if outbox_path is not None else None
+        self._lock = threading.Lock()
+        self._entries: Dict[str, Dict[str, Any]] = {}
+        if self.outbox_path is not None and self.outbox_path.is_file():
+            self._load()
+
+    def _load(self) -> None:
+        if self.outbox_path is None or not self.outbox_path.is_file():
+            return
+        for raw in self.outbox_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+                key = str(rec.get("idempotency_key") or "")
+                if key:
+                    self._entries[key] = dict(rec)
+            except ValueError:
+                continue
+
+    def _persist(self) -> None:
+        if self.outbox_path is None:
+            return
+        self.outbox_path.parent.mkdir(parents=True, exist_ok=True)
+        lines = [
+            json.dumps(self._entries[k], sort_keys=True, separators=(",", ":"), default=str)
+            for k in sorted(self._entries.keys())
+        ]
+        tmp = self.outbox_path.with_suffix(".tmp")
+        tmp.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+        os.replace(tmp, self.outbox_path)
+
+    def enqueue(self, idempotency_key: str, op_name: str, payload: Mapping[str, Any]) -> Dict[str, Any]:
+        key = str(idempotency_key or "").strip()
+        if not key:
+            raise ValueError("idempotency_key must be non-empty")
+        with self._lock:
+            if key in self._entries:
+                return {"accepted": False, "duplicate": True, "entry": dict(self._entries[key])}
+            rec = {
+                "idempotency_key": key,
+                "op_name": str(op_name),
+                "payload": dict(payload),
+                "dispatched": False,
+                "created_at": round(time.time(), 6),
+            }
+            self._entries[key] = rec
+            self._persist()
+            return {"accepted": True, "duplicate": False, "entry": dict(rec)}
+
+    def mark_dispatched(self, idempotency_key: str) -> bool:
+        key = str(idempotency_key or "").strip()
+        with self._lock:
+            rec = self._entries.get(key)
+            if rec is None:
+                return False
+            rec["dispatched"] = True
+            rec["dispatched_at"] = round(time.time(), 6)
+            self._persist()
+            return True
+
+    def pending_entries(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            return [dict(v) for v in self._entries.values() if not v.get("dispatched")]

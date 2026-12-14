@@ -790,3 +790,62 @@ def run_concurrency_soak_check(
         "current_mem_kib": round(cur_b / 1024.0, 2),
         "peak_mem_kib": round(peak_b / 1024.0, 2),
     }
+
+
+def simulate_policy_diff(
+    old_policy: Optional[Any],
+    new_policy: Optional[Any],
+    entries: Sequence[Mapping[str, Any]],
+) -> Dict[str, Any]:
+    """Replay entries under old and new PolicyConfig objects to detect what-if flips."""
+    from .layered_decision_engine import PolicyConfig, decide
+
+    def _to_policy(obj: Optional[Any]) -> Optional[PolicyConfig]:
+        if obj is None or isinstance(obj, PolicyConfig):
+            return obj
+        if isinstance(obj, Mapping):
+            return PolicyConfig.from_dict(dict(obj))
+        raise TypeError("policy must be PolicyConfig, mapping, or None")
+
+    p_old = _to_policy(old_policy)
+    p_new = _to_policy(new_policy)
+    rank = {"allow": 0, "escalate": 1, "deny": 2}
+    flips: List[Dict[str, Any]] = []
+    unchanged = 0
+    tightened = 0
+    relaxed = 0
+
+    for idx, item in enumerate(entries):
+        payload = dict(item.get("payload")) if isinstance(item.get("payload"), Mapping) else dict(item)
+        old_res = decide(payload, policy=p_old)
+        new_res = decide(payload, policy=p_new)
+        old_dec = str(old_res.get("decision") or "escalate").lower()
+        new_dec = str(new_res.get("decision") or "escalate").lower()
+        if old_dec == new_dec:
+            unchanged += 1
+            continue
+        r_old = rank.get(old_dec, 1)
+        r_new = rank.get(new_dec, 1)
+        kind = "tightened" if r_new > r_old else "relaxed"
+        if kind == "tightened":
+            tightened += 1
+        else:
+            relaxed += 1
+        flips.append({
+            "index": idx,
+            "tool": payload.get("tool") or payload.get("tool_name"),
+            "old_decision": old_dec,
+            "new_decision": new_dec,
+            "direction": kind,
+            "old_reason": old_res.get("reason_code"),
+            "new_reason": new_res.get("reason_code"),
+        })
+
+    return {
+        "total": len(entries),
+        "unchanged": unchanged,
+        "tightened": tightened,
+        "relaxed": relaxed,
+        "has_security_regression": relaxed > 0,
+        "flips": flips,
+    }

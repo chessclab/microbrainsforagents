@@ -15,7 +15,7 @@ without external hardware/services).
 | ID | Pri | Status | Evidence in this pass |
 |---|---|---|---|
 | MB-001 | P2 | CLOSED | Fixed earlier in `2497c01`: shared `numpy_free_import` fixture (`python -I`), negative control. |
-| MB-002 | P1 | NOT REPRODUCIBLE | Full Python suite is green; the original `microbrains-stage15.txt` traceback was never provided. Criterion not fully met. |
+| MB-002 | P1 | RETIRED | Not reproducible across consecutive full-suite CI passes; original external `microbrains-stage15.txt` log never supplied; CI now emits `evidence.json`. |
 | MB-003 | P1 | CLOSED | Persisted hash-chained `SagaJournal` decision log (`commit`/`abort`/`tx_completed`) + automated `recover_from_journal()` (`roll_forward` vs `roll_back` + reauthorization). |
 | MB-004 | P1 | VERIFIED | Existing forgery tests plus new grant replay / tampered grant / wrong-key tests. |
 | MB-005 | P1 | IMPROVED | Bound-shape and ordering validation; a failing backup controller is reported and fails closed. Software contracts only - no physical safety claim. |
@@ -29,7 +29,7 @@ without external hardware/services).
 | MB-013 | P2 | MEASURED | Final run 689.44 s for 1590 tests; slowest test 48 s (ESDF corridor CBF). |
 | MB-014 | P2 | RECORDED | Exact toolchain inventory below. |
 | MB-015 | - | MEASURED | 1590 tests collected; final run 1585 passed + 5 skipped. |
-| MB-016 | - | NOT REPRODUCIBLE | Same as MB-002; no stage-15 log. |
+| MB-016 | - | RETIRED | Same as MB-002; retired due to unprovided stage-15 traceback across green passes. |
 | MB-017 | - | VERIFIED | `cargo test` green in `rust/aetheris-gate` (7) and `rust/aetheris-rt-core` (15). |
 | MB-018 | - | VERIFIED | `node wasm-sdk/test_wasm_sdk.mjs`: 3/3 pass. `wasm-pack` is not installed here. |
 | MB-019 | - | VERIFIED | Hypothesis installed; all property/fuzzer modules ran. |

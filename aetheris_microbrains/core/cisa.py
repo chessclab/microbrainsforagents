@@ -25,7 +25,7 @@ import math
 import time
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Collection, Dict, FrozenSet, List, Mapping, Optional, Tuple
+from typing import Any, Collection, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
 from .cognitive_task_graph import (
     GraphRunResult,
@@ -426,6 +426,52 @@ def authorize_cisa_commit(
     }
 
 
+_VALID_TX_STATES = frozenset({"idle", "prepared", "vfs_committed", "committed", "aborted"})
+_ALLOWED_TX_TRANSITIONS = {
+    "idle": frozenset({"idle", "prepared", "aborted"}),
+    "prepared": frozenset({"prepared", "vfs_committed", "aborted"}),
+    "vfs_committed": frozenset({"vfs_committed", "committed"}),
+    "committed": frozenset({"committed", "idle"}),
+    "aborted": frozenset({"aborted", "idle"}),
+}
+
+
+def verify_compositional_trace_refinement(trace: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
+    """Verify an execution trace refines `spec/CompositionalSafety.tla` states and invariants."""
+    violations: List[Dict[str, Any]] = []
+    prev_state: Optional[str] = None
+    for idx, step in enumerate(trace):
+        tx_state = str(step.get("tx_state") or "idle")
+        if tx_state not in _VALID_TX_STATES:
+            violations.append({"step": idx, "invariant": "ValidState", "tx_state": tx_state})
+            continue
+        if prev_state is not None and tx_state not in _ALLOWED_TX_TRANSITIONS.get(prev_state, frozenset()):
+            violations.append({
+                "step": idx,
+                "invariant": "RefinementTransition",
+                "from": prev_state,
+                "to": tx_state,
+            })
+        compensated_after_vfs = bool(step.get("compensated_after_vfs", False))
+        preconditions_at_commit = bool(step.get("preconditions_at_commit", True))
+        if compensated_after_vfs:
+            violations.append({"step": idx, "invariant": "Inv_NoCompensationAfterVFSCommit"})
+        if tx_state in {"vfs_committed", "committed"} and not preconditions_at_commit:
+            violations.append({"step": idx, "invariant": "Inv_NoUnsafeExecution"})
+        if tx_state == "vfs_committed" and prev_state == "prepared":
+            pre_now = bool(step.get("grant_valid", True) and step.get("state_fresh", True) and step.get("cbf_safe", True))
+            if not pre_now or not preconditions_at_commit:
+                violations.append({"step": idx, "invariant": "Inv_CommittedRequiresValidPreconditions"})
+        prev_state = tx_state
+
+    return {
+        "ok": len(violations) == 0,
+        "steps_checked": len(trace),
+        "violations": violations,
+        "spec": "spec/CompositionalSafety.tla",
+    }
+
+
 __all__ = [
     "CisaPlan",
     "CisaPlanError",
@@ -434,4 +480,5 @@ __all__ = [
     "ExecutionEnvelope",
     "VerificationReceipt",
     "authorize_cisa_commit",
+    "verify_compositional_trace_refinement",
 ]

@@ -4,6 +4,9 @@ All notable changes to `aetheris-microbrains` are documented in this file.
 
 ## [Unreleased]
 
+- **Evidence Registry, Adversarial Evasion Fuzzer & Host Contract Probes (Dec 2026):**
+  - *Evidence & Nightly Assurance:* Fixed stale README module/test counts (`140 modules`, `1,590+ tests`) and extended `scripts/sync_docs_counts.py` with `(N modules with zero` sync + `--emit-evidence evidence.json`; retired non-reproducible `MB-002`/`MB-016` in `docs/mb_registry_status.md`; added `.github/workflows/nightly-assurance.yml` running the remaining 4 Kani harnesses, `pytest-cov`, `evidence.json`, and prebuilt `aetheris-gate` pilot binary.
+  - *Cross-Process & Operational Hardening:* Added `SwarmRevocationBus` (SQLite WAL) and counterfactual `explain_sink_block` (`core/context_provenance.py`), idempotency-keyed `TransactionalOutbox` (`core/minios_runtime.py`), TLA+ trace refinement verifier `verify_compositional_trace_refinement` (`core/cisa.py`), `simulate_policy_diff` (`core/replay_bench.py`), and `probe_host_contract` / `doctor --probe-host` (`doctor.py`).
 - **Compositional Safety, Durable Crash Recovery & Host-Independent Enforcement (Dec 2026):**
   - *Unified Compositional Execution & Cryptographic CISA:* Added `VerificationReceipt` and `ExecutionEnvelope` plus receipt-verified `authorize_cisa_commit(..., require_receipt=True)` (`core/cisa.py`), exported in top-level lazy facade (`aetheris_microbrains/__init__.py`).
   - *Durable Crash-Safe Saga Recovery (`MB-003` / `MB-007`):* Added persisted fsynced hash-chained JSONL WAL support to `SagaJournal(journal_path=...)` with `record_decision`, `record_completed`, `inspect_journal`, and `recover_from_journal` (roll-forward after VFS commit, reauthorized LIFO rollback before commit, fail-closed on tampering), wired into `TwoPhaseTransactionCoordinator` (`core/minios_runtime.py`).

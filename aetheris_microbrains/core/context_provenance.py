@@ -19,8 +19,10 @@ import hashlib
 import json
 import math
 import os
+from pathlib import Path
 import re
 import secrets
+import sqlite3
 import time
 from dataclasses import dataclass, field, replace
 from typing import Any, Collection, Dict, FrozenSet, Iterable, List, Mapping, Optional, Set, Tuple
@@ -801,3 +803,164 @@ class TraceDependenceGraph:
             "reason": "verified_clean_dependence_chain" if allowed else "untrusted_or_tainted_flow_to_sink",
             "blocked_sources": blocked_sources,
         }
+
+
+def explain_sink_block(
+    tdg: TraceDependenceGraph,
+    step_id: str,
+    *,
+    authorities: Optional[Mapping[str, bytes]] = None,
+    declassifications: Iterable[DeclassificationEvent] = (),
+    now_s: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Produce counterfactual minimal-cut remediation guidance when a TDG sink is blocked."""
+    verdict = tdg.check_sink_safety(
+        step_id,
+        authorities=authorities,
+        declassifications=declassifications,
+        now_s=now_s,
+    )
+    if verdict["allowed"]:
+        return {
+            **verdict,
+            "remediations": [],
+            "summary": f"Step {step_id!r} is already authorized for sink {verdict.get('sink') or '-'}.",
+        }
+    remediations: List[Dict[str, Any]] = []
+    for src in verdict["blocked_sources"]:
+        actions: List[str] = []
+        if not src.get("verified_trusted"):
+            actions.append(f"require_trust_grant_for:{src['origin_id']}")
+            actions.append("route_to_read_only_alternative_tool")
+        if src.get("remaining_taints"):
+            tlist = ",".join(src["remaining_taints"])
+            actions.append(f"sign_declassification_event:{src['origin_id']}:{tlist}")
+        remediations.append({
+            "step_id": src["step_id"],
+            "origin_id": src["origin_id"],
+            "actions": actions,
+        })
+    return {
+        **verdict,
+        "remediations": remediations,
+        "summary": (
+            f"Blocked sink {verdict.get('sink') or step_id}: "
+            f"{len(verdict['blocked_sources'])} untrusted/tainted source(s) on dependency chain."
+        ),
+    }
+
+
+class SwarmRevocationBus:
+    """Cross-process SQLite WAL bus sharing revoked TrustGrants, revoked keys, and IFC session taints."""
+
+    def __init__(self, db_path: Path | str) -> None:
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = self._connect()
+        try:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS revoked_grants ("
+                "grant_id TEXT PRIMARY KEY, reason TEXT NOT NULL, revoked_at REAL NOT NULL)"
+            )
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS revoked_keys ("
+                "key_hex TEXT PRIMARY KEY, reason TEXT NOT NULL, revoked_at REAL NOT NULL)"
+            )
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS session_taints ("
+                "session_id TEXT NOT NULL, label TEXT NOT NULL, added_at REAL NOT NULL, "
+                "PRIMARY KEY (session_id, label))"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.db_path), timeout=5.0)
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=5000")
+        return conn
+
+    def revoke_grant(self, grant_id: str, *, reason: str = "", now_s: Optional[float] = None) -> None:
+        gid = str(grant_id or "").strip()
+        if not gid:
+            raise ValueError("grant_id must be non-empty")
+        ts = float(time.time() if now_s is None else now_s)
+        conn = self._connect()
+        try:
+            conn.execute(
+                "INSERT OR REPLACE INTO revoked_grants (grant_id, reason, revoked_at) VALUES (?, ?, ?)",
+                (gid, str(reason), ts),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def revoke_key(self, public_key: bytes, *, reason: str = "", now_s: Optional[float] = None) -> None:
+        khex = bytes(public_key).hex()
+        if not khex:
+            raise ValueError("public_key must be non-empty")
+        ts = float(time.time() if now_s is None else now_s)
+        conn = self._connect()
+        try:
+            conn.execute(
+                "INSERT OR REPLACE INTO revoked_keys (key_hex, reason, revoked_at) VALUES (?, ?, ?)",
+                (khex, str(reason), ts),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def is_grant_revoked(self, grant_id: str) -> bool:
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT 1 FROM revoked_grants WHERE grant_id = ? LIMIT 1",
+                (str(grant_id),),
+            ).fetchone()
+            return row is not None
+        finally:
+            conn.close()
+
+    def revoked_grant_ids(self) -> FrozenSet[str]:
+        conn = self._connect()
+        try:
+            rows = conn.execute("SELECT grant_id FROM revoked_grants").fetchall()
+            return frozenset(str(r[0]) for r in rows)
+        finally:
+            conn.close()
+
+    def revoked_keys(self) -> FrozenSet[bytes]:
+        conn = self._connect()
+        try:
+            rows = conn.execute("SELECT key_hex FROM revoked_keys").fetchall()
+            return frozenset(bytes.fromhex(str(r[0])) for r in rows)
+        finally:
+            conn.close()
+
+    def add_session_taint(self, session_id: str, label: str, *, now_s: Optional[float] = None) -> None:
+        sid = str(session_id or "").strip()
+        lbl = str(label or "").strip()
+        if not sid or not lbl:
+            raise ValueError("session_id and label must be non-empty")
+        ts = float(time.time() if now_s is None else now_s)
+        conn = self._connect()
+        try:
+            conn.execute(
+                "INSERT OR IGNORE INTO session_taints (session_id, label, added_at) VALUES (?, ?, ?)",
+                (sid, lbl, ts),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def get_session_taints(self, session_id: str) -> FrozenSet[str]:
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                "SELECT label FROM session_taints WHERE session_id = ?",
+                (str(session_id or "").strip(),),
+            ).fetchall()
+            return frozenset(str(r[0]) for r in rows)
+        finally:
+            conn.close()

@@ -12,10 +12,14 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import json
+import platform
 import re
+import subprocess
 import sys
+import time
 from pathlib import Path
-from typing import List, Optional, Pattern, Tuple
+from typing import Any, Dict, List, Optional, Pattern, Tuple
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
@@ -47,6 +51,7 @@ def _patterns(core: int, lab: int) -> List[Tuple[Pattern[str], str]]:
         (re.compile(r"\b\d+ Lab/Research Modules\b"), f"{lab} Lab/Research Modules"),
         (re.compile(r"\b\d+ isolated lab modules\b"), f"{lab} isolated lab modules"),
         (re.compile(r"\b\d+ lab modules\b"), f"{lab} lab modules"),
+        (re.compile(r"\(\d+ modules with zero"), f"({core} modules with zero"),
         (re.compile(r"\b\d+-module\b"), f"{core}-module"),
         (re.compile(r"\b\d+-mod\b"), f"{core}-mod"),
     ]
@@ -63,13 +68,44 @@ def sync_text(text: str, patterns: List[Tuple[Pattern[str], str]]) -> Tuple[str,
     return text, changes
 
 
+def build_evidence_registry(repo: Path) -> Dict[str, Any]:
+    """Build machine-readable evidence registry tying doc counts and formal checks to HEAD."""
+    core, lab = len(CORE_SECURITY_MODULES), len(LAB_RESEARCH_MODULES)
+    try:
+        sha = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], cwd=repo, text=True).strip()
+    except Exception:
+        sha = "unknown"
+    tla_specs = sorted(p.name for p in (repo / "spec").glob("*.tla")) if (repo / "spec").is_dir() else []
+    kani_count = 0
+    for rs_path in (repo / "rust" / "aetheris-rt-core" / "src").glob("*.rs") if (repo / "rust" / "aetheris-rt-core" / "src").is_dir() else ():
+        kani_count += rs_path.read_text(encoding="utf-8", errors="replace").count("#[kani::proof]")
+    return {
+        "schema": "aetheris-evidence-registry/v1",
+        "generated_at_unix": round(time.time(), 3),
+        "commit_sha": sha,
+        "core_modules": core,
+        "lab_modules": lab,
+        "tla_specs": tla_specs,
+        "kani_harnesses_total": kani_count,
+        "platform": sys.platform,
+        "python_version": platform.python_version(),
+    }
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--write", action="store_true", help="Rewrite the documents instead of checking")
+    ap.add_argument("--emit-evidence", default=None, metavar="FILE", help="Write evidence registry JSON to FILE")
     args = ap.parse_args(argv)
     core, lab = len(CORE_SECURITY_MODULES), len(LAB_RESEARCH_MODULES)
     patterns = _patterns(core, lab)
     repo = Path(__file__).resolve().parents[1]
+    if args.emit_evidence:
+        ev = build_evidence_registry(repo)
+        out_path = Path(args.emit_evidence)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(ev, indent=2) + "\n", encoding="utf-8")
+        print(f"wrote evidence registry to {out_path}")
     stale = False
     for name in DOCS:
         path = repo / name
