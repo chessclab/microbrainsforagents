@@ -45,6 +45,11 @@ _MULTI_LANG_DEV_EXTS = frozenset({
 })
 
 _VALID_CRITICALITY = frozenset({"unknown", "low", "medium", "high"})
+_VALID_UNCOVERED_POLICY = frozenset({"warn", "strict"})
+_EXTRA_EXECUTABLE_EXTS = frozenset({
+    ".bat", ".cmd", ".vbs", ".rb", ".pl", ".php", ".lua", ".awk", ".sed",
+    ".psm1", ".psd1", ".exe", ".dll", ".so", ".dylib", ".jar", ".wasm", ".msi",
+})
 
 
 def _collect_mcp_servers(root: Path) -> Dict[str, Any]:
@@ -72,6 +77,7 @@ def scan_project(
     max_files: int = 2000,
     max_walk_files: Optional[int] = None,
     criticality: str = "unknown",
+    uncovered_policy: str = "warn",
     state_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Scan a project tree with exact coverage accounting and conservative unknown-criticality defaults."""
@@ -79,6 +85,11 @@ def scan_project(
     crit = str(criticality or "unknown").strip().lower()
     if crit not in _VALID_CRITICALITY:
         raise ValueError(f"Unsupported criticality {criticality!r}; expected one of {sorted(_VALID_CRITICALITY)}")
+    unc_pol = str(uncovered_policy or "warn").strip().lower()
+    if unc_pol not in _VALID_UNCOVERED_POLICY:
+        raise ValueError(
+            f"Unsupported uncovered_policy {uncovered_policy!r}; expected one of {sorted(_VALID_UNCOVERED_POLICY)}"
+        )
 
     code_cap = max(1, int(max_files))
     walk_cap = max(1, int(max_walk_files)) if max_walk_files is not None else max(code_cap * 10, 20000)
@@ -93,10 +104,18 @@ def scan_project(
     walk_truncated = False
     strict_blocked_files: List[str] = []
     dev_blocked_files: List[str] = []
+    uncovered_executables: List[Dict[str, str]] = []
+    uncovered_executable_count = 0
     has_agent_docs = any((root / name).is_file() for name in ("AGENTS.md", "CLAUDE.md"))
 
     strict_pol = PolicyConfig(profile="strict")
     dev_pol = PolicyConfig(profile="dev")
+
+    def _record_uncovered(rel_path: str, reason: str) -> None:
+        nonlocal uncovered_executable_count
+        uncovered_executable_count += 1
+        if len(uncovered_executables) < 25:
+            uncovered_executables.append({"path": rel_path, "reason": reason})
 
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIRS)
@@ -108,22 +127,27 @@ def scan_project(
             fpath = Path(dirpath) / fname
             ext = fpath.suffix.lower() or "(no-ext)"
             ext_counts[ext] += 1
+            rel_str = str(fpath.relative_to(root)).replace("\\", "/")
             if fpath.suffix.lower() not in _SCANNABLE_EXTS:
+                if fpath.suffix.lower() in _EXTRA_EXECUTABLE_EXTS:
+                    _record_uncovered(rel_str, "unsupported_ext")
                 continue
             eligible_code_files += 1
             try:
                 if fpath.stat().st_size > 256 * 1024:
                     skipped_oversize_files += 1
+                    _record_uncovered(rel_str, "oversized")
                     continue
                 if scanned_code_files >= code_cap:
                     not_scanned_due_to_limit += 1
+                    _record_uncovered(rel_str, "code_cap")
                     continue
                 content = fpath.read_text(encoding="utf-8", errors="ignore")
             except OSError:
                 skipped_unreadable_files += 1
+                _record_uncovered(rel_str, "unreadable")
                 continue
             scanned_code_files += 1
-            rel_str = str(fpath.relative_to(root)).replace("\\", "/")
 
             # Pass original_source="" so we score the existing file baseline explicitly.
             s_res = analyze_code_diff(rel_str, content, original_source="", policy=strict_pol)
@@ -176,8 +200,15 @@ def scan_project(
         strict_ast_flag = False
         inline_supp = True
 
+    if unc_pol == "strict" and uncovered_executable_count > 0:
+        recommended_profile = "strict"
+        strict_ast_flag = True if crit == "high" else strict_ast_flag
+        inline_supp = False if crit == "high" else inline_supp
+
     if truncated:
         confidence = "preliminary_truncated"
+    elif unc_pol == "strict" and uncovered_executable_count > 0:
+        confidence = "partial_uncovered_executables"
     elif crit == "unknown":
         confidence = "conservative_unknown_criticality"
     else:
@@ -187,6 +218,10 @@ def scan_project(
     if truncated:
         assumptions.append(
             f"Scan stopped early ({truncated_reason}: walked={total_files_walked}, scanned={scanned_code_files}, unreached_due_to_limit={not_scanned_due_to_limit}); re-run with higher --max-files for full coverage."
+        )
+    if uncovered_executable_count > 0:
+        assumptions.append(
+            f"{uncovered_executable_count} executable/script file(s) were not content-analyzed (oversized, unreadable, limit-skipped, or unsupported extension); positive findings reflect only the analyzed subset (uncovered_policy={unc_pol})."
         )
     if crit == "unknown":
         msg = "Project criticality was not specified (--criticality unknown); conservatively keeping profile='strict'."
@@ -223,6 +258,9 @@ def scan_project(
         "skipped_oversize_files": skipped_oversize_files,
         "skipped_unreadable_files": skipped_unreadable_files,
         "not_scanned_due_to_limit": not_scanned_due_to_limit,
+        "uncovered_executable_count": uncovered_executable_count,
+        "uncovered_executable_sample": uncovered_executables,
+        "uncovered_policy": unc_pol,
         "max_code_files": code_cap,
         "truncated": truncated,
         "truncated_reason": truncated_reason,
@@ -261,6 +299,12 @@ def format_scan_report(report: Dict[str, Any]) -> str:
         f"  Delta-Write note: {report['delta_write_note']}",
         f"  MCP servers: {len(report['mcp_servers_found'])} found ({len(report['mcp_pinned'])} pinned, {len(report['mcp_unpinned'])} unpinned)",
     ]
+    if report.get("uncovered_executable_count"):
+        sample_paths = ", ".join(x["path"] for x in (report.get("uncovered_executable_sample") or [])[:5])
+        lines.append(
+            f"  Uncovered executables/scripts ({report['uncovered_policy']}): "
+            f"{report['uncovered_executable_count']} ({sample_paths})"
+        )
     if report["mcp_unpinned"]:
         lines.append(f"    Unpinned MCP (will prompt on every call until pinned): {', '.join(report['mcp_unpinned'])}")
     for item in report.get("assumptions") or ():

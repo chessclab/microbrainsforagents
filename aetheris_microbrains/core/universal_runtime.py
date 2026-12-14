@@ -936,8 +936,78 @@ class UniversalDomainEngine:
         self.audit_recovery_required: bool = False
         self.audit_last_error: Optional[str] = None
         self.last_commit_status: Optional[Dict[str, Any]] = None
-        self._flushed_decision_ids: Set[str] = set()
+        acked_ids = self._load_flushed_decision_ids()
+        self._flushed_decision_order: List[str] = list(acked_ids)
+        self._flushed_decision_ids: Set[str] = set(acked_ids)
         self.audit_outbox: List[Dict[str, Any]] = self._load_audit_outbox()
+
+    def _audit_ack_path(self) -> Optional[Path]:
+        if self._audit_outbox_path is None:
+            return None
+        return self._audit_outbox_path.with_name(self._audit_outbox_path.name + ".acked.json")
+
+    def _load_flushed_decision_ids(self) -> List[str]:
+        ack_path = self._audit_ack_path()
+        if ack_path is None or not ack_path.is_file():
+            return []
+        try:
+            with file_lock(ack_path):
+                raw = json.loads(ack_path.read_text(encoding="utf-8"))
+                if not isinstance(raw, list):
+                    raise ValueError(f"expected list root, got {type(raw).__name__}")
+                seen: Set[str] = set()
+                out: List[str] = []
+                for item in raw:
+                    sid = str(item or "").strip()
+                    if sid and sid not in seen:
+                        seen.add(sid)
+                        out.append(sid)
+                return out[-4096:]
+        except Exception as exc:
+            err_msg = f"corrupted_audit_ack_journal:{ack_path}:{exc}"
+            _log.warning("Audit ack journal load failed (%s); recovery may re-deliver", err_msg)
+            if self._strict_audit_durability:
+                raise AuditOutboxCorruptedError(err_msg) from exc
+            return []
+
+    def _save_flushed_decision_ids(self) -> None:
+        ack_path = self._audit_ack_path()
+        if ack_path is None:
+            return
+        ack_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = self._flushed_decision_order[-4096:]
+        with file_lock(ack_path):
+            fd, tmp_name = tempfile.mkstemp(prefix=f".{ack_path.name}.", dir=str(ack_path.parent))
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(json.dumps(payload, separators=(",", ":")) + "\n")
+                    fh.flush()
+                    try:
+                        os.fsync(fh.fileno())
+                    except OSError:
+                        pass
+                atomic_replace(tmp_name, ack_path)
+            except Exception:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                raise
+
+    def _record_flushed_decision_id(self, did: str) -> None:
+        if not did:
+            return
+        if did not in self._flushed_decision_ids:
+            self._flushed_decision_ids.add(did)
+            self._flushed_decision_order.append(did)
+            if len(self._flushed_decision_order) > 4096:
+                evicted = self._flushed_decision_order.pop(0)
+                if evicted not in self._flushed_decision_order:
+                    self._flushed_decision_ids.discard(evicted)
+        try:
+            self._save_flushed_decision_ids()
+        except Exception as exc:
+            _log.warning("Failed to persist flushed audit decision_id %s: %s", did, exc)
 
     def _load_audit_outbox(self) -> List[Dict[str, Any]]:
         if self._audit_outbox_path is None or not self._audit_outbox_path.is_file():
@@ -1614,7 +1684,7 @@ class UniversalDomainEngine:
                         decision_id=did,
                     )
                     if did:
-                        self._flushed_decision_ids.add(did)
+                        self._record_flushed_decision_id(did)
                     flushed += 1
                 except Exception:
                     remaining.extend(self.audit_outbox[idx:])

@@ -922,12 +922,21 @@ def test_aet23_to_aet28_durability_rollback_readiness_probe_and_registry_sync(tm
     assert cap_lreg.has_nonce("old-n1") is True and cap_lreg.has_nonce("old-n2") is True
     assert cap_lreg.get_min_valid_issued_at() == 0.0
 
-    # AET-26: Startup readiness validation catches missing saga_verifier in production profiles
+    # AET-26 / AET-44: Startup readiness catches missing saga_verifier and non-persistent replay_guard in production profiles
     gw_unready = DomainEnvelopeGateway(domain_mode="auto", profile="production")
     assert gw_unready.validate_readiness()["ready"] is False
     with pytest.raises(ValueError, match="readiness"):
         DomainEnvelopeGateway(domain_mode="auto", profile="production", enforce_startup_readiness=True)
-    gw_ready = DomainEnvelopeGateway(domain_mode="auto", profile="production", saga_verifier=lambda s, d: True, enforce_startup_readiness=True)
+    gw_no_persist = DomainEnvelopeGateway(domain_mode="auto", profile="production", saga_verifier=lambda s, d: True)
+    assert gw_no_persist.validate_readiness()["ready"] is False
+    assert "in_memory_replay_guard_without_persistence" in gw_no_persist.validate_readiness()["errors"]
+    gw_ready = DomainEnvelopeGateway(
+        domain_mode="auto",
+        profile="production",
+        saga_verifier=lambda s, d: True,
+        replay_guard=ReplayWindowGuard(path=tmp_path / "aet44_gw_replay.json"),
+        enforce_startup_readiness=True,
+    )
     assert gw_ready.validate_readiness()["ready"] is True
 
     # AET-27: generate_cases builds single-underscore probe_tool & rejects tool_prefix_mismatch false positive

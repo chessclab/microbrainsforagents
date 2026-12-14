@@ -1243,6 +1243,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_init.add_argument("--project-dir", default=".", help="Target repository directory to scan (default: .)")
     p_init.add_argument("--max-files", type=int, default=2000, help="Maximum source code files to analyze during scan")
     p_init.add_argument("--criticality", choices=["unknown", "low", "medium", "high"], default="unknown", help="Repository criticality tier ('high' enforces strict recommendations)")
+    p_init.add_argument("--uncovered-policy", choices=["warn", "strict"], default="warn", help="Policy when oversized/unreadable/unsupported executables remain unanalyzed")
     p_init.add_argument("--write-policy", default=None, help="Optional path to write starter policy JSON")
     p_init.add_argument("--json", action="store_true", help="Emit structured JSON scan output")
 
@@ -1265,35 +1266,48 @@ def main(argv: Optional[List[str]] = None) -> int:
         from .core.ebpf_policy_compiler import BpfPolicyError, compile_capability_policy
 
         scope: Dict[str, List[str]] = {}
-        if known.scope_file:
-            raw_scope = json.loads(Path(known.scope_file).read_text(encoding="utf-8"))
-            if not isinstance(raw_scope, dict):
-                print("ERROR: --scope-file must contain a JSON object", file=sys.stderr)
-                return 1
-            for k, v in raw_scope.items():
-                scope[str(k)] = [v] if isinstance(v, str) else [str(x) for x in (v or [])]
-        for key, cli_vals in (
-            ("file_allow", known.file_allow),
-            ("file_deny", known.file_deny),
-            ("network_allow", known.network_allow),
-            ("network_deny", known.network_deny),
-            ("process_allow", known.process_allow),
-            ("process_deny", known.process_deny),
-        ):
-            if cli_vals:
-                scope[key] = scope.get(key, []) + [str(x) for x in cli_vals]
         try:
+            if known.scope_file:
+                raw_scope = json.loads(Path(known.scope_file).read_text(encoding="utf-8"))
+                if not isinstance(raw_scope, dict):
+                    raise BpfPolicyError("--scope-file must contain a JSON object")
+                for k, v in raw_scope.items():
+                    if isinstance(v, str):
+                        scope[str(k)] = [v]
+                    elif v is None:
+                        scope[str(k)] = []
+                    elif isinstance(v, (list, tuple)):
+                        vals: List[str] = []
+                        for x in v:
+                            if not isinstance(x, str):
+                                raise BpfPolicyError(f"scope entry {k!r} items must be strings, got {type(x).__name__}")
+                            vals.append(x)
+                        scope[str(k)] = vals
+                    else:
+                        raise BpfPolicyError(
+                            f"scope entry {k!r} must be a string or list of strings, got {type(v).__name__}"
+                        )
+            for key, cli_vals in (
+                ("file_allow", known.file_allow),
+                ("file_deny", known.file_deny),
+                ("network_allow", known.network_allow),
+                ("network_deny", known.network_deny),
+                ("process_allow", known.process_allow),
+                ("process_deny", known.process_deny),
+            ):
+                if cli_vals:
+                    scope[key] = scope.get(key, []) + [str(x) for x in cli_vals]
             bpf_pol = compile_capability_policy(scope)
             rendered = bpf_pol.to_c_header() if known.c_header else json.dumps(bpf_pol.to_map_spec(), indent=2)
-        except BpfPolicyError as exc:
+            if known.output:
+                out_p = Path(known.output)
+                out_p.parent.mkdir(parents=True, exist_ok=True)
+                out_p.write_text(rendered + ("\n" if not rendered.endswith("\n") else ""), encoding="utf-8")
+            else:
+                print(rendered, end="" if rendered.endswith("\n") else "\n")
+        except (OSError, json.JSONDecodeError, TypeError, ValueError, BpfPolicyError) as exc:
             print(f"ERROR: invalid eBPF capability policy: {exc}", file=sys.stderr)
             return 1
-        if known.output:
-            out_p = Path(known.output)
-            out_p.parent.mkdir(parents=True, exist_ok=True)
-            out_p.write_text(rendered + ("\n" if not rendered.endswith("\n") else ""), encoding="utf-8")
-        else:
-            print(rendered, end="" if rendered.endswith("\n") else "\n")
         return 0
 
     if known.command == "init":
@@ -1303,6 +1317,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             known.project_dir,
             max_files=max(1, int(known.max_files)),
             criticality=str(known.criticality),
+            uncovered_policy=str(known.uncovered_policy),
         )
         if known.write_policy:
             wp = Path(known.write_policy)

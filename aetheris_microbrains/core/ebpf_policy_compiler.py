@@ -32,6 +32,31 @@ class BpfPolicyError(ValueError):
     """Malformed or unsafe eBPF policy input."""
 
 
+def escape_c_string(value: str) -> str:
+    """Escape a string literal safely for emission inside ISO C double quotes.
+
+    Rejects NUL bytes and ASCII control characters (< 0x20, 0x7f) and escapes
+    backslashes, quotes, question marks (preventing C trigraphs), and non-ASCII bytes.
+    """
+    out: List[str] = []
+    for ch in str(value):
+        code = ord(ch)
+        if code < 0x20 or code == 0x7F:
+            raise BpfPolicyError(f"disallowed control character 0x{code:02x} in C string literal")
+        if ch == "\\":
+            out.append("\\\\")
+        elif ch == '"':
+            out.append('\\"')
+        elif ch == "?":
+            out.append("\\?")
+        elif code < 0x80:
+            out.append(ch)
+        else:
+            for b in ch.encode("utf-8"):
+                out.append(f"\\x{b:02x}")
+    return "".join(out)
+
+
 @dataclass(frozen=True)
 class BpfRule:
     kind: str
@@ -70,6 +95,8 @@ class BpfPolicy:
         problems: List[str] = []
         seen: Dict[Tuple[str, str], str] = {}
         for rule in self.rules:
+            if any(ord(c) < 0x20 or ord(c) == 0x7F for c in rule.value):
+                problems.append(f"invalid_control_char:{rule.kind}")
             key = (rule.kind, rule.value)
             if key in seen and seen[key] != rule.action:
                 problems.append(f"conflicting_rules:{rule.kind}:{rule.value}")
@@ -124,7 +151,7 @@ class BpfPolicy:
         for map_name, values in spec["maps"].items():
             ident = f"AETHERIS_{map_name.upper()}"
             lines.append(f"static const char *const {ident}[] = {{")
-            lines.extend(f'    "{v}",' for v in values)
+            lines.extend(f'    "{escape_c_string(v)}",' for v in values)
             lines.append("    0,")
             lines.append("};")
             lines.append(f"#define {ident}_COUNT {len(values)}")

@@ -148,7 +148,28 @@ def _bfs_reachable(seeds: Set[str], imports_of: Dict[str, Set[str]]) -> Set[str]
     return seen
 
 
-def scan(root: Path, *, include_experimental: bool = False) -> Dict[str, object]:
+def _load_dynamic_manifest(manifest_path: Optional[Path]) -> Dict[str, List[str]]:
+    if manifest_path is None or not manifest_path.is_file():
+        return {}
+    raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        return {}
+    out: Dict[str, List[str]] = {}
+    for k, v in raw.items():
+        key = str(k).strip()
+        if not key or (key.startswith("_") and key != "__entrypoints__"):
+            continue
+        if isinstance(v, list):
+            out[key] = [str(item).strip() for item in v if isinstance(item, str) and item.strip()]
+    return out
+
+
+def scan(
+    root: Path,
+    *,
+    include_experimental: bool = False,
+    dynamic_manifest: Optional[Path] = None,
+) -> Dict[str, object]:
     modules: Dict[str, Path] = {}
     for path in _iter_python(root):
         if path.name == "__init__.py" or "tests" in path.parts:
@@ -206,6 +227,25 @@ def scan(root: Path, *, include_experimental: bool = False) -> Dict[str, object]
     def is_experimental(mod: str) -> bool:
         return "experimental" in mod.split(".")
 
+    manifest_path = (
+        Path(dynamic_manifest)
+        if dynamic_manifest is not None
+        else (root.parent / "scripts" / "dynamic_imports_manifest.json")
+    )
+    manifest_edges = _load_dynamic_manifest(manifest_path)
+    dynamic_roots: Set[str] = set()
+    for src, targets in manifest_edges.items():
+        if src == "__entrypoints__":
+            for tgt in targets:
+                if tgt in modules:
+                    dynamic_roots.add(tgt)
+        else:
+            for tgt in targets:
+                if tgt in modules and tgt != src:
+                    importers.setdefault(tgt, set()).add(src)
+                    if not is_test(src):
+                        imports_of.setdefault(src, set()).add(tgt)
+
     main_guard_modules: Set[str] = set()
     entry_modules: Set[str] = set()
     for name, mod_path in modules.items():
@@ -217,10 +257,30 @@ def scan(root: Path, *, include_experimental: bool = False) -> Dict[str, object]
         except OSError:
             pass
 
-    prod_roots = set(non_test_external_roots) | lazy | entry_modules | main_guard_modules
+    root_origins: Dict[str, Set[str]] = {
+        "installed_entrypoint": set(entry_modules),
+        "lazy_export": set(lazy),
+        "main_guard": set(main_guard_modules),
+        "maintenance_script": set(non_test_external_roots),
+        "dynamic_manifest": set(dynamic_roots),
+        "example": set(example_roots),
+    }
+
+    prod_roots = (
+        root_origins["installed_entrypoint"]
+        | root_origins["lazy_export"]
+        | root_origins["main_guard"]
+        | root_origins["maintenance_script"]
+        | root_origins["dynamic_manifest"]
+    )
     if any(r == PACKAGE or r.startswith(PACKAGE + ".") for r in prod_roots):
         prod_roots.add(PACKAGE)
 
+    reachable_by_origin = {
+        orig: _bfs_reachable(seeds, imports_of)
+        for orig, seeds in root_origins.items()
+        if orig != "example"
+    }
     reachable_prod = _bfs_reachable(prod_roots, imports_of)
     reachable_examples = _bfs_reachable(example_roots, imports_of)
 
@@ -238,6 +298,9 @@ def scan(root: Path, *, include_experimental: bool = False) -> Dict[str, object]
         non_test = {u for u in users if not is_test(u)}
         if name in reachable_prod:
             reasons: List[str] = ["reachable"]
+            for orig in ("installed_entrypoint", "lazy_export", "dynamic_manifest", "main_guard", "maintenance_script"):
+                if name in reachable_by_origin[orig]:
+                    reasons.append(f"origin:{orig}")
             live_users = sorted(u for u in non_test if u in reachable_prod)
             if live_users:
                 reasons.append("imported_by:" + ",".join(live_users[:3]))
@@ -259,6 +322,7 @@ def scan(root: Path, *, include_experimental: bool = False) -> Dict[str, object]
     return {
         "package_root": str(root),
         "counts": {k: len(v) for k, v in report.items()},
+        "root_origins": {k: sorted(v) for k, v in root_origins.items()},
         "live": report["live"],
         "demo_only": report["demo_only"],
         "transitively_dead": report["transitively_dead"],
@@ -285,13 +349,19 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--json", action="store_true", help="Emit the full report as JSON")
     ap.add_argument("--baseline", default=None,
                     help="Known-dead baseline file (default: scripts/dead_modules_baseline.txt when present)")
+    ap.add_argument("--dynamic-manifest", default=None,
+                    help="Optional JSON manifest mapping dynamic importers (or '__entrypoints__') to module names")
     ap.add_argument("--write-baseline", action="store_true", help="Rewrite the baseline from the current dead set")
     args = ap.parse_args(argv)
     root = Path(args.package_root) if args.package_root else Path(__file__).resolve().parents[1] / PACKAGE
     if not root.is_dir():
         print(f"ERROR: package root not found: {root}", file=sys.stderr)
         return 2
-    report = scan(root, include_experimental=args.include_experimental)
+    report = scan(
+        root,
+        include_experimental=args.include_experimental,
+        dynamic_manifest=Path(args.dynamic_manifest) if args.dynamic_manifest else None,
+    )
     default_baseline = Path(__file__).resolve().parent / "dead_modules_baseline.txt"
     baseline_path = Path(args.baseline) if args.baseline else default_baseline
     if args.write_baseline:

@@ -239,6 +239,7 @@ class DomainEnvelopeGateway:
         require_trusted_saga: bool = False,
         profile: str = "development",
         enforce_startup_readiness: bool = False,
+        allow_in_memory_replay: bool = False,
     ) -> None:
         self._registry_lock = threading.RLock()
         mode = str(domain_mode or "auto").strip().lower()
@@ -251,6 +252,7 @@ class DomainEnvelopeGateway:
         self.require_replay_guard: bool = bool(
             require_replay_guard or canon_profile in {"production", "safety_critical"}
         )
+        self._allow_in_memory_replay: bool = bool(allow_in_memory_replay)
         self.fail_closed_on_unknown: bool = bool(
             fail_closed_on_unknown or canon_profile == "safety_critical"
         )
@@ -329,7 +331,10 @@ class DomainEnvelopeGateway:
                 f"profile={self.profile!r} has require_saga domains ({len(saga_domains)}) without trusted saga_verifier"
             )
         if self.profile in {"production", "safety_critical"} and self.replay_guard.path is None:
-            warnings_list.append("in_memory_replay_guard_without_persistence")
+            if self._allow_in_memory_replay:
+                warnings_list.append("in_memory_replay_guard_without_persistence")
+            else:
+                errors.append("in_memory_replay_guard_without_persistence")
         return {
             "ready": len(errors) == 0,
             "profile": self.profile,
