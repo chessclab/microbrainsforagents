@@ -433,8 +433,38 @@ def test_doctor_passes_on_installed_project(tmp_path):
 
     report = run_doctor(project_dir=tmp_path, state_dir=tmp_path / "state")
     assert report["ok"] is True
-    names = {c["name"] for c in report["checks"]}
-    assert {"python", "package", "settings", "hooks:PreToolUse", "journal", "daemon"} <= names
+    by_name = {c["name"]: c for c in report["checks"]}
+    assert {"python", "package", "settings", "hooks:PreToolUse", "hooks:PostToolUse", "journal", "daemon"} <= set(by_name)
+    assert by_name["hooks:PreToolUse"]["status"] == "ok"
+    assert by_name["hooks:PostToolUse"]["status"] == "ok"
+
+
+def test_doctor_allow_uninstalled_warns_instead_of_failing(tmp_path):
+    from aetheris_microbrains.doctor import main as doctor_main, run_doctor
+
+    strict_rep = run_doctor(project_dir=tmp_path, state_dir=tmp_path / "state")
+    assert strict_rep["ok"] is False
+    assert any(c["name"] == "settings" and c["status"] == "FAIL" for c in strict_rep["checks"])
+
+    warn_rep = run_doctor(
+        project_dir=tmp_path,
+        state_dir=tmp_path / "state",
+        allow_uninstalled=True,
+    )
+    assert warn_rep["ok"] is True
+    assert any(c["name"] == "settings" and c["status"] == "warn" for c in warn_rep["checks"])
+
+    rc = doctor_main(
+        [
+            "--project-dir",
+            str(tmp_path),
+            "--state-dir",
+            str(tmp_path / "state"),
+            "--allow-uninstalled",
+            "--json",
+        ]
+    )
+    assert rc == 0
 
 
 def test_doctor_flags_stale_pins(tmp_path):

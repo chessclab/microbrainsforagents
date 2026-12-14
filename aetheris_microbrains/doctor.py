@@ -42,8 +42,8 @@ from .core.secrets import redact_secrets  # noqa: E402
 
 _SETTINGS_LOCAL = Path(".claude") / "settings.local.json"
 _SETTINGS_SHARED = Path(".claude") / "settings.json"
-_EXPECTED_PRE_MATCHER = "Bash|Edit|Write|MultiEdit|NotebookEdit|Read|Grep|Glob|WebFetch|WebSearch|mcp__.*"
-_EXPECTED_POST_MATCHER = "Bash|Edit|Write|MultiEdit|NotebookEdit|Read|Grep|WebFetch|WebSearch|mcp__.*"
+_EXPECTED_PRE_MATCHER = "Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit|Read|Grep|Glob|WebFetch|WebSearch|mcp__.*"
+_EXPECTED_POST_MATCHER = "Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit|Read|Grep|WebFetch|WebSearch|mcp__.*"
 
 
 class _Report:
@@ -115,7 +115,7 @@ def _is_aetheris_entry(entry: Any) -> bool:
     )
 
 
-def _check_settings(rep: _Report, project_dir: Path) -> None:
+def _check_settings(rep: _Report, project_dir: Path, *, allow_uninstalled: bool = False) -> None:
     claude_dir = project_dir / ".claude"
     target: Optional[Path] = None
     for cand in (claude_dir / _SETTINGS_LOCAL.name, claude_dir / _SETTINGS_SHARED.name):
@@ -140,7 +140,13 @@ def _check_settings(rep: _Report, project_dir: Path) -> None:
                     )
             except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
                 _LOG.debug("Ignoring unreadable user-global settings %s: %s", user_global, exc)
-        rep.fail("settings", f"no settings file under {claude_dir}; run install_hook.py")
+        if allow_uninstalled:
+            rep.warn(
+                "settings",
+                f"no settings file under {claude_dir}; hook not installed yet (run install_hook.py)",
+            )
+        else:
+            rep.fail("settings", f"no settings file under {claude_dir}; run install_hook.py")
         return
     try:
         settings = json.loads(target.read_text(encoding="utf-8"))
@@ -523,12 +529,14 @@ def run_doctor(
     project_dir: Optional[Path] = None,
     policy_path: Optional[str] = None,
     state_dir: Optional[Path] = None,
+    *,
+    allow_uninstalled: bool = False,
 ) -> Dict[str, Any]:
     """Run all health checks and return the structured report."""
     rep = _Report()
     root = Path(project_dir) if project_dir else Path.cwd()
     _check_imports(rep)
-    _check_settings(rep, root)
+    _check_settings(rep, root, allow_uninstalled=allow_uninstalled)
     _check_policy(rep, policy_path)
     _check_journal(rep, state_dir=state_dir)
     _check_mcp_pins(rep, root, state_dir=state_dir)
@@ -698,6 +706,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--probe-host", default=None, metavar="HOST", help="Run canary probes verifying host adapter enforcement contract")
     parser.add_argument("--policy-diff", nargs=2, default=None, metavar=("OLD", "NEW"), help="Simulate decision flips between OLD and NEW policy JSON files")
     parser.add_argument("--journal", default=None, help="Decision journal JSONL path used by --policy-diff")
+    parser.add_argument(
+        "--allow-uninstalled",
+        action="store_true",
+        help="Report missing .claude/settings*.json as a warning instead of FAIL (useful on fresh clones)",
+    )
     args = parser.parse_args(argv)
 
     if hasattr(sys.stdout, "reconfigure"):
@@ -817,7 +830,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.pin_mcp or args.unpin_mcp:
         return pin_command(args.pin_mcp or args.unpin_mcp or "", bool(args.unpin_mcp), root, state_dir=sdir)
 
-    report = run_doctor(project_dir=root, policy_path=args.policy, state_dir=sdir)
+    report = run_doctor(
+        project_dir=root,
+        policy_path=args.policy,
+        state_dir=sdir,
+        allow_uninstalled=bool(args.allow_uninstalled),
+    )
     if args.json:
         print(json.dumps(report, indent=2))
     else:
