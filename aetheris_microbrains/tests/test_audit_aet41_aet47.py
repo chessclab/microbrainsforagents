@@ -33,7 +33,10 @@ def test_aet41_ebpf_c_header_escaping_and_optional_compiler_syntax(tmp_path):
     )
 
     assert escape_c_string(r'/opt/"quoted"\path??=1') == r'/opt/\"quoted\"\\path\?\?=1'
-    assert "\\x" in escape_c_string("/opt/тест")
+    escaped_unicode = escape_c_string("/opt/тестa0")
+    assert "\\x" not in escaped_unicode
+    assert escaped_unicode.endswith("a0")
+    assert "\\321" in escaped_unicode or "\\320" in escaped_unicode
 
     for bad in ("/opt/evil\nline", "/opt/evil\rline", "/opt/evil\x00nul"):
         with pytest.raises(BpfPolicyError):

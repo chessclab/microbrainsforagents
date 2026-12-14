@@ -161,6 +161,8 @@ class PerceptionAttestation:
 class MonotonicPerceptionGate:
     """Ensures probabilistic perception can ONLY tighten, never widen, deterministic limits."""
 
+    AUDIT_DELIVERY_CONTRACT = "at_least_once_with_idempotent_sink"
+
     def __init__(
         self,
         *,
@@ -237,6 +239,8 @@ class HumanAuthorityTicket:
 
 class HumanAuthorityQuorum:
     """Verifies explicit M-of-N human co-signatures; cannot override hard physical safety."""
+
+    AUDIT_DELIVERY_CONTRACT = "at_least_once_with_idempotent_sink"
 
     def __init__(
         self,
@@ -523,6 +527,8 @@ class AuditOutboxCorruptedError(RuntimeError):
 class PersistentLeaseRegistry:
     """Locked, fail-closed JSON registry persisting spent lease nonces, eviction watermarks, and heartbeats."""
 
+    AUDIT_DELIVERY_CONTRACT = "at_least_once_with_idempotent_sink"
+
     def __init__(self, path: Union[str, Path], *, max_nonces: int = 10000) -> None:
         self.path = Path(path)
         self.max_nonces = max(1, int(max_nonces))
@@ -620,6 +626,64 @@ class PersistentLeaseRegistry:
         with file_lock(self.path):
             return float(self._load_unlocked()["min_valid_issued_at_s"])
 
+    def claim_nonce(
+        self,
+        nonce: str,
+        *,
+        issued_at_s: float = 0.0,
+        expires_at_s: Optional[float] = None,
+        now_s: Optional[float] = None,
+        owner_tx_id: Optional[str] = None,
+    ) -> Tuple[bool, int]:
+        """Atomically claim a one-time lease nonce under file lock; returns (claimed, reg_ver)."""
+        n = str(nonce).strip()
+        if not n:
+            return False, 0
+        now_val = float(time.time() if now_s is None else now_s)
+        self._ensure_dir()
+        with file_lock(self.path):
+            data = self._load_unlocked()
+            nonces_map: Dict[str, Dict[str, Any]] = dict(data["seen_nonces"])
+            wm = float(data["min_valid_issued_at_s"])
+            reg_ver = int(data.get("registry_version", 0))
+            if issued_at_s > 0.0 and float(issued_at_s) <= wm:
+                return False, reg_ver
+            if n in nonces_map:
+                return False, reg_ver
+            entry: Dict[str, Any] = {
+                "issued_at_s": round(float(issued_at_s), 6),
+                "expires_at_s": round(float(expires_at_s), 6) if expires_at_s is not None else None,
+            }
+            if owner_tx_id is not None:
+                entry["owner_tx_id"] = str(owner_tx_id)
+            nonces_map[n] = entry
+            if len(nonces_map) > self.max_nonces:
+                # 1. Evict entries already past expires_at_s first (safe: expiry check rejects them)
+                expired_keys = [
+                    k
+                    for k, m in nonces_map.items()
+                    if k != n and m.get("expires_at_s") is not None and float(m["expires_at_s"]) < now_val
+                ]
+                for k in expired_keys:
+                    nonces_map.pop(k, None)
+            if len(nonces_map) > self.max_nonces:
+                # 2. Force-evict oldest active nonces and raise min_valid_issued_at_s watermark so they can NEVER replay
+                candidates = sorted(
+                    [(k, float(m.get("issued_at_s", 0.0))) for k, m in nonces_map.items() if k != n],
+                    key=lambda kv: kv[1],
+                )
+                excess = len(nonces_map) - self.max_nonces
+                for k, iss in candidates[:excess]:
+                    nonces_map.pop(k, None)
+                    if iss > wm:
+                        wm = iss
+            reg_ver += 1
+            data["seen_nonces"] = nonces_map
+            data["min_valid_issued_at_s"] = wm
+            data["registry_version"] = reg_ver
+            self._save_unlocked(data)
+            return True, reg_ver
+
     def record_nonce(
         self,
         nonce: str,
@@ -629,50 +693,14 @@ class PersistentLeaseRegistry:
         now_s: Optional[float] = None,
         owner_tx_id: Optional[str] = None,
     ) -> int:
-        n = str(nonce).strip()
-        if not n:
-            return 0
-        now_val = float(time.time() if now_s is None else now_s)
-        self._ensure_dir()
-        with file_lock(self.path):
-            data = self._load_unlocked()
-            nonces_map: Dict[str, Dict[str, Any]] = dict(data["seen_nonces"])
-            wm = float(data["min_valid_issued_at_s"])
-            reg_ver = int(data.get("registry_version", 0))
-            if n not in nonces_map:
-                entry: Dict[str, Any] = {
-                    "issued_at_s": round(float(issued_at_s), 6),
-                    "expires_at_s": round(float(expires_at_s), 6) if expires_at_s is not None else None,
-                }
-                if owner_tx_id is not None:
-                    entry["owner_tx_id"] = str(owner_tx_id)
-                nonces_map[n] = entry
-                if len(nonces_map) > self.max_nonces:
-                    # 1. Evict entries already past expires_at_s first (safe: expiry check rejects them)
-                    expired_keys = [
-                        k
-                        for k, m in nonces_map.items()
-                        if k != n and m.get("expires_at_s") is not None and float(m["expires_at_s"]) < now_val
-                    ]
-                    for k in expired_keys:
-                        nonces_map.pop(k, None)
-                if len(nonces_map) > self.max_nonces:
-                    # 2. Force-evict oldest active nonces and raise min_valid_issued_at_s watermark so they can NEVER replay
-                    candidates = sorted(
-                        [(k, float(m.get("issued_at_s", 0.0))) for k, m in nonces_map.items() if k != n],
-                        key=lambda kv: kv[1],
-                    )
-                    excess = len(nonces_map) - self.max_nonces
-                    for k, iss in candidates[:excess]:
-                        nonces_map.pop(k, None)
-                        if iss > wm:
-                            wm = iss
-                reg_ver += 1
-                data["seen_nonces"] = nonces_map
-                data["min_valid_issued_at_s"] = wm
-                data["registry_version"] = reg_ver
-                self._save_unlocked(data)
-            return reg_ver
+        _claimed, reg_ver = self.claim_nonce(
+            nonce,
+            issued_at_s=issued_at_s,
+            expires_at_s=expires_at_s,
+            now_s=now_s,
+            owner_tx_id=owner_tx_id,
+        )
+        return reg_ver
 
     def remove_nonce(
         self,
@@ -893,6 +921,8 @@ class PreparedDomainEvaluation:
 
 class UniversalDomainEngine:
     """Single shared deterministic interpreter for any `DomainExtensionSpec` cartridge."""
+
+    AUDIT_DELIVERY_CONTRACT = "at_least_once_with_idempotent_sink"
 
     def __init__(
         self,
@@ -1132,16 +1162,35 @@ class UniversalDomainEngine:
                 except Exception as rb_exc:
                     _log.warning("Replay compensation failed for %s: %s", pending_replay_session, rb_exc)
 
+            if pending_lease_nonce and pending_lease_nonce in self._seen_lease_nonces:
+                raise RuntimeError(f"lease_nonce_already_claimed:{pending_lease_nonce}")
             if pending_lease_nonce and self._lease_registry is not None:
                 if hasattr(self._lease_registry, "snapshot"):
                     prev_lease_snapshot = self._lease_registry.snapshot()
-                recorded_reg_ver = self._lease_registry.record_nonce(
-                    pending_lease_nonce,
-                    issued_at_s=pending_lease_issued_at,
-                    expires_at_s=pending_lease_expires_at,
-                    now_s=now_val,
-                    owner_tx_id=decision_id,
+                reg_cls = type(self._lease_registry)
+                legacy_record_override = (
+                    isinstance(self._lease_registry, PersistentLeaseRegistry)
+                    and reg_cls.record_nonce is not PersistentLeaseRegistry.record_nonce
+                    and reg_cls.claim_nonce is PersistentLeaseRegistry.claim_nonce
                 )
+                if not legacy_record_override and hasattr(self._lease_registry, "claim_nonce"):
+                    claimed, recorded_reg_ver = self._lease_registry.claim_nonce(
+                        pending_lease_nonce,
+                        issued_at_s=pending_lease_issued_at,
+                        expires_at_s=pending_lease_expires_at,
+                        now_s=now_val,
+                        owner_tx_id=decision_id,
+                    )
+                    if not claimed:
+                        raise RuntimeError(f"lease_nonce_already_claimed:{pending_lease_nonce}")
+                else:
+                    recorded_reg_ver = self._lease_registry.record_nonce(
+                        pending_lease_nonce,
+                        issued_at_s=pending_lease_issued_at,
+                        expires_at_s=pending_lease_expires_at,
+                        now_s=now_val,
+                        owner_tx_id=decision_id,
+                    )
                 lease_persisted = True
             if pending_replay_seq is not None and pending_replay_session:
                 if hasattr(self._replay_guard, "snapshot_session"):
@@ -1232,6 +1281,7 @@ class UniversalDomainEngine:
                 aci_q_hat=0.0,
                 token_id=None,
                 status=f"{self.domain}:{phase}:{verdict.action}:{verdict.reason}",
+                idempotency_key=f"{phase}:{decision_id}" if decision_id else None,
             )
             return verdict
 
@@ -1554,6 +1604,7 @@ class UniversalDomainEngine:
                     status: Dict[str, Any] = {
                         "execution_committed": True,
                         "audit_durability": "durable",
+                        "delivery_contract": self.AUDIT_DELIVERY_CONTRACT,
                         "decision_id": decision_id,
                         "audit_error": None,
                     }

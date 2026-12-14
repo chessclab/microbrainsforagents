@@ -53,7 +53,7 @@ def escape_c_string(value: str) -> str:
             out.append(ch)
         else:
             for b in ch.encode("utf-8"):
-                out.append(f"\\x{b:02x}")
+                out.append(f"\\{b:03o}")
     return "".join(out)
 
 

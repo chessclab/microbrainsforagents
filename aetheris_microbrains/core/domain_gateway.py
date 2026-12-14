@@ -399,8 +399,13 @@ class DomainEnvelopeGateway:
         *,
         domain_mode: str = "auto",
         strict_freshness: Optional[bool] = None,
+        profile: Optional[str] = None,
+        enforce_startup_readiness: Optional[bool] = None,
+        allow_in_memory_replay: Optional[bool] = None,
+        replay_guard: Optional[ReplayWindowGuard] = None,
+        saga_verifier: Optional[Callable[[str, str], bool]] = None,
     ) -> "DomainEnvelopeGateway":
-        """Load per-domain envelope thresholds from JSON or YAML policy file (stdlib JSON + optional PyYAML)."""
+        """Load per-domain envelope thresholds and profile prerequisites from JSON or YAML policy file."""
         raw_text = Path(path).read_text(encoding="utf-8")
         try:
             parsed = json.loads(raw_text)
@@ -411,23 +416,67 @@ class DomainEnvelopeGateway:
             parsed = {}
         dom_cfg = parsed.get("domains") if isinstance(parsed.get("domains"), Mapping) else parsed
         strict = bool(parsed.get("strict_freshness", False)) if strict_freshness is None else bool(strict_freshness)
-        return cls(domain_mode=domain_mode, strict_freshness=strict, domain_config=dom_cfg)
+        eff_profile = str(parsed.get("profile") or "development") if profile is None else str(profile)
+        eff_enforce = (
+            bool(parsed.get("enforce_startup_readiness", False))
+            if enforce_startup_readiness is None
+            else bool(enforce_startup_readiness)
+        )
+        eff_allow_mem = (
+            bool(parsed.get("allow_in_memory_replay", False))
+            if allow_in_memory_replay is None
+            else bool(allow_in_memory_replay)
+        )
+        eff_replay = replay_guard
+        if eff_replay is None and parsed.get("replay_guard_path"):
+            eff_replay = ReplayWindowGuard(path=Path(str(parsed["replay_guard_path"])))
+        return cls(
+            domain_mode=domain_mode,
+            strict_freshness=strict,
+            domain_config=dom_cfg,
+            replay_guard=eff_replay,
+            saga_verifier=saga_verifier,
+            profile=eff_profile,
+            enforce_startup_readiness=eff_enforce,
+            allow_in_memory_replay=eff_allow_mem,
+        )
 
     def export_state(self) -> Dict[str, Any]:
-        """Serialize stateful quantile/drift monitor parameters for cross-call session persistence."""
+        """Serialize stateful quantile/drift monitor and UniversalDomainEngine states for persistence."""
+        from .universal_runtime import UniversalDomainEngine
+
+        with self._registry_lock:
+            universal_items = [
+                (dom, eng) for dom, eng in sorted(self.envelopes.items()) if isinstance(eng, UniversalDomainEngine)
+            ]
+        univ_state: Dict[str, Dict[str, Any]] = {}
+        for dom, eng in universal_items:
+            with eng._lock:
+                univ_state[dom] = {
+                    "state_store": dict(eng.state_store),
+                    "state_version": int(eng._state_version),
+                    "tick": int(eng._tick),
+                    "fsm_state": eng.fsm.state if eng.fsm is not None else None,
+                }
         return {
+            "snapshot_version": 2,
             "quant_vol_q_hat": float(self.envelopes["quant"].vol_monitor.q_hat),
             "quant_vol_steps": int(self.envelopes["quant"].vol_monitor.steps),
             "quant_vol_aborts": int(self.envelopes["quant"].vol_monitor.aborts),
             "gpu_loss_q_hat": float(self.envelopes["gpu"].loss_monitor.q_hat),
             "gpu_loss_steps": int(self.envelopes["gpu"].loss_monitor.steps),
             "gpu_loss_aborts": int(self.envelopes["gpu"].loss_monitor.aborts),
+            "universal_domains": univ_state,
         }
 
     def load_state(self, state: Optional[Mapping[str, Any]]) -> None:
-        """Restore persisted drift-monitor quantiles."""
+        """Restore persisted drift-monitor quantiles and UniversalDomainEngine states."""
         if not isinstance(state, Mapping):
             return
+        if "snapshot_version" in state:
+            ver = state["snapshot_version"]
+            if ver not in (1, 2):
+                raise ValueError(f"Unsupported gateway state snapshot_version: {ver!r}")
         q_mon = self.envelopes["quant"].vol_monitor
         if "quant_vol_q_hat" in state:
             q_mon.q_hat = float(state["quant_vol_q_hat"])
@@ -442,6 +491,30 @@ class DomainEnvelopeGateway:
             g_mon.steps = int(state["gpu_loss_steps"])
         if "gpu_loss_aborts" in state:
             g_mon.aborts = int(state["gpu_loss_aborts"])
+
+        univ_raw = state.get("universal_domains")
+        if isinstance(univ_raw, Mapping):
+            from .universal_runtime import UniversalDomainEngine
+
+            for dom, dom_state in univ_raw.items():
+                if not isinstance(dom_state, Mapping):
+                    continue
+                with self._registry_lock:
+                    eng = self.envelopes.get(str(dom).strip().lower())
+                if not isinstance(eng, UniversalDomainEngine):
+                    continue
+                with eng._lock:
+                    if isinstance(dom_state.get("state_store"), Mapping):
+                        eng.state_store = dict(dom_state["state_store"])
+                    if "state_version" in dom_state:
+                        eng._state_version = int(dom_state["state_version"])
+                    if "tick" in dom_state:
+                        eng._tick = int(dom_state["tick"])
+                    if eng.fsm is not None and dom_state.get("fsm_state") is not None:
+                        target_fsm = str(dom_state["fsm_state"])
+                        if target_fsm not in eng.fsm.spec.states:
+                            raise ValueError(f"Invalid persisted fsm_state {target_fsm!r} for domain {dom!r}")
+                        eng.fsm.state = target_fsm
 
     def evaluate_tool_call(
         self,

@@ -79,6 +79,8 @@ class FlightDataRecorder:
         self._frames: Deque[Dict[str, Any]] = deque(maxlen=capacity)
         self._prev_hash: str = _GENESIS_HASH
         self._total_recorded: int = 0
+        self._seen_idempotency_keys: Dict[str, Dict[str, Any]] = {}
+        self._idempotency_limit: int = max(capacity, 4096)
 
     def __len__(self) -> int:
         return len(self._frames)
@@ -107,8 +109,11 @@ class FlightDataRecorder:
         aci_q_hat: float,
         token_id: Optional[str],
         status: str,
+        idempotency_key: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Append a single 1 kHz frame to the RAM ring buffer with zero disk I/O."""
+        if idempotency_key is not None and idempotency_key in self._seen_idempotency_keys:
+            return self._seen_idempotency_keys[idempotency_key]
         slack_f = float(min_barrier_slack)
         q_hat_f = float(aci_q_hat)
         if not math.isfinite(slack_f) or not math.isfinite(q_hat_f):
@@ -132,6 +137,11 @@ class FlightDataRecorder:
         self._prev_hash = frame_hash
         self._total_recorded += 1
         self._frames.append(frame)
+        if idempotency_key is not None:
+            self._seen_idempotency_keys[idempotency_key] = frame
+            if len(self._seen_idempotency_keys) > self._idempotency_limit:
+                oldest = next(iter(self._seen_idempotency_keys))
+                self._seen_idempotency_keys.pop(oldest, None)
         return frame
 
     def trigger_dump(self, path: Union[str, Path], reason: str = "anomaly") -> Dict[str, Any]:

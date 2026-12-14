@@ -202,8 +202,8 @@ def scan_project(
 
     if unc_pol == "strict" and uncovered_executable_count > 0:
         recommended_profile = "strict"
-        strict_ast_flag = True if crit == "high" else strict_ast_flag
-        inline_supp = False if crit == "high" else inline_supp
+        strict_ast_flag = True
+        inline_supp = False
 
     if truncated:
         confidence = "preliminary_truncated"
