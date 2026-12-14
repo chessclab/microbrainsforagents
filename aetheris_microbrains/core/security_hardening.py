@@ -306,6 +306,55 @@ class ReplayWindowGuard:
         except ReplayStateCorruptedError:
             return {"ok": False, "reason": "replay_state_corrupted"}
 
+    def snapshot_session(self, session_id: str) -> Optional[Dict[str, int]]:
+        """Return a shallow copy of the stored replay window entry for ``session_id``."""
+        sid = str(session_id).strip()
+        if not sid:
+            return None
+        try:
+            if self.path is not None:
+                if not self.path.exists():
+                    return None
+                with file_lock(self.path):
+                    cur = self._load_unlocked().get(sid)
+            else:
+                cur = self._load_unlocked().get(sid)
+        except ReplayStateCorruptedError:
+            return None
+        return {"max_seq": int(cur["max_seq"]), "bitmap": int(cur["bitmap"])} if cur is not None else None
+
+    def restore_session(
+        self,
+        session_id: str,
+        prev_entry: Optional[Mapping[str, int]],
+        *,
+        expected_max_seq: Optional[int] = None,
+    ) -> bool:
+        """Conditionally restore ``session_id`` back to ``prev_entry`` if uncontended."""
+        sid = str(session_id).strip()
+        if not sid:
+            return False
+
+        def _do_restore(state: Dict[str, Dict[str, int]]) -> bool:
+            cur = state.get(sid)
+            if expected_max_seq is not None and (cur is None or int(cur["max_seq"]) != int(expected_max_seq)):
+                return False
+            if prev_entry is None:
+                state.pop(sid, None)
+            else:
+                state[sid] = {"max_seq": int(prev_entry["max_seq"]), "bitmap": int(prev_entry["bitmap"])}
+            self._save_unlocked(state)
+            return True
+
+        try:
+            if self.path is not None:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                with file_lock(self.path):
+                    return _do_restore(self._load_unlocked())
+            return _do_restore(dict(self._load_unlocked()))
+        except ReplayStateCorruptedError:
+            return False
+
 
 def verify_action_intent_and_replay(
     *,

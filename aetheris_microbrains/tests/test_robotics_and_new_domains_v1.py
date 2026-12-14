@@ -805,3 +805,161 @@ def test_aet17_to_aet22_ownership_durable_outbox_profiles_and_oracle(tmp_path):
             return {"decision": "deny", "reason": "x_exceeds_limit"}
 
     assert run_conformance(_BoundsDenyEngine(), b_cases, domain="d").ok is True
+
+
+def test_aet23_to_aet28_durability_rollback_readiness_probe_and_registry_sync(tmp_path):
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    import pytest
+
+    from aetheris_microbrains.core.domain_conformance import _assert_denied, generate_cases
+    from aetheris_microbrains.core.domain_envelopes import EnvelopeVerdict
+    from aetheris_microbrains.core.security_hardening import ReplayWindowGuard
+    from aetheris_microbrains.core.universal_runtime import (
+        AuditOutboxCorruptedError,
+        DomainExtensionSpec,
+        FieldBound,
+        PersistentLeaseRegistry,
+        StateMachineSpec,
+        UniversalDomainEngine,
+        mint_offline_lease,
+    )
+
+    now_s = time.time()
+
+    # AET-23: Corrupted audit outbox exposes audit_recovery_required or raises AuditOutboxCorruptedError in strict mode
+    bad_outbox = tmp_path / "corrupt_outbox.json"
+    bad_outbox.write_text("{not_valid_json", encoding="utf-8")
+    spec_basic = DomainExtensionSpec(domain="ob_chk", tool_prefixes=("obc_",), bounds=(FieldBound("v", 0.0, 10.0, 1.0),))
+    eng_non_strict = UniversalDomainEngine(spec_basic, audit_outbox_path=bad_outbox, strict_audit_durability=False)
+    assert eng_non_strict.audit_recovery_required is True and "corrupted_audit_outbox" in (eng_non_strict.audit_last_error or "")
+    with pytest.raises(AuditOutboxCorruptedError):
+        UniversalDomainEngine(spec_basic, audit_outbox_path=bad_outbox, strict_audit_durability=True)
+
+    # AET-24: commit() separates execution_committed from audit_durability and fails closed on strict_audit_durability
+    def _boom_rec(**_kw):
+        raise OSError("recorder offline")
+
+    eng_dur = UniversalDomainEngine(spec_basic, audit_outbox_path=None, strict_audit_durability=False)
+    prep_dur = eng_dur.prepare("obc_go", {"v": 2.0, "observed_at_s": now_s}, now_s=now_s)
+    eng_dur.recorder.record = _boom_rec
+    c_status = prep_dur.commit()
+    assert c_status["execution_committed"] is True and c_status["audit_durability"] == "in_memory_only"
+
+    eng_strict_dur = UniversalDomainEngine(spec_basic, audit_outbox_path=None, strict_audit_durability=True)
+    prep_sd = eng_strict_dur.prepare("obc_go", {"v": 2.0, "observed_at_s": now_s}, now_s=now_s)
+    eng_strict_dur.recorder.record = _boom_rec
+    with pytest.raises(AuditOutboxCorruptedError):
+        prep_sd.commit()
+    assert eng_strict_dur.last_commit_status["execution_committed"] is True
+    assert eng_strict_dur.audit_recovery_required is True
+
+    # AET-25: In-memory commit failure rolls back BOTH replay_guard and lease_registry
+    def _bump(_t: str, _a, st):
+        st["cnt"] = int(st.get("cnt", 0)) + 1
+        return EnvelopeVerdict("rb_dom", True, "allow", "ok")
+
+    rb_spec = DomainExtensionSpec(
+        domain="rb_dom",
+        tool_prefixes=("rb_",),
+        bounds=(FieldBound("v", 0.0, 10.0, 1.0),),
+        fsm=StateMachineSpec(
+            states=("INIT", "RUN", "SAFE_HALT"),
+            initial_state="INIT",
+            safe_halt_state="SAFE_HALT",
+            transitions={"INIT": {"go": "RUN", "halt": "SAFE_HALT"}, "RUN": {"halt": "SAFE_HALT"}, "SAFE_HALT": {}},
+        ),
+        require_replay_guard=True,
+        custom_validator=_bump,
+    )
+    rb_lreg = PersistentLeaseRegistry(tmp_path / "rb_lease.json")
+    rb_rep = ReplayWindowGuard(tmp_path / "rb_replay.json")
+    eng_rb = UniversalDomainEngine(rb_spec, lease_root_secret="rb-sec", lease_registry=rb_lreg, replay_guard=rb_rep)
+    rb_lease = mint_offline_lease(lease_id="l-rb", domain="rb_dom", issued_at_s=now_s, root_secret="rb-sec")
+    prep_rb = eng_rb.prepare(
+        "rb_step",
+        {"fsm_event": "go", "seq_no": 12, "v": 2.0, "observed_at_s": now_s},
+        now_s=now_s,
+        offline_lease=rb_lease,
+    )
+
+    def _boom_fsm(_ev, *, now_s=None):
+        raise RuntimeError("fsm_commit_boom")
+
+    eng_rb.fsm.commit_transition = _boom_fsm
+    with pytest.raises(RuntimeError, match="fsm_commit_boom"):
+        prep_rb.commit()
+    assert eng_rb.state_store == {}
+    assert eng_rb._state_version == 0
+    assert eng_rb.fsm.state == "INIT"
+    assert rb_rep.peek("rb_dom", 12)["ok"] is True
+    assert rb_lreg.has_nonce(rb_lease.nonce) is False
+
+    # Lease max_nonces snapshot rollback restores evicted nonces and prior watermark
+    cap_lreg = PersistentLeaseRegistry(tmp_path / "cap_lease.json", max_nonces=2)
+    cap_lreg.record_nonce("old-n1", issued_at_s=now_s - 20.0, expires_at_s=now_s + 500.0, now_s=now_s, owner_tx_id="tx1")
+    cap_lreg.record_nonce("old-n2", issued_at_s=now_s - 10.0, expires_at_s=now_s + 500.0, now_s=now_s, owner_tx_id="tx2")
+    assert cap_lreg.get_min_valid_issued_at() == 0.0
+
+    class _FailReplayGuard(ReplayWindowGuard):
+        def check_and_record(self, session_id: str, seq_no: int):
+            return {"ok": False, "reason": "replay_io_fail"}
+
+    cap_spec = DomainExtensionSpec(
+        domain="cap_dom",
+        tool_prefixes=("cap_",),
+        bounds=(FieldBound("v", 0.0, 10.0, 1.0),),
+        require_replay_guard=True,
+    )
+    eng_cap = UniversalDomainEngine(cap_spec, lease_root_secret="cap-sec", lease_registry=cap_lreg, replay_guard=_FailReplayGuard())
+    cap_lease = mint_offline_lease(lease_id="l-cap", domain="cap_dom", issued_at_s=now_s, expires_at_s=now_s + 500.0, root_secret="cap-sec")
+    prep_cap = eng_cap.prepare("cap_step", {"seq_no": 5, "v": 2.0, "observed_at_s": now_s}, now_s=now_s, offline_lease=cap_lease)
+    assert prep_cap.allowed is True
+    with pytest.raises(RuntimeError, match="replay_commit_rejected"):
+        prep_cap.commit()
+    assert cap_lreg.has_nonce(cap_lease.nonce) is False
+    assert cap_lreg.has_nonce("old-n1") is True and cap_lreg.has_nonce("old-n2") is True
+    assert cap_lreg.get_min_valid_issued_at() == 0.0
+
+    # AET-26: Startup readiness validation catches missing saga_verifier in production profiles
+    gw_unready = DomainEnvelopeGateway(domain_mode="auto", profile="production")
+    assert gw_unready.validate_readiness()["ready"] is False
+    with pytest.raises(ValueError, match="readiness"):
+        DomainEnvelopeGateway(domain_mode="auto", profile="production", enforce_startup_readiness=True)
+    gw_ready = DomainEnvelopeGateway(domain_mode="auto", profile="production", saga_verifier=lambda s, d: True, enforce_startup_readiness=True)
+    assert gw_ready.validate_readiness()["ready"] is True
+
+    # AET-27: generate_cases builds single-underscore probe_tool & rejects tool_prefix_mismatch false positive
+    sci_cases = generate_cases(
+        "sci_discovery",
+        {"tool_prefixes": ("experiment_",), "control_bounds": {"x": (0.0, 5.0)}, "max_age_s": 60.0},
+        now_ms=1_000_000,
+        require_bounds_reason=True,
+    )
+    seen_tools = []
+
+    class _RecordingEngine:
+        def evaluate(self, _domain, payload):
+            seen_tools.append(payload.get("tool_name"))
+            return {"decision": "deny", "reason": "x_exceeds_limit"}
+
+    from aetheris_microbrains.core.domain_conformance import run_conformance
+    assert run_conformance(_RecordingEngine(), sci_cases, domain="sci_discovery").ok is True
+    assert all(t == "experiment_conformance_probe" for t in seen_tools if t)
+    assert _assert_denied({"decision": "deny", "reason": "tool_prefix_mismatch:conformance_probe"}, "test")[0] is False
+
+    # AET-28: Thread-safe dynamic domain registration & concurrent evaluation/listing
+    gw_conc = DomainEnvelopeGateway(domain_mode="auto")
+
+    def _reg_and_eval(idx: int):
+        dom = f"conc_dom_{idx}"
+        pfx = f"conc{idx}_"
+        gw_conc.register_domain_spec(DomainExtensionSpec(domain=dom, tool_prefixes=(pfx,), bounds=(FieldBound("x", 0.0, 5.0, 1.0),)))
+        _ = gw_conc.list_domains()
+        res = gw_conc.evaluate_tool_call(f"{pfx}step", {"x": 2.0, "observed_at_s": now_s}, now_s=now_s)
+        return res["matched"] and res["domain"] == dom
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(_reg_and_eval, range(24)))
+    assert all(results)

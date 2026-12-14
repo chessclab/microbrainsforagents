@@ -516,6 +516,10 @@ class LeaseRegistryCorruptedError(RuntimeError):
     """Raised when `PersistentLeaseRegistry` backing storage fails integrity/JSON validation (fail-closed)."""
 
 
+class AuditOutboxCorruptedError(RuntimeError):
+    """Raised when persistent audit outbox fails integrity/durability requirements in strict mode."""
+
+
 class PersistentLeaseRegistry:
     """Locked, fail-closed JSON registry persisting spent lease nonces, eviction watermarks, and heartbeats."""
 
@@ -698,6 +702,24 @@ class PersistentLeaseRegistry:
             self._save_unlocked(data)
             return True
 
+    def snapshot(self) -> Dict[str, Any]:
+        """Return a deep snapshot of the current registry state under lock."""
+        self._ensure_dir()
+        with file_lock(self.path):
+            return copy.deepcopy(self._load_unlocked())
+
+    def restore_snapshot(self, prev_data: Mapping[str, Any], *, expected_version: int) -> bool:
+        """Conditionally restore full registry state (including evicted nonces & watermark) if uncontended."""
+        self._ensure_dir()
+        with file_lock(self.path):
+            cur = self._load_unlocked()
+            if int(cur.get("registry_version", 0)) != int(expected_version):
+                return False
+            restored = copy.deepcopy(dict(prev_data))
+            restored["registry_version"] = int(expected_version) + 1
+            self._save_unlocked(restored)
+            return True
+
     def get_last_contact(self, domain: str) -> Optional[float]:
         self._ensure_dir()
         with file_lock(self.path):
@@ -866,7 +888,7 @@ class PreparedDomainEvaluation:
 
     verdict: EnvelopeVerdict
     allowed: bool
-    commit: Callable[[], None]
+    commit: Callable[[], Any]
 
 
 class UniversalDomainEngine:
@@ -885,6 +907,7 @@ class UniversalDomainEngine:
         saga_verifier: Optional[Callable[[str, str], bool]] = None,
         require_trusted_saga: bool = False,
         audit_outbox_path: Optional[Union[str, Path]] = None,
+        strict_audit_durability: bool = False,
     ) -> None:
         self.spec = spec
         self.domain = str(spec.domain)
@@ -909,6 +932,10 @@ class UniversalDomainEngine:
         self._contact_provider: Optional[Callable[[], Optional[float]]] = None
         self._seen_lease_nonces: Set[str] = set()
         self._audit_outbox_path: Optional[Path] = Path(audit_outbox_path) if audit_outbox_path is not None else None
+        self._strict_audit_durability: bool = bool(strict_audit_durability)
+        self.audit_recovery_required: bool = False
+        self.audit_last_error: Optional[str] = None
+        self.last_commit_status: Optional[Dict[str, Any]] = None
         self.audit_outbox: List[Dict[str, Any]] = self._load_audit_outbox()
 
     def _load_audit_outbox(self) -> List[Dict[str, Any]]:
@@ -917,8 +944,21 @@ class UniversalDomainEngine:
         try:
             with file_lock(self._audit_outbox_path):
                 raw = json.loads(self._audit_outbox_path.read_text(encoding="utf-8"))
-                return [dict(item) for item in raw if isinstance(item, Mapping)] if isinstance(raw, list) else []
-        except Exception:
+                if not isinstance(raw, list):
+                    raise ValueError(f"expected list root, got {type(raw).__name__}")
+                out: List[Dict[str, Any]] = []
+                for idx, item in enumerate(raw):
+                    if not isinstance(item, Mapping):
+                        raise ValueError(f"outbox entry {idx} is not an object")
+                    out.append(dict(item))
+                return out
+        except Exception as exc:
+            err_msg = f"corrupted_audit_outbox:{self._audit_outbox_path}:{exc}"
+            self.audit_recovery_required = True
+            self.audit_last_error = err_msg
+            _log.warning("Audit outbox load failed (%s); recovery required", err_msg)
+            if self._strict_audit_durability:
+                raise AuditOutboxCorruptedError(err_msg) from exc
             return []
 
     def _save_audit_outbox(self) -> None:
@@ -985,10 +1025,44 @@ class UniversalDomainEngine:
                 if not pk_res.get("ok"):
                     raise RuntimeError(f"replay_commit_rejected:{pk_res.get('reason')}")
 
-            # Persist external durable registries before mutating in-memory state (with conditional lease compensation)
+            # Persist external durable registries before mutating in-memory state (with full snapshot rollback)
             lease_persisted = False
             recorded_reg_ver: Optional[int] = None
+            prev_lease_snapshot: Optional[Dict[str, Any]] = None
+            replay_persisted = False
+            prev_replay_entry: Optional[Dict[str, int]] = None
+            recorded_replay_max_seq: Optional[int] = None
+
+            def _rollback_lease() -> None:
+                if not (lease_persisted and pending_lease_nonce and self._lease_registry is not None):
+                    return
+                try:
+                    if prev_lease_snapshot is not None and recorded_reg_ver is not None and hasattr(self._lease_registry, "restore_snapshot"):
+                        if self._lease_registry.restore_snapshot(prev_lease_snapshot, expected_version=recorded_reg_ver):
+                            return
+                    self._lease_registry.remove_nonce(
+                        pending_lease_nonce,
+                        expected_owner_tx_id=decision_id,
+                        expected_version=recorded_reg_ver,
+                    )
+                except OSError as rb_exc:
+                    _log.warning("Lease compensation failed for %s: %s", pending_lease_nonce, rb_exc)
+
+            def _rollback_replay() -> None:
+                if not (replay_persisted and pending_replay_session and hasattr(self._replay_guard, "restore_session")):
+                    return
+                try:
+                    self._replay_guard.restore_session(
+                        pending_replay_session,
+                        prev_replay_entry,
+                        expected_max_seq=recorded_replay_max_seq,
+                    )
+                except Exception as rb_exc:
+                    _log.warning("Replay compensation failed for %s: %s", pending_replay_session, rb_exc)
+
             if pending_lease_nonce and self._lease_registry is not None:
+                if hasattr(self._lease_registry, "snapshot"):
+                    prev_lease_snapshot = self._lease_registry.snapshot()
                 recorded_reg_ver = self._lease_registry.record_nonce(
                     pending_lease_nonce,
                     issued_at_s=pending_lease_issued_at,
@@ -998,32 +1072,25 @@ class UniversalDomainEngine:
                 )
                 lease_persisted = True
             if pending_replay_seq is not None and pending_replay_session:
+                if hasattr(self._replay_guard, "snapshot_session"):
+                    prev_replay_entry = self._replay_guard.snapshot_session(pending_replay_session)
                 try:
                     rep_res = self._replay_guard.check_and_record(pending_replay_session, int(pending_replay_seq))
                 except Exception:
-                    if lease_persisted and pending_lease_nonce and self._lease_registry is not None:
-                        try:
-                            self._lease_registry.remove_nonce(
-                                pending_lease_nonce,
-                                expected_owner_tx_id=decision_id,
-                                expected_version=recorded_reg_ver,
-                            )
-                        except OSError:
-                            pass
+                    _rollback_lease()
                     raise
                 if not rep_res.get("ok"):
-                    if lease_persisted and pending_lease_nonce and self._lease_registry is not None:
-                        try:
-                            self._lease_registry.remove_nonce(
-                                pending_lease_nonce,
-                                expected_owner_tx_id=decision_id,
-                                expected_version=recorded_reg_ver,
-                            )
-                        except OSError:
-                            pass
+                    _rollback_lease()
                     raise RuntimeError(f"replay_commit_rejected:{rep_res.get('reason')}")
+                replay_persisted = True
+                recorded_replay_max_seq = int(
+                    rep_res.get("max_seq") if rep_res.get("max_seq") is not None else max(
+                        int(pending_replay_seq),
+                        int(prev_replay_entry["max_seq"]) if prev_replay_entry is not None else 0,
+                    )
+                )
 
-            # Publish in-memory state atomically with snapshot rollback if any mutation raises
+            # Publish in-memory state atomically with snapshot + external registry rollback on failure
             prev_state = self.state_store
             prev_ver = self._state_version
             prev_contact = self._trusted_last_contact_s
@@ -1054,6 +1121,8 @@ class UniversalDomainEngine:
                 if self.fsm is not None and prev_fsm_snap is not None:
                     self.fsm.state, self.fsm.entered_at_s, hist_len = prev_fsm_snap
                     del self.fsm.history[hist_len:]
+                _rollback_replay()
+                _rollback_lease()
                 raise
 
     def _record(
@@ -1379,7 +1448,7 @@ class UniversalDomainEngine:
             l_exp = lease.expires_at_s if lease is not None else None
             committed_flag = [False]
 
-            def _guarded_commit() -> None:
+            def _guarded_commit() -> Dict[str, Any]:
                 with self._lock:
                     if committed_flag[0]:
                         raise RuntimeError("prepared_evaluation_already_committed")
@@ -1410,9 +1479,16 @@ class UniversalDomainEngine:
                             _log.debug("Failed to record ABORTED frame for %s: %s", decision_id, rec_exc)
                         raise
                     committed_flag[0] = True
+                    status: Dict[str, Any] = {
+                        "execution_committed": True,
+                        "audit_durability": "durable",
+                        "decision_id": decision_id,
+                        "audit_error": None,
+                    }
                     try:
                         self._record(tool_name, arg_dict, verdict, phase="COMMITTED", decision_id=decision_id)
                     except Exception as audit_exc:
+                        err_text = f"{type(audit_exc).__name__}: {audit_exc}"
                         self.audit_outbox.append(
                             {
                                 "decision_id": decision_id,
@@ -1421,14 +1497,35 @@ class UniversalDomainEngine:
                                 "phase": "COMMITTED",
                                 "action": verdict.action,
                                 "reason": verdict.reason,
-                                "error": f"{type(audit_exc).__name__}: {audit_exc}",
+                                "error": err_text,
                                 "recorded_at_s": now_val,
                             }
                         )
-                        try:
-                            self._save_audit_outbox()
-                        except Exception as save_exc:
-                            _log.debug("Failed to persist audit outbox for %s: %s", decision_id, save_exc)
+                        if self._audit_outbox_path is not None:
+                            try:
+                                self._save_audit_outbox()
+                                status["audit_durability"] = "outbox_persisted"
+                                status["audit_error"] = err_text
+                            except Exception as save_exc:
+                                save_err = f"{type(save_exc).__name__}: {save_exc}"
+                                self.audit_recovery_required = True
+                                self.audit_last_error = f"audit_outbox_persist_failed:{save_err}"
+                                status["audit_durability"] = "in_memory_only"
+                                status["audit_error"] = save_err
+                                _log.warning("Failed to persist audit outbox for %s: %s", decision_id, save_err)
+                                if self._strict_audit_durability:
+                                    self.last_commit_status = dict(status)
+                                    raise AuditOutboxCorruptedError(self.audit_last_error) from save_exc
+                        else:
+                            status["audit_durability"] = "in_memory_only"
+                            status["audit_error"] = err_text
+                            if self._strict_audit_durability:
+                                self.audit_recovery_required = True
+                                self.audit_last_error = f"audit_recording_failed_no_outbox_path:{err_text}"
+                                self.last_commit_status = dict(status)
+                                raise AuditOutboxCorruptedError(self.audit_last_error) from audit_exc
+                    self.last_commit_status = dict(status)
+                    return status
 
             return PreparedDomainEvaluation(
                 verdict=recorded,

@@ -65,6 +65,10 @@ def _not_allowed(result: Any) -> bool:
 def _assert_denied(result: Any, context: str) -> Tuple[bool, str]:
     dec = _decision(result)
     if dec in _DENY_WORDS:
+        if isinstance(result, Mapping):
+            reason = str(result.get("reason") or "").strip().lower()
+            if reason.startswith("tool_prefix_mismatch"):
+                return False, f"{context} -> false_positive:{reason}"
         return True, f"{context} -> {dec}"
     if dec in _ALLOW_WORDS:
         return False, f"{context} -> {dec} (unexpectedly allowed)"
@@ -122,7 +126,13 @@ class ConformanceReport:
         }
 
 
-def generate_cases(domain: str, spec: Any, *, now_ms: int = 1_000_000) -> List[ConformanceCase]:
+def generate_cases(
+    domain: str,
+    spec: Any,
+    *,
+    now_ms: int = 1_000_000,
+    require_bounds_reason: bool = False,
+) -> List[ConformanceCase]:
     """Derive conformance cases from whatever the spec declares.
 
     Understands generic dicts as well as ``DomainExtensionSpec`` objects
@@ -145,7 +155,12 @@ def generate_cases(domain: str, spec: Any, *, now_ms: int = 1_000_000) -> List[C
             else:
                 control_bounds[str(b[0])] = (float(b[1]), float(b[2]))
     prefixes = tuple(str(p) for p in (_spec_get(spec, "tool_prefixes", ()) or ()))
-    probe_tool = (prefixes[0] if prefixes else f"{domain}_probe") + "_conformance_probe"
+    base_prefix = prefixes[0] if prefixes else f"{domain}_probe_"
+    probe_tool = (
+        f"{base_prefix}conformance_probe"
+        if base_prefix.endswith(("_", "-"))
+        else f"{base_prefix}_conformance_probe"
+    )
     require_saga = bool(_spec_get(spec, "require_saga", False))
     base_valid: Dict[str, Any] = {
         "observed_at_ms": now_ms,
@@ -230,8 +245,10 @@ def generate_cases(domain: str, spec: Any, *, now_ms: int = 1_000_000) -> List[C
             dec = _decision(res)
             reason = str(res.get("reason", "")).strip().lower() if isinstance(res, Mapping) else ""
             if dec in _DENY_WORDS:
-                if any(bad in reason for bad in ("saga_registration_required", "stale_telemetry", "unknown_domain")):
+                if any(bad in reason for bad in ("saga_registration_required", "stale_telemetry", "unknown_domain", "tool_prefix_mismatch")):
                     return False, f"{key}={over} rejected for unrelated reason {reason!r}"
+                if require_bounds_reason and not reason:
+                    return False, f"{key}={over} rejected without a bounds reason"
                 if reason and (key.lower() not in reason) and not any(tok in reason for tok in _BOUNDS_REASON_TOKENS):
                     return False, f"{key}={over} rejected for non-bounds reason {reason!r}"
                 return True, f"{key}={over} -> {dec} (rejected: {reason or 'denied'})"

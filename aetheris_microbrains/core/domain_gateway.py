@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
@@ -237,7 +238,9 @@ class DomainEnvelopeGateway:
         saga_verifier: Optional[Callable[[str, str], bool]] = None,
         require_trusted_saga: bool = False,
         profile: str = "development",
+        enforce_startup_readiness: bool = False,
     ) -> None:
+        self._registry_lock = threading.RLock()
         mode = str(domain_mode or "auto").strip().lower()
         self.domain_mode = mode if mode in SUPPORTED_DOMAIN_MODES else "auto"
         canon_profile = resolve_domain_gateway_profile(profile)
@@ -304,6 +307,36 @@ class DomainEnvelopeGateway:
                     eng._saga_verifier = self._saga_verifier
                 if self._require_trusted_saga:
                     eng._require_trusted_saga = True
+        if enforce_startup_readiness:
+            rep = self.validate_readiness()
+            if not rep["ready"]:
+                raise ValueError(f"DomainEnvelopeGateway readiness check failed: {'; '.join(rep['errors'])}")
+
+    def validate_readiness(self) -> Dict[str, Any]:
+        """Verify profile prerequisites (e.g., trusted saga verifier in production profiles)."""
+        from .universal_runtime import UniversalDomainEngine
+
+        errors: List[str] = []
+        warnings_list: List[str] = []
+        with self._registry_lock:
+            saga_domains = [
+                dom
+                for dom, eng in self.envelopes.items()
+                if isinstance(eng, UniversalDomainEngine) and bool(eng.spec.require_saga)
+            ]
+        if self.profile in {"production", "safety_critical"} and saga_domains and self._saga_verifier is None:
+            errors.append(
+                f"profile={self.profile!r} has require_saga domains ({len(saga_domains)}) without trusted saga_verifier"
+            )
+        if self.profile in {"production", "safety_critical"} and self.replay_guard.path is None:
+            warnings_list.append("in_memory_replay_guard_without_persistence")
+        return {
+            "ready": len(errors) == 0,
+            "profile": self.profile,
+            "errors": errors,
+            "warnings": warnings_list,
+            "saga_domains": sorted(saga_domains),
+        }
 
     def register_domain_spec(self, spec: Any, *, allow_prefix_override: bool = False) -> None:
         """Mount a declarative `DomainExtensionSpec` cartridge onto this gateway at runtime."""
@@ -314,41 +347,44 @@ class DomainEnvelopeGateway:
         if not dom_key or raw_dom != dom_key or not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", dom_key):
             raise ValueError(f"Non-canonical domain name: {raw_dom!r}; expected lowercase [a-z0-9_-]")
         new_prefixes = tuple(str(p).strip().lower() for p in spec.tool_prefixes if str(p).strip())
-        if not allow_prefix_override and new_prefixes:
-            combined: Dict[str, Sequence[str]] = {
-                k: v for k, v in BUILTIN_DOMAIN_TOOL_PREFIXES.items() if k != dom_key
-            }
-            for k, v in self._custom_prefix_map.items():
-                if k != dom_key:
-                    combined[k] = v
-            combined[dom_key] = new_prefixes
-            collisions = [c for c in find_domain_prefix_collisions(combined) if dom_key in (c[1], c[2])]
-            if collisions:
-                raise ValueError(f"Tool prefix collision for domain {dom_key!r}: {collisions}")
+        with self._registry_lock:
+            if not allow_prefix_override and new_prefixes:
+                combined: Dict[str, Sequence[str]] = {
+                    k: v for k, v in BUILTIN_DOMAIN_TOOL_PREFIXES.items() if k != dom_key
+                }
+                for k, v in self._custom_prefix_map.items():
+                    if k != dom_key:
+                        combined[k] = v
+                combined[dom_key] = new_prefixes
+                collisions = [c for c in find_domain_prefix_collisions(combined) if dom_key in (c[1], c[2])]
+                if collisions:
+                    raise ValueError(f"Tool prefix collision for domain {dom_key!r}: {collisions}")
 
-        self.envelopes[dom_key] = UniversalDomainEngine(
-            spec,
-            replay_guard=self.replay_guard,
-            require_replay_guard=True if self.require_replay_guard else None,
-            saga_verifier=self._saga_verifier,
-            require_trusted_saga=self._require_trusted_saga,
-        )
-        self._custom_prefix_map[dom_key] = new_prefixes
+            self.envelopes[dom_key] = UniversalDomainEngine(
+                spec,
+                replay_guard=self.replay_guard,
+                require_replay_guard=True if self.require_replay_guard else None,
+                saga_verifier=self._saga_verifier,
+                require_trusted_saga=self._require_trusted_saga,
+            )
+            self._custom_prefix_map[dom_key] = new_prefixes
 
     def list_domains(self) -> Dict[str, str]:
         """Return mapping of domain name -> runtime kind ('universal_cartridge' | 'legacy_envelope')."""
         from .universal_runtime import UniversalDomainEngine
 
-        return {
-            dom: ("universal_cartridge" if isinstance(eng, UniversalDomainEngine) else "legacy_envelope")
-            for dom, eng in sorted(self.envelopes.items())
-        }
+        with self._registry_lock:
+            return {
+                dom: ("universal_cartridge" if isinstance(eng, UniversalDomainEngine) else "legacy_envelope")
+                for dom, eng in sorted(self.envelopes.items())
+            }
 
     def get_domain_adapter(self, domain: str) -> "DomainRuntimeAdapter":
         """Return unified `DomainRuntimeAdapter` facade bridging legacy envelopes and universal cartridges."""
         dom = str(domain).strip().lower()
-        if dom not in self.envelopes:
-            raise KeyError(f"Unknown domain: {domain}")
+        with self._registry_lock:
+            if dom not in self.envelopes:
+                raise KeyError(f"Unknown domain: {domain}")
         return DomainRuntimeAdapter(gateway=self, domain=dom)
 
     @classmethod
@@ -412,65 +448,66 @@ class DomainEnvelopeGateway:
         trusted_context: Optional[Mapping[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Evaluate (and optionally project in-place) a tool call against its domain envelope."""
-        if domain_override is not None:
-            domain = str(domain_override).strip().lower()
-            if not domain or domain not in self.envelopes:
-                return {
-                    "matched": False,
-                    "allowed": False,
-                    "action": "deny",
-                    "outcome": "DENY",
-                    "domain": None,
-                    "reason": f"unknown_domain:{domain}",
-                    "updated_args": None,
-                }
-            arg_dict = dict(args or {})
-        else:
-            if self.domain_mode == "none":
-                return {
-                    "matched": False,
-                    "allowed": False,
-                    "action": "not_applicable",
-                    "outcome": "NOT_APPLICABLE",
-                    "domain": None,
-                    "reason": "no_applicable_domain_policy",
-                    "updated_args": None,
-                }
-
-            arg_dict = dict(args or {})
-            if self.domain_mode == "auto":
-                t_low = str(tool_name or "").strip().lower()
-                if "__" in t_low:
-                    t_low = t_low.split("__", 2)[-1]
-                domain = None
-                for c_dom, prefixes in self._custom_prefix_map.items():
-                    if any(t_low.startswith(p) for p in prefixes):
-                        domain = c_dom
-                        break
-                if domain is None:
-                    domain = detect_domain_for_tool(tool_name, arg_dict)
-            else:
-                domain = self.domain_mode
-            if not domain or domain not in self.envelopes:
-                if self.fail_closed_on_unknown:
+        arg_dict = dict(args or {})
+        with self._registry_lock:
+            if domain_override is not None:
+                domain = str(domain_override).strip().lower()
+                if not domain or domain not in self.envelopes:
                     return {
                         "matched": False,
                         "allowed": False,
                         "action": "deny",
                         "outcome": "DENY",
                         "domain": None,
-                        "reason": "unknown_domain_fail_closed",
+                        "reason": f"unknown_domain:{domain}",
                         "updated_args": None,
                     }
-                return {
-                    "matched": False,
-                    "allowed": False,
-                    "action": "not_applicable",
-                    "outcome": "NOT_APPLICABLE",
-                    "domain": None,
-                    "reason": "no_applicable_domain_policy",
-                    "updated_args": None,
-                }
+            else:
+                if self.domain_mode == "none":
+                    return {
+                        "matched": False,
+                        "allowed": False,
+                        "action": "not_applicable",
+                        "outcome": "NOT_APPLICABLE",
+                        "domain": None,
+                        "reason": "no_applicable_domain_policy",
+                        "updated_args": None,
+                    }
+
+                if self.domain_mode == "auto":
+                    t_low = str(tool_name or "").strip().lower()
+                    if "__" in t_low:
+                        t_low = t_low.split("__", 2)[-1]
+                    domain = None
+                    for c_dom, prefixes in self._custom_prefix_map.items():
+                        if any(t_low.startswith(p) for p in prefixes):
+                            domain = c_dom
+                            break
+                    if domain is None:
+                        domain = detect_domain_for_tool(tool_name, arg_dict)
+                else:
+                    domain = self.domain_mode
+                if not domain or domain not in self.envelopes:
+                    if self.fail_closed_on_unknown:
+                        return {
+                            "matched": False,
+                            "allowed": False,
+                            "action": "deny",
+                            "outcome": "DENY",
+                            "domain": None,
+                            "reason": "unknown_domain_fail_closed",
+                            "updated_args": None,
+                        }
+                    return {
+                        "matched": False,
+                        "allowed": False,
+                        "action": "not_applicable",
+                        "outcome": "NOT_APPLICABLE",
+                        "domain": None,
+                        "reason": "no_applicable_domain_policy",
+                        "updated_args": None,
+                    }
+            env = self.envelopes[domain]
 
         if self.state_provider is not None:
             ext_state = self.state_provider(domain, tool_name, arg_dict)
@@ -520,7 +557,6 @@ class DomainEnvelopeGateway:
                     "updated_args": None,
                     "verdict": rej_num.to_dict(),
                 }
-        env = self.envelopes[domain]
         updated = dict(arg_dict)
         verdict: EnvelopeVerdict
 
