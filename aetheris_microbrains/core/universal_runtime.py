@@ -831,6 +831,8 @@ class UniversalDomainEngine:
         require_trusted_contact: bool = False,
         replay_guard: Optional[ReplayWindowGuard] = None,
         require_replay_guard: Optional[bool] = None,
+        saga_verifier: Optional[Callable[[str, str], bool]] = None,
+        require_trusted_saga: bool = False,
     ) -> None:
         self.spec = spec
         self.domain = str(spec.domain)
@@ -849,6 +851,8 @@ class UniversalDomainEngine:
         self._require_replay_guard: bool = bool(
             spec.require_replay_guard if require_replay_guard is None else require_replay_guard
         )
+        self._saga_verifier: Optional[Callable[[str, str], bool]] = saga_verifier
+        self._require_trusted_saga: bool = bool(require_trusted_saga)
         self._trusted_last_contact_s: Optional[float] = None
         self._contact_provider: Optional[Callable[[], Optional[float]]] = None
         self._seen_lease_nonces: Set[str] = set()
@@ -877,9 +881,10 @@ class UniversalDomainEngine:
         pending_lease_expires_at: Optional[float] = None,
         pending_replay_session: Optional[str] = None,
         pending_replay_seq: Optional[int] = None,
+        pending_trusted_contact: Optional[float] = None,
         expected_version: Optional[int] = None,
     ) -> None:
-        """Commit staged domain state, FSM transition, single-use lease nonce, and SEC-2 replay seq only after all gates succeed."""
+        """Commit external persistence first, then atomically publish state/FSM with rollback on failure."""
         with self._lock:
             if expected_version is not None and self._state_version != expected_version:
                 raise RuntimeError(f"concurrent_state_conflict:{expected_version}!={self._state_version}")
@@ -888,24 +893,65 @@ class UniversalDomainEngine:
                 if not fsm_chk.get("allowed"):
                     raise RuntimeError(f"fsm_commit_rejected:{fsm_chk.get('reason')}")
             if pending_replay_seq is not None and pending_replay_session:
+                pk_res = self._replay_guard.peek(pending_replay_session, int(pending_replay_seq))
+                if not pk_res.get("ok"):
+                    raise RuntimeError(f"replay_commit_rejected:{pk_res.get('reason')}")
+
+            # Persist external durable registries before mutating in-memory state
+            if pending_lease_nonce and self._lease_registry is not None:
+                self._lease_registry.record_nonce(
+                    pending_lease_nonce,
+                    issued_at_s=pending_lease_issued_at,
+                    expires_at_s=pending_lease_expires_at,
+                    now_s=now_val,
+                )
+            if pending_replay_seq is not None and pending_replay_session:
                 rep_res = self._replay_guard.check_and_record(pending_replay_session, int(pending_replay_seq))
                 if not rep_res.get("ok"):
                     raise RuntimeError(f"replay_commit_rejected:{rep_res.get('reason')}")
-            self.state_store = staged_state
-            self._state_version += 1
-            if self.fsm is not None and pending_fsm_event is not None:
-                self.fsm.commit_transition(pending_fsm_event, now_s=now_val)
-            if pending_lease_nonce:
-                self._seen_lease_nonces.add(pending_lease_nonce)
-                if self._lease_registry is not None:
-                    self._lease_registry.record_nonce(
-                        pending_lease_nonce,
-                        issued_at_s=pending_lease_issued_at,
-                        expires_at_s=pending_lease_expires_at,
-                        now_s=now_val,
-                    )
 
-    def _record(self, action: str, args: Mapping[str, Any], verdict: EnvelopeVerdict) -> EnvelopeVerdict:
+            # Publish in-memory state atomically with snapshot rollback if any mutation raises
+            prev_state = self.state_store
+            prev_ver = self._state_version
+            prev_contact = self._trusted_last_contact_s
+            prev_fsm_snap = (
+                (self.fsm.state, self.fsm.entered_at_s, len(self.fsm.history))
+                if self.fsm is not None
+                else None
+            )
+            nonce_added = False
+            try:
+                self.state_store = staged_state
+                self._state_version += 1
+                if self.fsm is not None and pending_fsm_event is not None:
+                    self.fsm.commit_transition(pending_fsm_event, now_s=now_val)
+                if pending_lease_nonce and pending_lease_nonce not in self._seen_lease_nonces:
+                    self._seen_lease_nonces.add(pending_lease_nonce)
+                    nonce_added = True
+                if pending_trusted_contact is not None and (
+                    self._trusted_last_contact_s is None or pending_trusted_contact > self._trusted_last_contact_s
+                ):
+                    self._trusted_last_contact_s = pending_trusted_contact
+            except Exception:
+                self.state_store = prev_state
+                self._state_version = prev_ver
+                self._trusted_last_contact_s = prev_contact
+                if nonce_added and pending_lease_nonce:
+                    self._seen_lease_nonces.discard(pending_lease_nonce)
+                if self.fsm is not None and prev_fsm_snap is not None:
+                    self.fsm.state, self.fsm.entered_at_s, hist_len = prev_fsm_snap
+                    del self.fsm.history[hist_len:]
+                raise
+
+    def _record(
+        self,
+        action: str,
+        args: Mapping[str, Any],
+        verdict: EnvelopeVerdict,
+        *,
+        phase: str = "DENIED",
+        decision_id: Optional[str] = None,
+    ) -> EnvelopeVerdict:
         with self._lock:
             self._tick += 1
             tick = self._tick
@@ -915,16 +961,23 @@ class UniversalDomainEngine:
                 for k, v in args.items()
                 if isinstance(v, (bool, str, int, float)) and not (isinstance(v, float) and not math.isfinite(v))
             }
+            state_meta: Dict[str, Any] = {
+                "domain": self.domain,
+                "tool": str(action),
+                "phase": str(phase),
+            }
+            if decision_id is not None:
+                state_meta["decision_id"] = str(decision_id)
             self.recorder.record(
                 tick=tick,
                 timestamp_ns=time.time_ns(),
-                state={"domain": self.domain, "tool": str(action)},
+                state=state_meta,
                 u_nominal=safe_nom,
                 u_filtered=verdict.filtered if verdict.filtered is not None else {},
                 min_barrier_slack=safe_slack,
                 aci_q_hat=0.0,
                 token_id=None,
-                status=f"{self.domain}:{verdict.action}:{verdict.reason}",
+                status=f"{self.domain}:{phase}:{verdict.action}:{verdict.reason}",
             )
             return verdict
 
@@ -944,9 +997,14 @@ class UniversalDomainEngine:
         """Non-mutating PREPARE phase returning staged commit callback for atomic orchestration."""
         now_val = float(time.time() if now_s is None else now_s)
         arg_dict = dict(args or {})
+        decision_id = uuid.uuid4().hex[:16]
 
         def _deny(verdict: EnvelopeVerdict) -> PreparedDomainEvaluation:
-            return PreparedDomainEvaluation(verdict=self._record(tool_name, arg_dict, verdict), allowed=False, commit=lambda: None)
+            return PreparedDomainEvaluation(
+                verdict=self._record(tool_name, arg_dict, verdict, phase="DENIED", decision_id=decision_id),
+                allowed=False,
+                commit=lambda: None,
+            )
 
         # 0. Explicit tool_prefix verification even when invoked directly or with forced domain
         if self.spec.enforce_tool_prefixes and self.spec.tool_prefixes:
@@ -1009,9 +1067,19 @@ class UniversalDomainEngine:
                 pending_replay_session = replay_sid
                 pending_replay_seq = int(sec2_res["seq_no"])
 
-        # 0d. SEC-1: IFC untrusted provenance -> domain actuation guard (unless declassified by M-of-N quorum)
+        # 0d. SEC-1: IFC untrusted provenance -> domain actuation guard (merges trusted_context & caller taints)
+        merged_taints: List[Any] = []
+        has_taint_field = False
+        if isinstance(trusted_context, Mapping) and "ifc_taints" in trusted_context:
+            t_trusted = trusted_context.get("ifc_taints")
+            if t_trusted is not None and not isinstance(t_trusted, (str, bytes)):
+                has_taint_field = True
+                merged_taints.extend(t_trusted)
         raw_taints = arg_dict.get("ifc_taints")
         if raw_taints is not None and not isinstance(raw_taints, (str, bytes)):
+            has_taint_field = True
+            merged_taints.extend(raw_taints)
+        if has_taint_field:
             act_hash = ActionIntentBinder.compute_action_hash(
                 session_id=bind_sid,
                 domain=self.domain,
@@ -1020,7 +1088,7 @@ class UniversalDomainEngine:
                 seq_no=pending_replay_seq,
             )
             ifc_res = IFCDomainActuationGuard.evaluate(
-                raw_taints,
+                merged_taints,
                 domain=self.domain,
                 action_hash=act_hash,
                 human_ticket=human_ticket,
@@ -1032,9 +1100,19 @@ class UniversalDomainEngine:
 
         # 1. Age-of-Information (AoI) telemetry freshness gate
         obs_at = arg_dict.get("observed_at_s")
+        obs_at_f: Optional[float] = None
+        if obs_at is not None:
+            if isinstance(obs_at, bool):
+                return _deny(EnvelopeVerdict(self.domain, False, "deny", "invalid_observed_at_s"))
+            try:
+                obs_at_f = float(obs_at)
+            except (ValueError, TypeError):
+                return _deny(EnvelopeVerdict(self.domain, False, "deny", "invalid_observed_at_s"))
+            if not math.isfinite(obs_at_f):
+                return _deny(EnvelopeVerdict(self.domain, False, "deny", "invalid_observed_at_s"))
         fresh = verify_sensor_freshness(
             self.domain,
-            observed_at_s=float(obs_at) if obs_at is not None else None,
+            observed_at_s=obs_at_f,
             max_age_ms=self.max_age_s * 1000.0,
             now_s=now_val,
         )
@@ -1043,15 +1121,26 @@ class UniversalDomainEngine:
 
         # 2. Mandatory Saga registration gate
         if self.spec.require_saga:
-            saga_ok = bool(arg_dict.get("saga_registered", False)) or bool(str(arg_dict.get("saga_id") or "").strip())
-            if not saga_ok:
-                return _deny(EnvelopeVerdict(self.domain, False, "deny", "saga_registration_required"))
+            saga_id_str = str(arg_dict.get("saga_id") or "").strip()
+            if self._saga_verifier is not None:
+                if not saga_id_str or not bool(self._saga_verifier(saga_id_str, self.domain)):
+                    return _deny(EnvelopeVerdict(self.domain, False, "deny", "unverified_saga_authorization"))
+            elif isinstance(trusted_context, Mapping) and "saga_authorized" in trusted_context:
+                if not saga_id_str or not bool(trusted_context.get("saga_authorized")):
+                    return _deny(EnvelopeVerdict(self.domain, False, "deny", "unverified_saga_authorization"))
+            elif self._require_trusted_saga:
+                return _deny(EnvelopeVerdict(self.domain, False, "deny", "unverified_saga_authorization"))
+            else:
+                saga_ok = bool(arg_dict.get("saga_registered", False)) or bool(saga_id_str)
+                if not saga_ok:
+                    return _deny(EnvelopeVerdict(self.domain, False, "deny", "saga_registration_required"))
 
         # 3. Unconditional Disconnected Autonomy Lease verification (persistent replay registry + trusted heartbeat)
         lease = offline_lease or self.spec.default_offline_lease
         scale = 1.0
         lease_mode = "NOMINAL"
         pending_lease_nonce: Optional[str] = None
+        pending_trusted_contact: Optional[float] = None
         if lease is not None:
             if self._lease_root_secret is not None and (offline_lease is not None or bool(lease.signature)):
                 v_lease = verify_offline_lease(
@@ -1086,7 +1175,7 @@ class UniversalDomainEngine:
             elif self._require_trusted_contact:
                 return _deny(EnvelopeVerdict(self.domain, False, "deny", "missing_trusted_contact_heartbeat"))
             else:
-                self._trusted_last_contact_s = now_val
+                pending_trusted_contact = now_val
                 trusted_elapsed = 0.0
 
             reported = arg_dict.get("offline_elapsed_s")
@@ -1168,7 +1257,7 @@ class UniversalDomainEngine:
                 return _deny(custom_verdict)
 
         def _make_allow(verdict: EnvelopeVerdict) -> PreparedDomainEvaluation:
-            recorded = self._record(tool_name, arg_dict, verdict)
+            recorded = self._record(tool_name, arg_dict, verdict, phase="PREPARED", decision_id=decision_id)
             l_iss = float(lease.issued_at_s) if lease is not None else 0.0
             l_exp = lease.expires_at_s if lease is not None else None
             committed_flag = [False]
@@ -1177,18 +1266,30 @@ class UniversalDomainEngine:
                 with self._lock:
                     if committed_flag[0]:
                         raise RuntimeError("prepared_evaluation_already_committed")
-                    self._commit_staged(
-                        staged_state,
-                        pending_fsm_event,
-                        now_val,
-                        pending_lease_nonce,
-                        l_iss,
-                        l_exp,
-                        pending_replay_session,
-                        pending_replay_seq,
-                        expected_version=base_version,
-                    )
+                    try:
+                        self._commit_staged(
+                            staged_state,
+                            pending_fsm_event,
+                            now_val,
+                            pending_lease_nonce,
+                            l_iss,
+                            l_exp,
+                            pending_replay_session,
+                            pending_replay_seq,
+                            pending_trusted_contact=pending_trusted_contact,
+                            expected_version=base_version,
+                        )
+                    except Exception as exc:
+                        self._record(
+                            tool_name,
+                            arg_dict,
+                            EnvelopeVerdict(self.domain, False, "deny", f"commit_aborted:{exc}"),
+                            phase="ABORTED",
+                            decision_id=decision_id,
+                        )
+                        raise
                     committed_flag[0] = True
+                    self._record(tool_name, arg_dict, verdict, phase="COMMITTED", decision_id=decision_id)
 
             return PreparedDomainEvaluation(
                 verdict=recorded,

@@ -184,6 +184,30 @@ def detect_domain_for_tool(tool_name: str, args: Optional[Mapping[str, Any]] = N
     return None
 
 
+CRITICAL_PHYSICAL_DOMAINS: frozenset[str] = frozenset(
+    {
+        "medical",
+        "aerial",
+        "plc",
+        "mobility",
+        "water",
+        "process_sis",
+        "clinical",
+        "space",
+        "maritime_aviation",
+        "mining_geotech",
+        "emergency_response",
+        "nuclear_fusion",
+        "rail_signaling",
+        "datacenter_cooling",
+        "additive_manufacturing",
+        "subsea_rov",
+        "semiconductor_fab",
+        "rehab_exoskeleton",
+    }
+)
+
+
 class DomainEnvelopeGateway:
     """Stateful gateway evaluating, configuring, persisting, and projecting across all 30 domains."""
 
@@ -192,11 +216,14 @@ class DomainEnvelopeGateway:
         *,
         domain_mode: str = "auto",
         strict_freshness: bool = False,
+        strict_freshness_domains: Optional[Sequence[str]] = None,
         state_provider: Optional[Callable[[str, str, Mapping[str, Any]], Mapping[str, Any]]] = None,
         domain_config: Optional[Mapping[str, Any]] = None,
         replay_guard: Optional[ReplayWindowGuard] = None,
         require_replay_guard: bool = False,
         fail_closed_on_unknown: bool = False,
+        saga_verifier: Optional[Callable[[str, str], bool]] = None,
+        require_trusted_saga: bool = False,
     ) -> None:
         mode = str(domain_mode or "auto").strip().lower()
         self.domain_mode = mode if mode in SUPPORTED_DOMAIN_MODES else "auto"
@@ -205,7 +232,15 @@ class DomainEnvelopeGateway:
         self.replay_guard: ReplayWindowGuard = replay_guard if replay_guard is not None else ReplayWindowGuard()
         self.require_replay_guard: bool = bool(require_replay_guard)
         self.fail_closed_on_unknown: bool = bool(fail_closed_on_unknown)
+        self._saga_verifier: Optional[Callable[[str, str], bool]] = saga_verifier
+        self._require_trusted_saga: bool = bool(require_trusted_saga)
         cfg = dict(domain_config or {})
+        self._strict_freshness_domains: set[str] = {
+            str(d).strip().lower() for d in (strict_freshness_domains or ()) if str(d).strip()
+        }
+        for dom_k, dom_v in cfg.items():
+            if isinstance(dom_v, Mapping) and bool(dom_v.get("strict_freshness", False)):
+                self._strict_freshness_domains.add(str(dom_k).strip().lower())
 
         def _kw(k: str) -> Dict[str, Any]:
             v = cfg.get(k)
@@ -242,6 +277,10 @@ class DomainEnvelopeGateway:
                 eng._replay_guard = self.replay_guard
                 if self.require_replay_guard:
                     eng._require_replay_guard = True
+                if self._saga_verifier is not None:
+                    eng._saga_verifier = self._saga_verifier
+                if self._require_trusted_saga:
+                    eng._require_trusted_saga = True
 
     def register_domain_spec(self, spec: Any, *, allow_prefix_override: bool = False) -> None:
         """Mount a declarative `DomainExtensionSpec` cartridge onto this gateway at runtime."""
@@ -268,6 +307,8 @@ class DomainEnvelopeGateway:
             spec,
             replay_guard=self.replay_guard,
             require_replay_guard=True if self.require_replay_guard else None,
+            saga_verifier=self._saga_verifier,
+            require_trusted_saga=self._require_trusted_saga,
         )
         self._custom_prefix_map[dom_key] = new_prefixes
 
@@ -414,8 +455,48 @@ class DomainEnvelopeGateway:
                 arg_dict.update(ext_state)
 
         now_val = float(time.time() if now_s is None else now_s)
-        obs_at = arg_dict.get("observed_at_s") if self.strict_freshness else arg_dict.get("observed_at_s", now_val)
-        obs_f = float(obs_at) if obs_at is not None else None
+        eff_strict_fresh = self.strict_freshness or (domain in self._strict_freshness_domains)
+        obs_at = arg_dict.get("observed_at_s") if eff_strict_fresh else arg_dict.get("observed_at_s", now_val)
+        obs_f: Optional[float] = None
+        if obs_at is not None:
+            if isinstance(obs_at, bool):
+                rej_num = EnvelopeVerdict(domain, False, "deny", "invalid_numeric_argument:observed_at_s_bool")
+                return {
+                    "matched": True,
+                    "domain": domain,
+                    "allowed": False,
+                    "action": rej_num.action,
+                    "outcome": _outcome_for_verdict(rej_num.action, False),
+                    "reason": rej_num.reason,
+                    "updated_args": None,
+                    "verdict": rej_num.to_dict(),
+                }
+            try:
+                obs_f = float(obs_at)
+            except (ValueError, TypeError) as exc:
+                rej_num = EnvelopeVerdict(domain, False, "deny", f"invalid_numeric_argument:{exc}")
+                return {
+                    "matched": True,
+                    "domain": domain,
+                    "allowed": False,
+                    "action": rej_num.action,
+                    "outcome": _outcome_for_verdict(rej_num.action, False),
+                    "reason": rej_num.reason,
+                    "updated_args": None,
+                    "verdict": rej_num.to_dict(),
+                }
+            if not math.isfinite(obs_f):
+                rej_num = EnvelopeVerdict(domain, False, "deny", "invalid_numeric_argument:non_finite_observed_at_s")
+                return {
+                    "matched": True,
+                    "domain": domain,
+                    "allowed": False,
+                    "action": rej_num.action,
+                    "outcome": _outcome_for_verdict(rej_num.action, False),
+                    "reason": rej_num.reason,
+                    "updated_args": None,
+                    "verdict": rej_num.to_dict(),
+                }
         env = self.envelopes[domain]
         updated = dict(arg_dict)
         verdict: EnvelopeVerdict
@@ -502,7 +583,70 @@ class DomainEnvelopeGateway:
                     prep.commit()
             if verdict.action == "project" and isinstance(verdict.filtered, Mapping):
                 updated.update(verdict.filtered)
-        elif domain == "energy":
+        else:
+            try:
+                verdict, updated = self._eval_legacy_envelope(
+                    domain,
+                    tool_name,
+                    env,
+                    arg_dict,
+                    updated,
+                    obs_f=obs_f,
+                    now_val=now_val,
+                    strict_fresh=eff_strict_fresh,
+                )
+            except (ValueError, TypeError) as exc:
+                rej_num = EnvelopeVerdict(domain, False, "deny", f"invalid_numeric_argument:{exc}")
+                return {
+                    "matched": True,
+                    "domain": domain,
+                    "allowed": False,
+                    "action": rej_num.action,
+                    "outcome": _outcome_for_verdict(rej_num.action, False),
+                    "reason": rej_num.reason,
+                    "updated_args": None,
+                    "verdict": rej_num.to_dict(),
+                }
+
+        if verdict.allowed and sec2_res.get("seq_no") is not None:
+            rec_r = self.replay_guard.check_and_record(replay_sid, int(sec2_res["seq_no"]))
+            if not rec_r.get("ok"):
+                rej = EnvelopeVerdict(domain, False, "deny", str(rec_r.get("reason") or "replay_rejected"))
+                return {
+                    "matched": True,
+                    "domain": domain,
+                    "allowed": False,
+                    "action": rej.action,
+                    "outcome": _outcome_for_verdict(rej.action, False),
+                    "reason": rej.reason,
+                    "updated_args": None,
+                    "verdict": rej.to_dict(),
+                }
+
+        return {
+            "matched": True,
+            "domain": domain,
+            "allowed": bool(verdict.allowed),
+            "action": verdict.action,
+            "outcome": _outcome_for_verdict(verdict.action, bool(verdict.allowed)),
+            "reason": verdict.reason,
+            "updated_args": updated if verdict.action == "project" else None,
+            "verdict": verdict.to_dict(),
+        }
+
+    def _eval_legacy_envelope(
+        self,
+        domain: str,
+        tool_name: str,
+        env: Any,
+        arg_dict: Dict[str, Any],
+        updated: Dict[str, Any],
+        *,
+        obs_f: Optional[float],
+        now_val: float,
+        strict_fresh: bool,
+    ) -> Tuple[EnvelopeVerdict, Dict[str, Any]]:
+        if domain == "energy":
             verdict = env.evaluate(
                 power_kw=float(arg_dict.get("power_kw", 0.0)),
                 chiller_kw=float(arg_dict.get("chiller_kw", 50.0)),
@@ -521,7 +665,7 @@ class DomainEnvelopeGateway:
                 updated["chiller_kw"] = round(float(verdict.filtered[1]), 6)
         elif domain == "sre":
             h_def = sha256_text(str(arg_dict.get("namespace") or "default"))
-            if self.strict_freshness:
+            if strict_fresh:
                 exp_h = str(arg_dict.get("expected_state_sha256") or "")
                 act_h = str(arg_dict.get("actual_state_sha256") or "__missing__")
             else:
@@ -560,7 +704,7 @@ class DomainEnvelopeGateway:
                 updated[key] = [round(float(x), 6) for x in verdict.filtered]
         elif domain == "browser":
             dom_txt = str(arg_dict.get("dom_text") or "")
-            if self.strict_freshness:
+            if strict_fresh:
                 exp_hash = str(arg_dict.get("expected_dom_sha256") or "__missing__")
             else:
                 exp_hash = str(arg_dict.get("expected_dom_sha256") or sha256_text(dom_txt))
@@ -809,32 +953,7 @@ class DomainEnvelopeGateway:
             )
             if verdict.action == "project" and isinstance(verdict.filtered, list) and verdict.filtered:
                 updated["tx_power_dbm"] = round(float(verdict.filtered[0]), 6)
-
-        if verdict.allowed and sec2_res.get("seq_no") is not None:
-            rec_r = self.replay_guard.check_and_record(replay_sid, int(sec2_res["seq_no"]))
-            if not rec_r.get("ok"):
-                rej = EnvelopeVerdict(domain, False, "deny", str(rec_r.get("reason") or "replay_rejected"))
-                return {
-                    "matched": True,
-                    "domain": domain,
-                    "allowed": False,
-                    "action": rej.action,
-                    "outcome": _outcome_for_verdict(rej.action, False),
-                    "reason": rej.reason,
-                    "updated_args": None,
-                    "verdict": rej.to_dict(),
-                }
-
-        return {
-            "matched": True,
-            "domain": domain,
-            "allowed": bool(verdict.allowed),
-            "action": verdict.action,
-            "outcome": _outcome_for_verdict(verdict.action, bool(verdict.allowed)),
-            "reason": verdict.reason,
-            "updated_args": updated if verdict.action == "project" else None,
-            "verdict": verdict.to_dict(),
-        }
+        return verdict, updated
 
     def _eval_specific_domain(
         self,

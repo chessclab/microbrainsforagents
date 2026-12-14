@@ -935,7 +935,8 @@ def evaluate_hook_payload(
         if isinstance(dv, dict) and dv.get("matched"):
             domain_verdict = dv
             if not dv.get("allowed"):
-                dv_dec = str(dv.get("decision") or "deny").lower()
+                dv_act = str(dv.get("action") or dv.get("decision") or "deny").strip().lower()
+                dv_dec = "escalate" if dv_act == "escalate" else "deny"
                 if dv_dec in {"deny", "escalate"} and (dec == "allow" or dv_dec == "deny"):
                     dec = dv_dec
                     verdict["decision"] = dv_dec
@@ -950,6 +951,13 @@ def evaluate_hook_payload(
                 verdict["layer"] = 1
             if isinstance(dv.get("updated_args"), dict):
                 hv_updated_domain_args = dict(dv["updated_args"])
+        elif isinstance(dv, dict) and str(dv.get("outcome") or "").upper() == "DENY":
+            domain_verdict = dv
+            dec = "deny"
+            verdict["decision"] = "deny"
+            verdict["reason_code"] = f"domain_unknown_{dv.get('reason') or 'fail_closed'}"
+            verdict["label"] = str(dv.get("reason") or "Unknown domain denied (fail-closed).")
+            verdict["layer"] = 1
     if not use_hypervisor and has_cap_token and not shadow_mode:
         from .core.capability_enforcer import enforce_capability_for_hook
         from .core.capability_tokens import resolve_capability_root_secret

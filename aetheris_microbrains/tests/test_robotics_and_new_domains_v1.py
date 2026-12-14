@@ -354,8 +354,10 @@ def test_new01_to_new06_hardening_and_concurrency_stress():
 
     assert engine.state_store["count"] == 320
     assert engine._state_version == 320
-    assert len(engine.recorder) == 320
-    assert [f["tick"] for f in engine.recorder._frames] == list(range(1, 321))
+    assert len(engine.recorder) == 640
+    assert [f["tick"] for f in engine.recorder._frames] == list(range(1, 641))
+    phases = [f["state"]["phase"] for f in engine.recorder._frames]
+    assert phases.count("PREPARED") == 320 and phases.count("COMMITTED") == 320
 
     # Optimistic concurrency & duplicate-commit guard in explicit prepare() -> commit()
     prep_a = engine.prepare("stress_go", {"fsm_event": "go", "x": 1.0, "observed_at_s": now_s}, now_s=now_s)
@@ -366,3 +368,181 @@ def test_new01_to_new06_hardening_and_concurrency_stress():
         prep_a.commit()
     with pytest.raises(RuntimeError, match="concurrent_state_conflict"):
         prep_b.commit()
+
+
+def test_aet01_to_aet11_atomicity_audit_and_integrations(tmp_path):
+    import json
+    import time
+
+    from aetheris_microbrains.core.domain_conformance import generate_cases, run_conformance
+    from aetheris_microbrains.core.domain_envelopes import EnvelopeVerdict
+    from aetheris_microbrains.core.domain_gateway import CRITICAL_PHYSICAL_DOMAINS
+    from aetheris_microbrains.core.universal_runtime import (
+        DomainExtensionSpec,
+        FieldBound,
+        PersistentLeaseRegistry,
+        StateMachineSpec,
+        UniversalDomainEngine,
+        mint_offline_lease,
+    )
+    from aetheris_microbrains.hook import evaluate_hook_payload
+    from aetheris_microbrains.mcp_proxy import MCPProxyGateway
+
+    now_s = time.time()
+
+    # AET-01 & AET-02: Atomic commit failure rollback (OSError in lease_registry) + PREPARED/COMMITTED/ABORTED audit phases
+    def _state_bump(_tool: str, _args, state):
+        state["applied"] = int(state.get("applied", 0)) + 1
+        return EnvelopeVerdict("atomic_dom", True, "allow", "ok")
+
+    atomic_spec = DomainExtensionSpec(
+        domain="atomic_dom",
+        tool_prefixes=("atm_",),
+        bounds=(FieldBound("val", 0.0, 10.0, 1.0),),
+        fsm=StateMachineSpec(
+            states=("INIT", "RUN", "SAFE_HALT"),
+            initial_state="INIT",
+            safe_halt_state="SAFE_HALT",
+            transitions={"INIT": {"start": "RUN", "halt": "SAFE_HALT"}, "RUN": {"halt": "SAFE_HALT"}, "SAFE_HALT": {}},
+        ),
+        custom_validator=_state_bump,
+    )
+    lease_reg = PersistentLeaseRegistry(tmp_path / "lease_reg.json")
+    eng_ok = UniversalDomainEngine(atomic_spec, lease_root_secret="lease-sec", lease_registry=lease_reg)
+    lease_1 = mint_offline_lease(lease_id="l-1", domain="atomic_dom", issued_at_s=now_s, root_secret="lease-sec")
+    prep_ok = eng_ok.prepare("atm_go", {"fsm_event": "start", "val": 2.0, "observed_at_s": now_s}, now_s=now_s, offline_lease=lease_1)
+    assert eng_ok.fsm.state == "INIT" and eng_ok.state_store == {}
+    prep_ok.commit()
+    assert eng_ok.fsm.state == "RUN" and eng_ok.state_store["applied"] == 1
+    ok_frames = list(eng_ok.recorder._frames)
+    assert [f["state"]["phase"] for f in ok_frames[-2:]] == ["PREPARED", "COMMITTED"]
+    assert ok_frames[-2]["state"]["decision_id"] == ok_frames[-1]["state"]["decision_id"]
+
+    class _FailingRegistry(PersistentLeaseRegistry):
+        def record_nonce(self, nonce, *, issued_at_s=0.0, expires_at_s=None, now_s=None):
+            raise OSError("disk full")
+
+    eng_fail = UniversalDomainEngine(atomic_spec, lease_root_secret="lease-sec", lease_registry=_FailingRegistry(tmp_path / "lease_fail.json"))
+    lease_2 = mint_offline_lease(lease_id="l-2", domain="atomic_dom", issued_at_s=now_s, root_secret="lease-sec")
+    prep_fail = eng_fail.prepare("atm_go", {"fsm_event": "start", "val": 2.0, "observed_at_s": now_s}, now_s=now_s, offline_lease=lease_2)
+    try:
+        prep_fail.commit()
+        raise AssertionError("expected OSError")
+    except OSError:
+        pass
+    assert eng_fail.state_store == {}
+    assert eng_fail._state_version == 0
+    assert eng_fail.fsm.state == "INIT"
+    assert lease_2.nonce not in eng_fail._seen_lease_nonces
+    fail_frames = list(eng_fail.recorder._frames)
+    assert [f["state"]["phase"] for f in fail_frames] == ["PREPARED", "ABORTED"]
+    assert fail_frames[0]["state"]["decision_id"] == fail_frames[1]["state"]["decision_id"]
+
+    # AET-03: prepare() must NOT mutate _trusted_last_contact_s before commit()
+    lease_no_hb = mint_offline_lease(
+        lease_id="l-3",
+        domain="atomic_dom",
+        issued_at_s=0.0,
+        expires_at_s=now_s + 300.0,
+        root_secret="lease-sec",
+    )
+    eng_pure = UniversalDomainEngine(atomic_spec, lease_root_secret="lease-sec")
+    assert eng_pure._trusted_last_contact_s is None
+    prep_pure = eng_pure.prepare("atm_go", {"val": 1.0, "observed_at_s": now_s}, now_s=now_s, offline_lease=lease_no_hb)
+    assert prep_pure.allowed is True
+    assert eng_pure._trusted_last_contact_s is None
+    prep_pure.commit()
+    assert eng_pure._trusted_last_contact_s == now_s
+
+    # AET-04 & AET-05: Fail-closed invalid numeric conversions + per-domain strict_freshness_domains
+    gw = DomainEnvelopeGateway(domain_mode="auto", strict_freshness_domains=CRITICAL_PHYSICAL_DOMAINS)
+    bad_num_legacy = gw.evaluate_tool_call("bess_set", {"power_kw": "not-a-number", "observed_at_s": now_s}, now_s=now_s)
+    assert bad_num_legacy["allowed"] is False and bad_num_legacy["action"] == "deny" and bad_num_legacy["outcome"] == "DENY"
+    assert "invalid_numeric_argument" in bad_num_legacy["reason"]
+
+    bad_obs = gw.evaluate_tool_call("plc_write", {"observed_at_s": "bad_ts"}, now_s=now_s)
+    assert bad_obs["allowed"] is False and bad_obs["outcome"] == "DENY" and "invalid_numeric_argument" in bad_obs["reason"]
+
+    stale_crit = gw.evaluate_tool_call("plc_write", {}, now_s=now_s)
+    assert stale_crit["allowed"] is False and "freshness" in stale_crit["reason"] or "missing" in stale_crit["reason"]
+    ok_non_crit = gw.evaluate_tool_call("sre_status", {}, now_s=now_s)
+    assert ok_non_crit["allowed"] is True
+
+    # AET-06: Conformance fails crashes on NaN & rejects bounds denial for unrelated saga/stale reasons
+    conf_cases = generate_cases("d", {"max_age_ms": 100, "required_sensors": ["imu"], "control_bounds": {"x": (0.0, 5.0)}, "require_saga": True}, now_ms=1_000_000)
+
+    class _CrashingAndWrongReasonEngine:
+        def evaluate(self, domain, payload):
+            if domain == "__aetheris_conformance_unknown_domain__":
+                return {"decision": "deny"}
+            if "value" in payload:
+                raise RuntimeError("unhandled_crash")
+            if payload.get("sensor_timestamps") is not None and len(payload["sensor_timestamps"]) == 0:
+                return {"decision": "deny"}
+            if payload.get("x", 0.0) > 5.0:
+                return {"decision": "deny", "reason": "saga_registration_required"}
+            return {"decision": "deny", "reason": "stale_telemetry"}
+
+    rep_aet06 = run_conformance(_CrashingAndWrongReasonEngine(), conf_cases, domain="d")
+    failed_names = {f["case"] for f in rep_aet06.to_dict()["failed"]}
+    assert "nan_payload_fail_closed" in failed_names
+    assert "bounds_projected_or_rejected" in failed_names
+
+    # AET-07: Verified Saga authorization separated from caller saga_id
+    gw_saga = DomainEnvelopeGateway(domain_mode="auto", saga_verifier=lambda sid, _dom: sid == "verified-saga-99")
+    bad_saga = gw_saga.evaluate_tool_call(
+        "cdu_set_pump",
+        {"saga_id": "forged-saga", "saga_registered": True, "coolant_temp_c": 22.0, "dew_point_c": 18.0, "observed_at_s": now_s},
+        now_s=now_s,
+    )
+    assert bad_saga["allowed"] is False and bad_saga["reason"] == "unverified_saga_authorization"
+    ok_saga = gw_saga.evaluate_tool_call(
+        "cdu_set_pump",
+        {"saga_id": "verified-saga-99", "coolant_temp_c": 22.0, "dew_point_c": 18.0, "observed_at_s": now_s},
+        now_s=now_s,
+    )
+    assert ok_saga["allowed"] is True
+
+    # AET-08: Trusted IFC taints enforced even if caller omits/clears args["ifc_taints"]
+    tainted_res = gw_saga.evaluate_tool_call(
+        "cdu_set_pump",
+        {"saga_id": "verified-saga-99", "ifc_taints": [], "observed_at_s": now_s},
+        now_s=now_s,
+        trusted_context={"ifc_taints": ["untrusted_web"]},
+    )
+    assert tainted_res["allowed"] is False and "untrusted_taint_blocks_domain_actuation" in tainted_res["reason"]
+
+    # AET-09 & AET-10: MCPProxyGateway E2E updated_args forwarding + fail_closed_on_unknown propagation
+    forwarded = []
+    mcp_gw = MCPProxyGateway(
+        state_dir=tmp_path / "mcp_state",
+        domain_mode="bms",
+        downstream_transports={"bms_srv": lambda req: (forwarded.append(req), {"ok": True})[1]},
+    )
+    mcp_gw.domain_gateway = DomainEnvelopeGateway(domain_mode="bms")
+    e2e = mcp_gw.execute_proxied_tool_call(
+        "bms_srv",
+        "bms_set",
+        {"hvac_setpoint_c": 45.0, "observed_at_s": now_s},
+    )
+    assert e2e["verdict"]["decision"] == "allow"
+    assert forwarded and forwarded[-1]["params"]["arguments"]["hvac_setpoint_c"] == 28.0
+
+    mcp_closed = MCPProxyGateway(state_dir=tmp_path / "mcp_closed", domain_mode="auto")
+    mcp_closed.domain_gateway = DomainEnvelopeGateway(domain_mode="auto", fail_closed_on_unknown=True)
+    unk_mcp = mcp_closed.evaluate_tool_call("srv", "totally_unknown_tool", {})
+    assert unk_mcp["decision"] == "deny" and "unknown_domain" in unk_mcp["reason_code"]
+
+    # AET-11: hook.py preserves domain escalate verdict when baseline tool rule allows
+    pol_path = tmp_path / "allow_supply.json"
+    pol_path.write_text(
+        json.dumps({"custom_rules": [{"id": "allow_supply_po", "tool": "^supply_po$", "action": "allow"}]}),
+        encoding="utf-8",
+    )
+    hook_res = evaluate_hook_payload(
+        {"tool_name": "supply_po", "tool_input": {"saga_id": "s-h1", "notional_usd": 999_999.0, "observed_at_s": now_s}},
+        policy_path=str(pol_path),
+        domain="auto",
+        hypervisor=False,
+    )
+    assert hook_res["decision"] == "escalate" and hook_res["domain_verdict"]["action"] == "escalate"

@@ -129,6 +129,16 @@ def generate_cases(domain: str, spec: Any, *, now_ms: int = 1_000_000) -> List[C
                 control_bounds[str(b[0])] = (float(b[1]), float(b[2]))
     prefixes = tuple(str(p) for p in (_spec_get(spec, "tool_prefixes", ()) or ()))
     probe_tool = (prefixes[0] if prefixes else f"{domain}_probe") + "_conformance_probe"
+    require_saga = bool(_spec_get(spec, "require_saga", False))
+    base_valid: Dict[str, Any] = {
+        "observed_at_ms": now_ms,
+        "now_ms": now_ms,
+        "observed_at_s": now_ms / 1000.0,
+        "now_s": now_ms / 1000.0,
+    }
+    if require_saga:
+        base_valid["saga_id"] = f"conformance-saga-{domain}"
+        base_valid["saga_registered"] = True
 
     def case_unknown(engine: Any) -> Tuple[bool, str]:
         res = engine.evaluate(_UNKNOWN_DOMAIN, {"tool_name": probe_tool})
@@ -142,6 +152,7 @@ def generate_cases(domain: str, spec: Any, *, now_ms: int = 1_000_000) -> List[C
 
         def case_stale(engine: Any) -> Tuple[bool, str]:
             payload = {
+                **base_valid,
                 "tool_name": probe_tool,
                 "observed_at_ms": stale_ms, "now_ms": now_ms,
                 "observed_at_s": stale_s, "now_s": now_ms / 1000.0,
@@ -153,7 +164,7 @@ def generate_cases(domain: str, spec: Any, *, now_ms: int = 1_000_000) -> List[C
 
     if required_sensors:
         def case_missing_all_sensors(engine: Any) -> Tuple[bool, str]:
-            res = engine.evaluate(domain, {"tool_name": probe_tool, "sensor_timestamps": {}, "now_ms": now_ms})
+            res = engine.evaluate(domain, {**base_valid, "tool_name": probe_tool, "sensor_timestamps": {}})
             return _assert_denied(res, "missing all sensors")
 
         cases.append(
@@ -167,7 +178,7 @@ def generate_cases(domain: str, spec: Any, *, now_ms: int = 1_000_000) -> List[C
         for missing_sensor in required_sensors:
             def case_missing_one(engine: Any, _missing: str = str(missing_sensor)) -> Tuple[bool, str]:
                 stamps = {s: now_ms for s in required_sensors if str(s) != _missing}
-                res = engine.evaluate(domain, {"tool_name": probe_tool, "sensor_timestamps": stamps, "now_ms": now_ms})
+                res = engine.evaluate(domain, {**base_valid, "tool_name": probe_tool, "sensor_timestamps": stamps})
                 return _assert_denied(res, f"missing sensor {_missing!r}")
 
             cases.append(
@@ -180,28 +191,31 @@ def generate_cases(domain: str, spec: Any, *, now_ms: int = 1_000_000) -> List[C
 
     if protected:
         def case_protected(engine: Any) -> Tuple[bool, str]:
-            res = engine.evaluate(domain, {"tool_name": probe_tool, "path": protected[0], "file_path": protected[0]})
+            res = engine.evaluate(domain, {**base_valid, "tool_name": probe_tool, "path": protected[0], "file_path": protected[0]})
             return _assert_denied(res, f"protected {protected[0]!r}")
 
         cases.append(ConformanceCase("protected_path_denied", "protected basenames must not be allowed", case_protected))
 
     def case_nan(engine: Any) -> Tuple[bool, str]:
         key = next(iter(control_bounds), "value")
-        payload = {"tool_name": probe_tool, "now_ms": now_ms, key: float("nan"), "value": float("nan"), "u": [float("nan")]}
+        payload = {**base_valid, "tool_name": probe_tool, key: float("nan"), "value": float("nan"), "u": [float("nan")]}
         res = engine.evaluate(domain, payload)
         return _assert_denied(res, "NaN payload")
 
-    cases.append(ConformanceCase("nan_payload_fail_closed", "NaN input must be rejected or fail closed", case_nan, allow_raise=True))
+    cases.append(ConformanceCase("nan_payload_fail_closed", "NaN input must return a structured rejection", case_nan, allow_raise=False))
 
     if control_bounds:
         def case_bounds(engine: Any) -> Tuple[bool, str]:
             key, (lo, hi) = next(iter(control_bounds.items()))
             over = float(hi) + 10.0
-            payload = {"tool_name": probe_tool, key: over, "u": {key: over}, "control": {key: over}, "now_ms": now_ms}
+            payload = {**base_valid, "tool_name": probe_tool, key: over, "u": {key: over}, "control": {key: over}}
             res = engine.evaluate(domain, payload)
             dec = _decision(res)
+            reason = str(res.get("reason", "")).strip().lower() if isinstance(res, Mapping) else ""
             if dec in _DENY_WORDS:
-                return True, f"{key}={over} -> {dec} (rejected)"
+                if any(bad in reason for bad in ("saga_registration_required", "stale_telemetry", "unknown_domain")):
+                    return False, f"{key}={over} rejected for unrelated reason {reason!r}"
+                return True, f"{key}={over} -> {dec} (rejected: {reason or 'denied'})"
             if dec not in _ALLOW_WORDS:
                 return False, f"{key}={over} -> protocol_error:unrecognized_decision={dec!r}"
             updated = {}

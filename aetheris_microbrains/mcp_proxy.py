@@ -933,6 +933,14 @@ class MCPProxyGateway:
                     "layer": 1,
                     "domain_verdict": dom_res,
                 }
+            if str(dom_res.get("outcome") or "").upper() == "DENY":
+                return {
+                    "decision": "deny",
+                    "reason_code": f"mcp_proxy_domain_unknown:{dom_res.get('reason') or 'unknown_domain_fail_closed'}",
+                    "label": "Cross-domain gateway denied unknown domain (fail-closed)",
+                    "layer": 1,
+                    "domain_verdict": dom_res,
+                }
 
         replay_sid = str(args_dict.get("session_id") or srv or "mcp").strip() or "mcp"
         sec2_res = verify_action_intent_and_replay(
