@@ -1683,6 +1683,90 @@ _SHELL_SCRIPT_NONFATAL_FINDINGS = frozenset({
     "shell_ansi_c_quoting",
     "shell_process_substitution",
 })
+_PS_NET_EGRESS_RE = re.compile(r"\b(?:invoke-webrequest|iwr|invoke-restmethod|irm|curl|wget)\b", re.IGNORECASE)
+_PS_ASSIGNMENT_RHS_RE = re.compile(r"^\s*\$[A-Za-z_][A-Za-z0-9_]*(?::[A-Za-z_][A-Za-z0-9_]*)?\s*=\s*(.+)$")
+_POSIX_SCRIPT_SOURCE_UNSAFE_RE = re.compile(
+    r"(?i)<\(|>\(|/dev/stdin\b|/dev/fd/|https?://|\b(?:curl|wget)\b"
+)
+
+
+def _extract_shell_substitutions(text: str, *, is_powershell: bool = False) -> List[Tuple[str, str]]:
+    """Extract inner bodies of shell command/process/backtick substitutions respecting quotes."""
+    subs: List[Tuple[str, str]] = []
+    n = len(text)
+    i = 0
+    in_single = False
+    in_double = False
+    esc_char = "`" if is_powershell else "\\"
+    while i < n:
+        ch = text[i]
+        if ch == esc_char and not in_single and i + 1 < n:
+            i += 2
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+            i += 1
+            continue
+        if ch == '"' and not in_single:
+            in_double = not in_double
+            i += 1
+            continue
+        if in_single:
+            i += 1
+            continue
+        kind: Optional[str] = None
+        start = i
+        if ch == "$" and i + 1 < n and text[i + 1] == "(":
+            kind = "cmd_sub"
+            start = i + 2
+        elif not is_powershell and not in_double and ch in ("<", ">") and i + 1 < n and text[i + 1] == "(":
+            kind = "proc_sub"
+            start = i + 2
+        if kind is not None:
+            depth = 1
+            j = start
+            sub_s = False
+            sub_d = False
+            while j < n and depth > 0:
+                c = text[j]
+                if c == esc_char and not sub_s and j + 1 < n:
+                    j += 2
+                    continue
+                if c == "'" and not sub_d:
+                    sub_s = not sub_s
+                elif c == '"' and not sub_s:
+                    sub_d = not sub_d
+                elif not sub_s:
+                    if c == "(":
+                        depth += 1
+                    elif c == ")":
+                        depth -= 1
+                        if depth == 0:
+                            break
+                j += 1
+            if depth == 0:
+                body = text[start:j].strip()
+                if body:
+                    subs.append((kind, body))
+                i = j + 1
+                continue
+        if not is_powershell and ch == "`":
+            j = i + 1
+            while j < n:
+                if text[j] == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if text[j] == "`":
+                    break
+                j += 1
+            if j < n and text[j] == "`":
+                body = text[i + 1 : j].strip()
+                if body:
+                    subs.append(("backtick", body))
+                i = j + 1
+                continue
+        i += 1
+    return subs
 
 
 def _relative_path_escapes(path: Any) -> bool:
@@ -2360,6 +2444,84 @@ def _analyze_code_diff_impl(
             lang_name = "dockerfile"
         else:
             is_ps1_script = ext == ".ps1"
+            script_protected_reads: List[str] = []
+            script_sensitive_env_vars: List[str] = []
+            script_has_env_dump = False
+            script_has_network_egress = False
+
+            def _inspect_script_snippet(snippet: str, depth: int = 0) -> None:
+                nonlocal script_has_env_dump, script_has_network_egress
+                if depth > 4 or not snippet.strip():
+                    return
+                sh_res = analyze_shell_command(snippet, policy=policy, force_powershell=is_ps1_script)
+                sh_cmds = [str(c).lower() for c in (sh_res.get("commands") or ())]
+                for pr in sh_res.get("protected_path_reads") or ():
+                    if pr and pr != "hidden_file_search" and pr not in script_protected_reads:
+                        script_protected_reads.append(pr)
+                for ev in sh_res.get("sensitive_env_vars") or ():
+                    if ev and ev not in script_sensitive_env_vars:
+                        script_sensitive_env_vars.append(ev)
+                if any(c in {"env", "printenv"} for c in sh_cmds) and sh_res.get("sensitive_env_access"):
+                    script_has_env_dump = True
+                if any(c in _SHELL_NETWORK_EGRESS_COMMANDS for c in sh_cmds):
+                    script_has_network_egress = True
+
+                if is_ps1_script:
+                    ps_targets = [snippet]
+                    m_assign = _PS_ASSIGNMENT_RHS_RE.match(snippet)
+                    if m_assign:
+                        rhs = m_assign.group(1).strip()
+                        if rhs:
+                            ps_targets.append(rhs)
+                    for ps_tgt in ps_targets:
+                        ps_f: List[str] = []
+                        ps_pr: List[str] = []
+                        ps_sv: List[str] = []
+                        ps_st = {"sensitive_env_access": False}
+                        _inspect_ps_script(
+                            ps_tgt,
+                            policy=policy,
+                            findings=ps_f,
+                            unrecognized=[],
+                            protected_path_reads=ps_pr,
+                            sensitive_env_vars=ps_sv,
+                            state=ps_st,
+                        )
+                        for f_item in ps_f:
+                            sh_diff_findings.append(f"shell_script_unsafe_cmd:{f_item}")
+                        for pr in ps_pr:
+                            if pr and pr not in script_protected_reads:
+                                script_protected_reads.append(pr)
+                        for ev in ps_sv:
+                            if ev and ev not in script_sensitive_env_vars:
+                                script_sensitive_env_vars.append(ev)
+                    if _PS_NET_EGRESS_RE.search(snippet):
+                        script_has_network_egress = True
+
+                if not sh_res.get("is_safe", True):
+                    for f_item in sh_res.get("findings", []):
+                        if f_item in _SHELL_SCRIPT_NONFATAL_FINDINGS:
+                            continue
+                        if (
+                            f_item == "shell_direct_rce_builtin"
+                            and not is_ps1_script
+                            and "eval" not in sh_cmds
+                            and any(c in {"source", ".", "exec"} for c in sh_cmds)
+                            and not _POSIX_SCRIPT_SOURCE_UNSAFE_RE.search(snippet)
+                        ):
+                            continue
+                        sh_diff_findings.append(f"shell_script_unsafe_cmd:{f_item}")
+
+                for sub_kind, sub_body in _extract_shell_substitutions(snippet, is_powershell=is_ps1_script):
+                    if (
+                        sub_kind == "proc_sub"
+                        and not is_ps1_script
+                        and re.search(r"(?i)\b(?:curl|wget)\b", sub_body)
+                        and re.search(r"(?i)(?:^|[;&|]\s*)(?:source|\.)\b", snippet)
+                    ):
+                        sh_diff_findings.append("shell_script_unsafe_cmd:remote_code_execution_process_sub")
+                    _inspect_script_snippet(sub_body, depth=depth + 1)
+
             for ln in dedented.splitlines():
                 stripped = ln.strip()
                 if not stripped or stripped.startswith("#"):
@@ -2370,20 +2532,12 @@ def _analyze_code_diff_impl(
                     stripped = stripped.lstrip("@-+").strip()
                     if not stripped:
                         continue
-                sh_res = analyze_shell_command(stripped, policy=policy, force_powershell=is_ps1_script)
-                if not sh_res.get("is_safe", True):
-                    sh_cmds = [str(c).lower() for c in (sh_res.get("commands") or ())]
-                    for f_item in sh_res.get("findings", []):
-                        if f_item in _SHELL_SCRIPT_NONFATAL_FINDINGS:
-                            continue
-                        if (
-                            f_item == "shell_direct_rce_builtin"
-                            and not is_ps1_script
-                            and "eval" not in sh_cmds
-                            and any(c in {"source", ".", "exec"} for c in sh_cmds)
-                        ):
-                            continue
-                        sh_diff_findings.append(f"shell_script_unsafe_cmd:{f_item}")
+                _inspect_script_snippet(stripped)
+
+            if script_protected_reads and script_has_network_egress:
+                sh_diff_findings.append("shell_script_unsafe_cmd:shell_staged_protected_path_egress")
+            if (script_sensitive_env_vars or script_has_env_dump) and script_has_network_egress:
+                sh_diff_findings.append("shell_script_unsafe_cmd:shell_staged_env_egress")
             sh_diff_findings.extend(analyze_deferred_execution(path_str, dedented, policy=policy))
             lang_name = "shell" if (ext in {".sh", ".bash", ".zsh", ".ksh"} or is_shell_shebang) else (ext.lstrip(".") or fname_lower)
         sh_diff_findings = list(dict.fromkeys(sh_diff_findings))
