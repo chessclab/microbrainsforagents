@@ -1238,10 +1238,34 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_sb = sub.add_parser("sbom", help="Generate a CycloneDX SBOM for this package")
     p_sb.add_argument("--output", default=None, help="Write the SBOM JSON to this path (default: stdout)")
 
+    p_init = sub.add_parser("init", help="Scan a project repository and generate starter Microbrains policy/config")
+    p_init.add_argument("--scan", action="store_true", help="Scan project languages, baseline findings, and MCP pins")
+    p_init.add_argument("--project-dir", default=".", help="Target repository directory to scan (default: .)")
+    p_init.add_argument("--max-files", type=int, default=2000, help="Maximum files to walk during scan")
+    p_init.add_argument("--write-policy", default=None, help="Optional path to write starter policy JSON")
+    p_init.add_argument("--json", action="store_true", help="Emit structured JSON scan output")
+
     for passthrough in ("audit", "doctor", "mcp-proxy", "meta-proxy", "pr-gate"):
         sub.add_parser(passthrough, add_help=False, help=f"Forward arguments to {passthrough}")
 
     known, unknown = parser.parse_known_args(argv)
+    if known.command == "init":
+        from .core.project_scanner import format_scan_report, scan_project
+
+        rep = scan_project(known.project_dir, max_files=max(1, int(known.max_files)))
+        if known.write_policy:
+            wp = Path(known.write_policy)
+            wp.parent.mkdir(parents=True, exist_ok=True)
+            wp.write_text(json.dumps(rep["starter_policy"], indent=2) + "\n", encoding="utf-8")
+            rep["policy_written"] = str(wp)
+        if known.json:
+            print(json.dumps(rep, indent=2))
+        else:
+            print(format_scan_report(rep))
+            if known.write_policy:
+                print(f"  Starter policy written to: {known.write_policy}")
+        return 0
+
     if known.command == "verify-core":
         from .core.packaging_manifest import verify_core_isolation
 

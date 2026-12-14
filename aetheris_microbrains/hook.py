@@ -645,9 +645,11 @@ def _normalize_hook_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
 
 
 _EDIT_RECONSTRUCT_EXTS = {
-    ".py", ".json", ".sh", ".bash", ".zsh", ".ksh",
+    ".py", ".json", ".sh", ".bash", ".zsh", ".ksh", ".ps1",
     ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs",
     ".yaml", ".yml", ".toml", ".sql", ".go", ".rs",
+    ".c", ".cpp", ".cc", ".h", ".hpp",
+    ".dart", ".kt", ".kts", ".swift", ".cs", ".java",
     ".tf", ".tfvars", ".hcl", ".pth", ".dockerfile",
 }
 _EDIT_RECONSTRUCT_NAMES = {"makefile", "dockerfile", "gnumakefile", "justfile"}
@@ -727,7 +729,7 @@ def evaluate_hook_payload(
         ctx["project_dir"] = str(payload["cwd"])
     if file_content is not None:
         ctx["file_content"] = file_content
-    elif norm.get("edit_ops") and norm.get("path"):
+    elif (norm.get("edit_ops") or norm.get("diff") is not None) and norm.get("path"):
         target_p = str(norm["path"])
         p_obj = Path(target_p)
         if not p_obj.is_absolute() and payload.get("cwd"):

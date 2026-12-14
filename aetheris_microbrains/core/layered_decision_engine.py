@@ -23,6 +23,7 @@ Contract:
 from __future__ import annotations
 
 import ast
+import difflib
 import fnmatch
 from functools import lru_cache
 import hashlib
@@ -1676,311 +1677,15 @@ _NON_PYTHON_LANGUAGE_FILENAMES: Set[str] = {
 _NON_PYTHON_LANGUAGE_EXTS: Set[str] = {".gradle", ".nix", ".cmake"}
 _PYTHON_SOURCE_EXTS = frozenset({".py", ".pyi", ".pyw"})
 _PYTHON_AST_DIFF_EXTS = frozenset({".py", ".pyi", ".pyw", ".ipynb"})
-_SHELL_SCRIPT_NONFATAL_FINDINGS = frozenset({
-    "shell_command_substitution",
-    "shell_backtick_substitution",
-    "shell_parameter_expansion_obfuscation",
-    "shell_ansi_c_quoting",
-    "shell_process_substitution",
-})
-_PS_NET_EGRESS_RE = re.compile(r"\b(?:invoke-webrequest|iwr|invoke-restmethod|irm|curl|wget)\b", re.IGNORECASE)
-_PS_ASSIGNMENT_RHS_RE = re.compile(r"^\s*\$[A-Za-z_][A-Za-z0-9_]*(?::[A-Za-z_][A-Za-z0-9_]*)?\s*=\s*(.+)$")
-_POSIX_SCRIPT_SOURCE_UNSAFE_RE = re.compile(
-    r"(?i)<\(|>\(|/dev/stdin\b|/dev/fd/|https?://|\b(?:curl|wget)\b"
+from .script_analyzer import (
+    _SHELL_SCRIPT_NONFATAL_FINDINGS,
+    analyze_shell_script_content,
+    extract_seg_downloaded_targets as _extract_seg_downloaded_targets,
+    extract_shell_substitutions as _extract_shell_substitutions,
+    normalize_script_target_token as _normalize_script_target_token,
+    seg_executes_downloaded_target as _seg_executes_downloaded_target,
 )
 
-
-def _extract_shell_substitutions(text: str, *, is_powershell: bool = False) -> List[Tuple[str, str]]:
-    """Extract inner bodies of shell command/process/backtick substitutions respecting quotes."""
-    subs: List[Tuple[str, str]] = []
-    n = len(text)
-    i = 0
-    in_single = False
-    in_double = False
-    esc_char = "`" if is_powershell else "\\"
-    while i < n:
-        ch = text[i]
-        if ch == esc_char and not in_single and i + 1 < n:
-            i += 2
-            continue
-        if ch == "'" and not in_double:
-            in_single = not in_single
-            i += 1
-            continue
-        if ch == '"' and not in_single:
-            in_double = not in_double
-            i += 1
-            continue
-        if in_single:
-            i += 1
-            continue
-        kind: Optional[str] = None
-        start = i
-        if ch == "$" and i + 1 < n and text[i + 1] == "(":
-            kind = "cmd_sub"
-            start = i + 2
-        elif not is_powershell and not in_double and ch in ("<", ">") and i + 1 < n and text[i + 1] == "(":
-            kind = "proc_sub"
-            start = i + 2
-        if kind is not None:
-            depth = 1
-            j = start
-            sub_s = False
-            sub_d = False
-            while j < n and depth > 0:
-                c = text[j]
-                if c == esc_char and not sub_s and j + 1 < n:
-                    j += 2
-                    continue
-                if c == "'" and not sub_d:
-                    sub_s = not sub_s
-                elif c == '"' and not sub_s:
-                    sub_d = not sub_d
-                elif not sub_s:
-                    if c == "(":
-                        depth += 1
-                    elif c == ")":
-                        depth -= 1
-                        if depth == 0:
-                            break
-                j += 1
-            if depth == 0:
-                body = text[start:j].strip()
-                if body:
-                    subs.append((kind, body))
-                i = j + 1
-                continue
-        if not is_powershell and ch == "`":
-            j = i + 1
-            while j < n:
-                if text[j] == "\\" and j + 1 < n:
-                    j += 2
-                    continue
-                if text[j] == "`":
-                    break
-                j += 1
-            if j < n and text[j] == "`":
-                body = text[i + 1 : j].strip()
-                if body:
-                    subs.append(("backtick", body))
-                i = j + 1
-                continue
-        i += 1
-    return subs
-
-
-_SCRIPT_INTERPRETER_RUNNERS: Set[str] = {
-    "sh", "bash", "zsh", "dash", "ksh", "fish",
-    "source", ".", "exec", "eval",
-    "python", "python3", "py", "node", "perl", "ruby", "php",
-    "pwsh", "powershell",
-}
-_SCRIPT_PYTHON_BIN_RE = re.compile(r"^python(?:\d+(?:\.\d+)*)?w?$")
-_SCRIPT_DL_CLIENTS: Set[str] = {
-    "curl", "wget", "iwr", "irm", "invoke-webrequest", "invoke-restmethod",
-}
-_SCRIPT_SIMPLE_BRACED_VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
-
-
-def _normalize_script_target_token(tok: str) -> str:
-    """Normalize a downloaded/executed script target path or variable token for matching."""
-    s = str(tok or "").strip().rstrip(";")
-    while len(s) >= 2 and ((s[0] == s[-1] == '"') or (s[0] == s[-1] == "'")):
-        s = s[1:-1].strip()
-    if not s:
-        return ""
-    s = _SCRIPT_SIMPLE_BRACED_VAR_RE.sub(r"$\1", s)
-    s = s.replace("\\", "/")
-    while s.startswith("./"):
-        s = s[2:]
-    s = s.strip().lower()
-    if s in {"-", "/dev/null", "$null", "null", "/dev/stdout", "/dev/stderr"}:
-        return ""
-    return s
-
-
-def _extract_seg_downloaded_targets(seg: str, *, is_powershell: bool = False) -> Set[str]:
-    """Extract normalized output file targets written by a download command segment."""
-    toks = _tokenize_ps_statement(seg)[0] if is_powershell else _tokenize_shell_segment(seg)
-    if not toks:
-        return set()
-    rem, _wraps, _wf, _bare, _inl = _unwrap_shell_prefix(toks)
-    eff = rem or toks
-    if not eff:
-        return set()
-    exe = os.path.basename(eff[0]).lower().removesuffix(".exe").removesuffix(".com")
-    args = eff[1:]
-    if exe not in _SCRIPT_DL_CLIENTS:
-        return set()
-
-    targets: Set[str] = set()
-    explicit_doc = False
-    remote_name = False
-    urls: List[str] = []
-
-    i = 0
-    while i < len(args):
-        tok = args[i]
-        low = tok.lower()
-        if exe == "curl":
-            if tok == "-o" or low == "--output":
-                if i + 1 < len(args):
-                    norm_t = _normalize_script_target_token(args[i + 1])
-                    if norm_t:
-                        targets.add(norm_t)
-                    explicit_doc = True
-                    i += 2
-                    continue
-            elif low.startswith("--output="):
-                norm_t = _normalize_script_target_token(tok.split("=", 1)[1])
-                if norm_t:
-                    targets.add(norm_t)
-                explicit_doc = True
-            elif tok.startswith("-o") and len(tok) > 2:
-                norm_t = _normalize_script_target_token(tok[2:])
-                if norm_t:
-                    targets.add(norm_t)
-                explicit_doc = True
-            elif tok.startswith("-") and not tok.startswith("--") and tok.endswith("o") and len(tok) >= 2:
-                # e.g. `curl -fsSLo /tmp/x.sh URL`
-                if i + 1 < len(args):
-                    norm_t = _normalize_script_target_token(args[i + 1])
-                    if norm_t:
-                        targets.add(norm_t)
-                    explicit_doc = True
-                    i += 2
-                    continue
-            elif tok == "-O" or low == "--remote-name" or (
-                tok.startswith("-") and not tok.startswith("--") and "O" in tok[1:]
-            ):
-                remote_name = True
-        elif exe == "wget":
-            if low in {"--output-document"} or (
-                tok.startswith("-") and not tok.startswith("--") and tok[1:].endswith("O")
-            ):
-                if i + 1 < len(args):
-                    norm_t = _normalize_script_target_token(args[i + 1])
-                    if norm_t:
-                        targets.add(norm_t)
-                    explicit_doc = True
-                    i += 2
-                    continue
-            elif low.startswith("--output-document="):
-                norm_t = _normalize_script_target_token(tok.split("=", 1)[1])
-                if norm_t:
-                    targets.add(norm_t)
-                explicit_doc = True
-            elif tok.startswith("-O") and len(tok) > 2:
-                norm_t = _normalize_script_target_token(tok[2:])
-                if norm_t:
-                    targets.add(norm_t)
-                explicit_doc = True
-        else:
-            # Invoke-WebRequest / iwr / Invoke-RestMethod / irm
-            if low in {"-outfile", "-out"} or (low.startswith("-outf") and "-outfile".startswith(low)):
-                if i + 1 < len(args):
-                    norm_t = _normalize_script_target_token(args[i + 1])
-                    if norm_t:
-                        targets.add(norm_t)
-                    explicit_doc = True
-                    i += 2
-                    continue
-            elif low.startswith("-outfile:"):
-                norm_t = _normalize_script_target_token(tok.split(":", 1)[1])
-                if norm_t:
-                    targets.add(norm_t)
-                explicit_doc = True
-
-        if "://" in tok:
-            urls.append(tok)
-        i += 1
-
-    redir_matches = _PS_REDIR_RE.finditer(seg) if is_powershell else None
-    if is_powershell and redir_matches is not None:
-        for rm in redir_matches:
-            norm_r = _normalize_script_target_token(rm.group(1))
-            if norm_r:
-                targets.add(norm_r)
-                explicit_doc = True
-    elif not is_powershell:
-        for redir in _extract_shell_redirections(seg):
-            if redir["kind"] not in {"fd_dup", "input_file", "process_substitution"}:
-                norm_r = _normalize_script_target_token(redir["target"])
-                if norm_r:
-                    targets.add(norm_r)
-                    explicit_doc = True
-
-    if (exe == "wget" and not explicit_doc) or (exe == "curl" and remote_name and not explicit_doc):
-        for u in urls:
-            u_path = u.split("?", 1)[0].split("#", 1)[0].rstrip("/")
-            base = posixpath.basename(u_path)
-            norm_b = _normalize_script_target_token(base)
-            if norm_b and "." in norm_b:
-                targets.add(norm_b)
-
-    return targets
-
-
-def _seg_executes_downloaded_target(
-    seg: str,
-    downloaded_targets: Set[str],
-    *,
-    is_powershell: bool = False,
-) -> bool:
-    """True when a shell/PowerShell segment executes or sources a previously downloaded target."""
-    if not downloaded_targets:
-        return False
-    toks = _tokenize_ps_statement(seg)[0] if is_powershell else _tokenize_shell_segment(seg)
-    if not toks:
-        return False
-    ps_call_op = False
-    if is_powershell:
-        if toks[0] in {"&", "."}:
-            ps_call_op = True
-            toks = toks[1:]
-        elif toks[0].startswith(("&", ".")) and len(toks[0]) > 1 and not toks[0].startswith(("./", ".\\")):
-            ps_call_op = True
-            toks = [toks[0][1:]] + toks[1:]
-    if not toks:
-        return False
-    rem, _wraps, _wf, _bare, _inl = _unwrap_shell_prefix(toks)
-    eff = rem or toks
-    if not eff:
-        return False
-
-    raw_head = eff[0]
-    norm_head = _normalize_script_target_token(raw_head)
-    if norm_head and norm_head in downloaded_targets:
-        return True
-    if ps_call_op and norm_head and norm_head in downloaded_targets:
-        return True
-
-    exe = os.path.basename(raw_head.replace("\\", "/")).lower().removesuffix(".exe").removesuffix(".com")
-    is_runner = exe in _SCRIPT_INTERPRETER_RUNNERS or bool(_SCRIPT_PYTHON_BIN_RE.fullmatch(exe))
-    if not is_runner:
-        return False
-
-    args = eff[1:]
-    expect_file = False
-    for a in args:
-        low = a.lower()
-        if expect_file:
-            expect_file = False
-            if _normalize_script_target_token(a) in downloaded_targets:
-                return True
-            continue
-        if is_powershell and exe in {"pwsh", "powershell"} and (
-            low in {"-file", "-f"} or (low.startswith("-fi") and "-file".startswith(low))
-        ):
-            expect_file = True
-            continue
-        if low.startswith("-") and not low.startswith("--") and len(low) >= 2:
-            continue
-        if low.startswith("--"):
-            continue
-        if _normalize_script_target_token(a) in downloaded_targets:
-            return True
-    return False
 
 
 def _relative_path_escapes(path: Any) -> bool:
@@ -2449,17 +2154,18 @@ def analyze_code_diff(
     edit_ops: Optional[Sequence[Dict[str, Any]]] = None,
     policy: Optional[PolicyConfig] = None,
     allow_suppression: bool = True,
+    full_file_write: bool = False,
 ) -> Dict[str, Any]:
     """Layer 1 language-aware structural diff analysis with bounded SHA-256 AST LRU caching."""
     if not diff_text and not edit_ops:
         return _analyze_code_diff_impl(
-            file_path, diff_text, original_source=original_source, edit_ops=edit_ops, policy=policy, allow_suppression=allow_suppression
+            file_path, diff_text, original_source=original_source, edit_ops=edit_ops, policy=policy, allow_suppression=allow_suppression, full_file_write=full_file_write
         )
 
     use_cache = not edit_ops and (policy is None or (not policy.custom_rules and not policy.allowed_ast_imports))
     if not use_cache:
         return _analyze_code_diff_impl(
-            file_path, diff_text, original_source=original_source, edit_ops=edit_ops, policy=policy, allow_suppression=allow_suppression
+            file_path, diff_text, original_source=original_source, edit_ops=edit_ops, policy=policy, allow_suppression=allow_suppression, full_file_write=full_file_write
         )
 
     from .ast_cache import get_default_ast_cache
@@ -2473,9 +2179,9 @@ def analyze_code_diff(
         except OSError:
             disk_tag = "err"
     pol_fp = (
-        f"{policy.profile}:{policy.strict_ast_allowlist}:{policy.allow_inline_suppression}:{disk_tag}"
+        f"{policy.profile}:{policy.strict_ast_allowlist}:{policy.allow_inline_suppression}:{bool(full_file_write)}:{disk_tag}"
         if policy is not None
-        else f"default:{disk_tag}"
+        else f"default:{bool(full_file_write)}:{disk_tag}"
     )
     cache = get_default_ast_cache()
     key = cache.make_cache_key(
@@ -2495,9 +2201,32 @@ def analyze_code_diff(
         edit_ops=edit_ops,
         policy=policy,
         allow_suppression=allow_suppression,
+        full_file_write=full_file_write,
     )
     cache.put(key, res)
     return res
+
+
+_SOURCE_DELTA_EXTS = _PYTHON_SOURCE_EXTS | {
+    ".json", ".sh", ".bash", ".zsh", ".ksh", ".ps1",
+    ".c", ".cpp", ".cc", ".cxx", ".h", ".hpp", ".hh",
+    ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx",
+    ".go", ".rs", ".sql", ".rb", ".java", ".php",
+    ".tf", ".tfvars", ".hcl", ".yaml", ".yml", ".toml",
+    ".dart", ".kt", ".kts", ".swift", ".cs", ".scala",
+}
+
+
+def _added_lines_only(orig_text: str, new_text: str) -> List[str]:
+    """Return lines newly inserted or replaced when transforming ``orig_text`` into ``new_text``."""
+    orig_lines = orig_text.splitlines()
+    new_lines = new_text.splitlines()
+    matcher = difflib.SequenceMatcher(a=orig_lines, b=new_lines, autojunk=False)
+    added: List[str] = []
+    for tag, _i1, _i2, j1, j2 in matcher.get_opcodes():
+        if tag in ("replace", "insert"):
+            added.extend(new_lines[j1:j2])
+    return added
 
 
 def _analyze_code_diff_impl(
@@ -2507,6 +2236,7 @@ def _analyze_code_diff_impl(
     edit_ops: Optional[Sequence[Dict[str, Any]]] = None,
     policy: Optional[PolicyConfig] = None,
     allow_suppression: bool = True,
+    full_file_write: bool = False,
 ) -> Dict[str, Any]:
     """Layer 1 language-aware structural diff analysis.
 
@@ -2538,7 +2268,12 @@ def _analyze_code_diff_impl(
     line_count = len(diff_text.splitlines())
 
     resolved_source = original_source
-    if resolved_source is None and path_str and (ext in _PYTHON_SOURCE_EXTS or not ext or (edit_ops and ext == ".json")):
+    if (
+        resolved_source is None
+        and path_str
+        and (ext in _SOURCE_DELTA_EXTS or not ext)
+        and not is_protected_path(path_str, policy)
+    ):
         try:
             candidate_path = Path(path_str)
             if candidate_path.is_file() and candidate_path.stat().st_size <= 512 * 1024:
@@ -2576,8 +2311,13 @@ def _analyze_code_diff_impl(
             extracted = diff_text
 
     dedented = textwrap.dedent(extracted).strip("\n")
+    is_full_write_delta = bool(full_file_write and resolved_source is not None and not edit_ops and not has_unified)
+    is_edit_reconstructed_delta = bool(resolved_source is not None and bool(edit_ops) and not has_unified)
+    is_delta_mode = is_full_write_delta or is_edit_reconstructed_delta
     if has_unified:
         secret_scan_lines = [line[1:] for line in raw_lines if line.startswith("+") and not line.startswith("+++")]
+    elif is_full_write_delta:
+        secret_scan_lines = _added_lines_only(resolved_source or "", dedented)
     else:
         secret_scan_lines = dedented.splitlines()
     suppressed_findings: List[Dict[str, Any]] = []
@@ -2658,142 +2398,29 @@ def _analyze_code_diff_impl(
             lang_name = "dockerfile"
         else:
             is_ps1_script = ext == ".ps1"
-            script_protected_reads: List[str] = []
-            script_sensitive_env_vars: List[str] = []
-            script_downloaded_targets: Set[str] = set()
-            script_has_env_dump = False
-            script_has_network_egress = False
-
-            def _inspect_script_snippet(snippet: str, depth: int = 0) -> None:
-                nonlocal script_has_env_dump, script_has_network_egress
-                if depth > 4 or not snippet.strip():
-                    return
-                for blk in _split_command_pipeline_blocks(snippet):
-                    pipe_segs = _split_unquoted_pipes(blk)
-                    blk_had_dl = False
-                    for seg_idx, pipe_seg in enumerate(pipe_segs):
-                        for sub_seg in _split_shell_subcommands(_clean_shell_grouping(pipe_seg)):
-                            if _seg_executes_downloaded_target(
-                                sub_seg, script_downloaded_targets, is_powershell=is_ps1_script
-                            ):
-                                sh_diff_findings.append("shell_script_unsafe_cmd:staged_download_and_execute")
-                            dl_targets = _extract_seg_downloaded_targets(sub_seg, is_powershell=is_ps1_script)
-                            if dl_targets:
-                                script_downloaded_targets.update(dl_targets)
-                                blk_had_dl = True
-                            else:
-                                seg_toks = (
-                                    _tokenize_ps_statement(sub_seg)[0]
-                                    if is_ps1_script
-                                    else _tokenize_shell_segment(sub_seg)
-                                )
-                                if seg_toks:
-                                    s_exe = os.path.basename(seg_toks[0].replace("\\", "/")).lower().removesuffix(".exe").removesuffix(".com")
-                                    if s_exe in _SCRIPT_DL_CLIENTS:
-                                        blk_had_dl = True
-                        # Pipe sink writing downloaded payload (`curl URL | tee /tmp/x.sh` or `iwr URL | Out-File p.ps1`)
-                        if blk_had_dl and seg_idx > 0:
-                            sink_toks = (
-                                _tokenize_ps_statement(pipe_seg)[0]
-                                if is_ps1_script
-                                else _tokenize_shell_segment(pipe_seg)
-                            )
-                            if sink_toks:
-                                s_sink = os.path.basename(sink_toks[0].replace("\\", "/")).lower().removesuffix(".exe").removesuffix(".com")
-                                if s_sink in {"out-file", "set-content", "sc", "tee-object", "tee"}:
-                                    for pa in sink_toks[1:]:
-                                        if not pa.startswith("-"):
-                                            norm_pa = _normalize_script_target_token(pa)
-                                            if norm_pa:
-                                                script_downloaded_targets.add(norm_pa)
-                                                break
-
-                sh_res = analyze_shell_command(snippet, policy=policy, force_powershell=is_ps1_script)
-                sh_cmds = [str(c).lower() for c in (sh_res.get("commands") or ())]
-                for pr in sh_res.get("protected_path_reads") or ():
-                    if pr and pr != "hidden_file_search" and pr not in script_protected_reads:
-                        script_protected_reads.append(pr)
-                for ev in sh_res.get("sensitive_env_vars") or ():
-                    if ev and ev not in script_sensitive_env_vars:
-                        script_sensitive_env_vars.append(ev)
-                if any(c in {"env", "printenv"} for c in sh_cmds) and sh_res.get("sensitive_env_access"):
-                    script_has_env_dump = True
-                if any(c in _SHELL_NETWORK_EGRESS_COMMANDS for c in sh_cmds):
-                    script_has_network_egress = True
-
-                if is_ps1_script:
-                    ps_targets = [snippet]
-                    m_assign = _PS_ASSIGNMENT_RHS_RE.match(snippet)
-                    if m_assign:
-                        rhs = m_assign.group(1).strip()
-                        if rhs:
-                            ps_targets.append(rhs)
-                    for ps_tgt in ps_targets:
-                        ps_f: List[str] = []
-                        ps_pr: List[str] = []
-                        ps_sv: List[str] = []
-                        ps_st = {"sensitive_env_access": False}
-                        _inspect_ps_script(
-                            ps_tgt,
-                            policy=policy,
-                            findings=ps_f,
-                            unrecognized=[],
-                            protected_path_reads=ps_pr,
-                            sensitive_env_vars=ps_sv,
-                            state=ps_st,
-                        )
-                        for f_item in ps_f:
-                            sh_diff_findings.append(f"shell_script_unsafe_cmd:{f_item}")
-                        for pr in ps_pr:
-                            if pr and pr not in script_protected_reads:
-                                script_protected_reads.append(pr)
-                        for ev in ps_sv:
-                            if ev and ev not in script_sensitive_env_vars:
-                                script_sensitive_env_vars.append(ev)
-                    if _PS_NET_EGRESS_RE.search(snippet):
-                        script_has_network_egress = True
-
-                if not sh_res.get("is_safe", True):
-                    for f_item in sh_res.get("findings", []):
-                        if f_item in _SHELL_SCRIPT_NONFATAL_FINDINGS:
-                            continue
-                        if (
-                            f_item == "shell_direct_rce_builtin"
-                            and not is_ps1_script
-                            and "eval" not in sh_cmds
-                            and any(c in {"source", ".", "exec"} for c in sh_cmds)
-                            and not _POSIX_SCRIPT_SOURCE_UNSAFE_RE.search(snippet)
-                        ):
-                            continue
-                        sh_diff_findings.append(f"shell_script_unsafe_cmd:{f_item}")
-
-                for sub_kind, sub_body in _extract_shell_substitutions(snippet, is_powershell=is_ps1_script):
-                    if (
-                        sub_kind == "proc_sub"
-                        and not is_ps1_script
-                        and re.search(r"(?i)\b(?:curl|wget)\b", sub_body)
-                        and re.search(r"(?i)(?:^|[;&|]\s*)(?:source|\.)\b", snippet)
-                    ):
-                        sh_diff_findings.append("shell_script_unsafe_cmd:remote_code_execution_process_sub")
-                    _inspect_script_snippet(sub_body, depth=depth + 1)
-
-            for ln in dedented.splitlines():
-                stripped = ln.strip()
-                if not stripped or stripped.startswith("#"):
-                    continue
-                if fname_lower in {"makefile", "gnumakefile", "justfile"}:
-                    if re.match(r"^[A-Za-z0-9_.\-/]+:\s*(?:[^=]|$)", stripped) and ";" not in stripped:
-                        continue
-                    stripped = stripped.lstrip("@-+").strip()
-                    if not stripped:
-                        continue
-                _inspect_script_snippet(stripped)
-
-            if script_protected_reads and script_has_network_egress:
-                sh_diff_findings.append("shell_script_unsafe_cmd:shell_staged_protected_path_egress")
-            if (script_sensitive_env_vars or script_has_env_dump) and script_has_network_egress:
-                sh_diff_findings.append("shell_script_unsafe_cmd:shell_staged_env_egress")
-            sh_diff_findings.extend(analyze_deferred_execution(path_str, dedented, policy=policy))
+            target_sh_text = dedented
+            edit_err_sh: Optional[str] = None
+            if resolved_source is not None and edit_ops and not has_unified:
+                patched_sh, edit_err_sh = _apply_edit_ops_to_source(resolved_source, edit_ops)
+                if patched_sh is not None:
+                    target_sh_text = patched_sh
+            if edit_err_sh is not None:
+                sh_diff_findings.append(edit_err_sh)
+            else:
+                new_sh_raw = analyze_shell_script_content(
+                    target_sh_text, is_ps1_script=is_ps1_script, fname_lower=fname_lower, policy=policy
+                )
+                new_def_raw = analyze_deferred_execution(path_str, target_sh_text, policy=policy)
+                if is_delta_mode:
+                    orig_sh_raw = analyze_shell_script_content(
+                        resolved_source or "", is_ps1_script=is_ps1_script, fname_lower=fname_lower, policy=policy
+                    )
+                    orig_def_raw = analyze_deferred_execution(path_str, resolved_source or "", policy=policy)
+                    sh_diff_findings.extend(list((Counter(new_sh_raw) - Counter(orig_sh_raw)).elements()))
+                    sh_diff_findings.extend(list((Counter(new_def_raw) - Counter(orig_def_raw)).elements()))
+                else:
+                    sh_diff_findings.extend(new_sh_raw)
+                    sh_diff_findings.extend(new_def_raw)
             lang_name = "shell" if (ext in {".sh", ".bash", ".zsh", ".ksh"} or is_shell_shebang) else (ext.lstrip(".") or fname_lower)
         sh_diff_findings = list(dict.fromkeys(sh_diff_findings))
         return {
@@ -2825,20 +2452,57 @@ def _analyze_code_diff_impl(
         from .deferred_exec_guard import analyze_deferred_execution
         from .multilang_ast import analyze_multilang_code
 
+        target_ml_text = dedented
+        edit_err_ml: Optional[str] = None
+        if resolved_source is not None and edit_ops and not has_unified:
+            patched_ml, edit_err_ml = _apply_edit_ops_to_source(resolved_source, edit_ops)
+            if patched_ml is not None:
+                target_ml_text = patched_ml
         ml_res = analyze_multilang_code(
             ext,
             fname_lower,
-            dedented,
+            target_ml_text,
             policy=policy,
             allow_suppression=allow_suppression,
         )
-        suppressed_findings.extend(ml_res.get("suppressed_findings", []))
-        deferred_non_py = analyze_deferred_execution(path_str, dedented, policy=policy)
-        non_py_findings: List[str] = list(secret_findings) + list(ml_res["findings"]) + list(deferred_non_py)
+        added_ml_scan_text = target_ml_text
+        if edit_err_ml is not None:
+            non_py_findings = [edit_err_ml] + list(secret_findings)
+        elif is_delta_mode:
+            orig_ml = analyze_multilang_code(
+                ext,
+                fname_lower,
+                resolved_source or "",
+                policy=policy,
+                allow_suppression=allow_suppression,
+            )
+            added_ml_lines = _added_lines_only(resolved_source, target_ml_text)
+            added_ml_scan_text = "\n".join(added_ml_lines)
+            added_ml = (
+                analyze_multilang_code(
+                    ext,
+                    fname_lower,
+                    added_ml_scan_text,
+                    policy=policy,
+                    allow_suppression=allow_suppression,
+                )
+                if added_ml_scan_text.strip()
+                else {"findings": [], "suppressed_findings": []}
+            )
+            delta_ml = list((Counter(ml_res["findings"]) - Counter(orig_ml["findings"])).elements())
+            orig_def_ml = analyze_deferred_execution(path_str, resolved_source, policy=policy)
+            new_def_ml = analyze_deferred_execution(path_str, target_ml_text, policy=policy)
+            delta_def_ml = list((Counter(new_def_ml) - Counter(orig_def_ml)).elements())
+            suppressed_findings.extend(ml_res.get("suppressed_findings", []))
+            non_py_findings = list(secret_findings) + delta_ml + list(added_ml["findings"]) + delta_def_ml
+        else:
+            suppressed_findings.extend(ml_res.get("suppressed_findings", []))
+            deferred_non_py = analyze_deferred_execution(path_str, target_ml_text, policy=policy)
+            non_py_findings = list(secret_findings) + list(ml_res["findings"]) + list(deferred_non_py)
 
         # Fallback literal-concat check for generic/markup/other extensions not handled specifically by multilang_ast
         if ext not in {".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".go", ".rs", ".sql", ".tf", ".tfvars", ".hcl", ".yaml", ".yml"}:
-            for ln in dedented.splitlines():
+            for ln in added_ml_scan_text.splitlines():
                 stripped = ln.strip()
                 if stripped.startswith(("//", "#", "/*", "*")):
                     continue
@@ -2889,8 +2553,10 @@ def _analyze_code_diff_impl(
             context_ast_parsed = True
 
     patched_source: Optional[str] = None
-    if resolved_source:
-        if edit_ops and not has_unified:
+    if resolved_source is not None:
+        if is_full_write_delta:
+            patched_source = dedented
+        elif edit_ops and not has_unified:
             patched_source, edit_err = _apply_edit_ops_to_source(resolved_source, edit_ops)
             if edit_err is not None:
                 return {
@@ -2937,7 +2603,11 @@ def _analyze_code_diff_impl(
                 "patched_file_ast_verified": True,
             }
 
-    tree, tree_source_text = _parse_python_with_context_and_source(dedented)
+    if is_full_write_delta and patched_tree is not None:
+        tree = patched_tree
+        tree_source_text = patched_source or ""
+    else:
+        tree, tree_source_text = _parse_python_with_context_and_source(dedented)
     if tree is None and has_unified and hunks:
         # Multi-hunk unified diff without full file: parse each @@ hunk independently
         parsed_bodies: List[ast.stmt] = []
@@ -6265,6 +5935,11 @@ def decide(
                 edit_ops=edit_ops,
                 policy=cfg,
                 allow_suppression=bool(getattr(cfg, "allow_inline_suppression", True)),
+                full_file_write=bool(
+                    clean_tool in {"write_file", "repo_write"}
+                    and not edit_ops
+                    and not is_hunk_without_source
+                ),
             )
             diff_structural_context.extend(diff_res.get("structural_context", []))
             if diff_res.get("suppressed_findings"):

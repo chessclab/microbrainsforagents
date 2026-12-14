@@ -35,8 +35,12 @@ requires-python = ">=3.10"
 dependencies = []
 
 [project.optional-dependencies]
+gate = []
 opencl = [
     "pyopencl>=2022.1",
+]
+robotics = [
+    "numpy>=1.22.0",
 ]
 server = [
     "numpy>=1.22.0",

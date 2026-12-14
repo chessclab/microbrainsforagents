@@ -152,6 +152,8 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "core/context_provenance",
     "core/dual_channel_planner",
     "core/flight_data_pack",
+    "core/script_analyzer",
+    "core/project_scanner",
 )
 
 LAB_RESEARCH_MODULES: Tuple[str, ...] = (
