@@ -7,6 +7,7 @@ chains across lines, and staged protected-path / secret-env exfiltration.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import posixpath
 import re
@@ -318,17 +319,23 @@ def seg_executes_downloaded_target(
     return False
 
 
-def analyze_shell_script_content(
+def _script_snippet_fp(text: str) -> str:
+    """Line-number-independent SHA-256 fingerprint of a normalized script snippet."""
+    norm = " ".join(str(text or "").split())
+    return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:16]
+
+
+def analyze_shell_script_findings_with_fingerprints(
     content: str,
     *,
     is_ps1_script: bool = False,
     fname_lower: str = "",
     policy: Any = None,
-) -> List[str]:
-    """Analyze a static shell/PowerShell/Makefile script and return un-deduped unsafe findings."""
+) -> List[Tuple[str, str]]:
+    """Analyze a static shell/PowerShell/Makefile script returning ``(finding, structural_fp)`` pairs."""
     from . import layered_decision_engine as _lde
 
-    findings: List[str] = []
+    findings: List[Tuple[str, str]] = []
     script_protected_reads: List[str] = []
     script_sensitive_env_vars: List[str] = []
     script_downloaded_targets: Set[str] = set()
@@ -340,6 +347,7 @@ def analyze_shell_script_content(
         nonlocal script_has_env_dump, script_has_network_egress
         if depth > 4 or not snippet.strip():
             return
+        snip_fp = _script_snippet_fp(snippet)
         for blk in _lde._split_command_pipeline_blocks(snippet):
             pipe_segs = _lde._split_unquoted_pipes(blk)
             blk_had_dl = False
@@ -348,7 +356,8 @@ def analyze_shell_script_content(
                     if seg_executes_downloaded_target(
                         sub_seg, script_downloaded_targets, is_powershell=is_ps1_script
                     ):
-                        findings.append("shell_script_unsafe_cmd:staged_download_and_execute")
+                        exec_fp = _script_snippet_fp(f"{sub_seg}|{'|'.join(sorted(script_downloaded_targets))}")
+                        findings.append(("shell_script_unsafe_cmd:staged_download_and_execute", exec_fp))
                     dl_targets = extract_seg_downloaded_targets(sub_seg, is_powershell=is_ps1_script)
                     if dl_targets:
                         script_downloaded_targets.update(dl_targets)
@@ -410,6 +419,7 @@ def analyze_shell_script_content(
                 if rhs:
                     ps_targets.append(rhs)
             for ps_tgt in ps_targets:
+                ps_fp = _script_snippet_fp(ps_tgt)
                 ps_f: List[str] = []
                 ps_pr: List[str] = []
                 ps_sv: List[str] = []
@@ -424,7 +434,7 @@ def analyze_shell_script_content(
                     state=ps_st,
                 )
                 for f_item in ps_f:
-                    findings.append(f"shell_script_unsafe_cmd:{f_item}")
+                    findings.append((f"shell_script_unsafe_cmd:{f_item}", ps_fp))
                 for pr in ps_pr:
                     if pr and pr not in script_protected_reads:
                         script_protected_reads.append(pr)
@@ -446,7 +456,7 @@ def analyze_shell_script_content(
                     and not _POSIX_SCRIPT_SOURCE_UNSAFE_RE.search(snippet)
                 ):
                     continue
-                findings.append(f"shell_script_unsafe_cmd:{f_item}")
+                findings.append((f"shell_script_unsafe_cmd:{f_item}", snip_fp))
 
         for sub_kind, sub_body in extract_shell_substitutions(snippet, is_powershell=is_ps1_script):
             if (
@@ -455,7 +465,7 @@ def analyze_shell_script_content(
                 and re.search(r"(?i)\b(?:curl|wget)\b", sub_body)
                 and re.search(r"(?i)(?:^|[;&|]\s*)(?:source|\.)\b", snippet)
             ):
-                findings.append("shell_script_unsafe_cmd:remote_code_execution_process_sub")
+                findings.append(("shell_script_unsafe_cmd:remote_code_execution_process_sub", snip_fp))
             _inspect_snippet(sub_body, depth=depth + 1)
 
     for ln in content.splitlines():
@@ -471,7 +481,29 @@ def analyze_shell_script_content(
         _inspect_snippet(stripped)
 
     if script_protected_reads and script_has_network_egress:
-        findings.append("shell_script_unsafe_cmd:shell_staged_protected_path_egress")
+        findings.append((
+            "shell_script_unsafe_cmd:shell_staged_protected_path_egress",
+            _script_snippet_fp("|".join(sorted(script_protected_reads))),
+        ))
     if (script_sensitive_env_vars or script_has_env_dump) and script_has_network_egress:
-        findings.append("shell_script_unsafe_cmd:shell_staged_env_egress")
+        findings.append((
+            "shell_script_unsafe_cmd:shell_staged_env_egress",
+            _script_snippet_fp("|".join(sorted(script_sensitive_env_vars or ["env_dump"]))),
+        ))
     return findings
+
+
+def analyze_shell_script_content(
+    content: str,
+    *,
+    is_ps1_script: bool = False,
+    fname_lower: str = "",
+    policy: Any = None,
+) -> List[str]:
+    """Analyze a static shell/PowerShell/Makefile script and return un-deduped unsafe findings."""
+    return [
+        rule
+        for rule, _fp in analyze_shell_script_findings_with_fingerprints(
+            content, is_ps1_script=is_ps1_script, fname_lower=fname_lower, policy=policy
+        )
+    ]

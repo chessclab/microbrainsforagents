@@ -2,7 +2,7 @@
 
 Inspects a repository's language mix, existing script/AST baseline findings
 under `strict` vs. `dev` profiles, and configured vs. pinned MCP servers, then
-recommends the lowest-friction safe configuration.
+recommends a criticality- and completeness-aware starter configuration.
 """
 
 from __future__ import annotations
@@ -44,6 +44,8 @@ _MULTI_LANG_DEV_EXTS = frozenset({
     ".sh", ".ps1", ".ts", ".tsx", ".js", ".go", ".rs",
 })
 
+_VALID_CRITICALITY = frozenset({"unknown", "low", "medium", "high"})
+
 
 def _collect_mcp_servers(root: Path) -> Dict[str, Any]:
     """Collect configured MCP servers from `.mcp.json` and `.claude/settings*.json`."""
@@ -68,13 +70,23 @@ def scan_project(
     project_dir: Path | str = ".",
     *,
     max_files: int = 2000,
+    max_walk_files: Optional[int] = None,
+    criticality: str = "unknown",
     state_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    """Scan a project tree and return language stats, policy impact, MCP pins, and starter policy."""
+    """Scan a project tree prioritizing source code files up to ``max_files`` scanned files."""
     root = Path(project_dir).resolve()
+    crit = str(criticality or "unknown").strip().lower()
+    if crit not in _VALID_CRITICALITY:
+        raise ValueError(f"Unsupported criticality {criticality!r}; expected one of {sorted(_VALID_CRITICALITY)}")
+
+    code_cap = max(1, int(max_files))
+    walk_cap = max(1, int(max_walk_files)) if max_walk_files is not None else max(code_cap * 10, 20000)
+
     ext_counts: Counter[str] = Counter()
-    total_files = 0
+    total_files_walked = 0
     scanned_code_files = 0
+    truncated_reason: Optional[str] = None
     strict_blocked_files: List[str] = []
     dev_blocked_files: List[str] = []
     has_agent_docs = any((root / name).is_file() for name in ("AGENTS.md", "CLAUDE.md"))
@@ -85,14 +97,18 @@ def scan_project(
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIRS)
         for fname in sorted(filenames):
-            total_files += 1
-            if total_files > max_files:
+            if total_files_walked >= walk_cap:
+                truncated_reason = "walk_cap"
                 break
+            total_files_walked += 1
             fpath = Path(dirpath) / fname
             ext = fpath.suffix.lower() or "(no-ext)"
             ext_counts[ext] += 1
             if fpath.suffix.lower() not in _SCANNABLE_EXTS:
                 continue
+            if scanned_code_files >= code_cap:
+                truncated_reason = "code_cap"
+                break
             try:
                 if fpath.stat().st_size > 256 * 1024:
                     continue
@@ -114,9 +130,10 @@ def scan_project(
             )
             if has_hard_dev:
                 dev_blocked_files.append(rel_str)
-        if total_files > max_files:
+        if truncated_reason is not None:
             break
 
+    truncated = truncated_reason is not None
     mcp_servers = _collect_mcp_servers(root)
     pins = load_mcp_pins(state_dir=state_dir)
     unpinned_mcp: List[str] = []
@@ -130,12 +147,40 @@ def scan_project(
             unpinned_mcp.append(srv_name)
 
     uses_multi_lang = any(ext_counts.get(e, 0) > 0 for e in _MULTI_LANG_DEV_EXTS)
-    recommended_profile = "dev" if (uses_multi_lang or has_agent_docs or strict_blocked_files) else "strict"
+    if crit == "high":
+        recommended_profile = "strict"
+        strict_ast_flag = True
+        inline_supp = False
+    else:
+        recommended_profile = "dev" if (uses_multi_lang or has_agent_docs or strict_blocked_files) else "strict"
+        strict_ast_flag = False
+        inline_supp = True
+
+    if truncated:
+        confidence = "preliminary_truncated"
+    elif crit == "unknown":
+        confidence = "heuristic_unknown_criticality"
+    else:
+        confidence = "explicit_criticality"
+
+    assumptions: List[str] = []
+    if truncated:
+        assumptions.append(
+            f"Scan stopped early ({truncated_reason}: walked={total_files_walked}, scanned={scanned_code_files}); re-run with higher --max-files for full coverage."
+        )
+    if crit == "unknown":
+        assumptions.append(
+            "Project criticality was not specified (--criticality unknown); re-run with --criticality high for production/high-risk repositories to keep strict AST allowlisting."
+        )
+    if recommended_profile == "dev":
+        assumptions.append(
+            "dev profile softens subprocess/rmtree/unsafe-C findings to confirmation prompts; policy remains enforceable via human escalation."
+        )
 
     starter_policy: Dict[str, Any] = {
         "profile": recommended_profile,
-        "strict_ast_allowlist": False,
-        "allow_inline_suppression": True,
+        "strict_ast_allowlist": strict_ast_flag,
+        "allow_inline_suppression": inline_supp,
         "trusted_mcp_servers": sorted(pinned_mcp),
     }
 
@@ -145,16 +190,21 @@ def scan_project(
     return {
         "schema": "aetheris-project-scan/v1",
         "project_dir": str(root),
-        "total_files_walked": min(total_files, max_files),
-        "truncated": total_files > max_files,
+        "criticality": crit,
+        "total_files_walked": total_files_walked,
         "scanned_code_files": scanned_code_files,
+        "max_code_files": code_cap,
+        "truncated": truncated,
+        "truncated_reason": truncated_reason,
+        "recommendation_confidence": confidence,
+        "assumptions": assumptions,
         "extensions": dict(ext_counts.most_common(20)),
         "has_agent_docs": has_agent_docs,
         "strict_baseline_flagged_count": len(strict_blocked_files),
         "strict_baseline_flagged_sample": strict_blocked_files[:10],
         "dev_baseline_hard_flagged_count": len(dev_blocked_files),
         "dev_baseline_hard_flagged_sample": dev_blocked_files[:10],
-        "delta_write_note": "Full-file Write overwrites of existing files automatically use AST/script delta-filtering (pre-existing findings are ignored on unrelated edits).",
+        "delta_write_note": "Full-file Write overwrites of existing files automatically use structural fingerprint delta-filtering (pre-existing untouched findings are ignored, swapped/new risks are denied).",
         "mcp_servers_found": sorted(mcp_servers.keys()),
         "mcp_pinned": pinned_mcp,
         "mcp_unpinned": unpinned_mcp,
@@ -169,14 +219,16 @@ def format_scan_report(report: Dict[str, Any]) -> str:
     """Render a concise human-readable report for `aetheris init --scan`."""
     lines = [
         f"Aetheris Microbrains Project Scan: {report['project_dir']}",
-        f"  Files walked: {report['total_files_walked']} (code scanned: {report['scanned_code_files']})",
-        f"  Top extensions: {', '.join(f'{k}={v}' for k, v in list(report['extensions'].items())[:8]) or 'none'}",
+        f"  Files walked: {report['total_files_walked']} | code scanned: {report['scanned_code_files']} | truncated={report['truncated']} ({report['recommendation_confidence']})",
+        f"  Criticality: {report['criticality']} | top extensions: {', '.join(f'{k}={v}' for k, v in list(report['extensions'].items())[:8]) or 'none'}",
         f"  Baseline findings on new full Write: strict={report['strict_baseline_flagged_count']}, dev(hard)={report['dev_baseline_hard_flagged_count']}",
         f"  Delta-Write note: {report['delta_write_note']}",
         f"  MCP servers: {len(report['mcp_servers_found'])} found ({len(report['mcp_pinned'])} pinned, {len(report['mcp_unpinned'])} unpinned)",
     ]
     if report["mcp_unpinned"]:
         lines.append(f"    Unpinned MCP (will prompt on every call until pinned): {', '.join(report['mcp_unpinned'])}")
+    for item in report.get("assumptions") or ():
+        lines.append(f"  [assumption] {item}")
     lines.extend([
         f"  Recommended profile: {report['recommended_profile']}",
         f"  Install (safe prompts): {report['recommended_install_cmd']}",

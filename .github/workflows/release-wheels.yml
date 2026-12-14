@@ -1,4 +1,4 @@
-name: Release Wheels and Native Shim
+name: Build Release Artifacts and Verify Wheel Install
 
 permissions:
   contents: write
@@ -57,3 +57,52 @@ jobs:
         with:
           name: aetheris-dist-and-sbom
           path: dist/*
+
+  verify-wheel-install:
+    needs: build-dist-and-sbom
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Download built wheel
+        uses: actions/download-artifact@v4
+        with:
+          name: aetheris-dist-and-sbom
+          path: dist
+      - name: Install wheel in fresh venv and smoke-test CLI
+        shell: bash
+        run: |
+          python -m venv clean_env
+          if [ -x clean_env/Scripts/python.exe ]; then
+            VENV_PY=clean_env/Scripts/python.exe
+          else
+            VENV_PY=clean_env/bin/python
+          fi
+          "$VENV_PY" -m pip install --upgrade pip
+          "$VENV_PY" -m pip install dist/*.whl
+          "$VENV_PY" -m aetheris_microbrains.cli --help > /dev/null
+          "$VENV_PY" -m aetheris_microbrains.cli verify-core --strict
+          "$VENV_PY" -m aetheris_microbrains.cli init --scan --json > /dev/null
+
+  publish-github-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-native, build-dist-and-sbom, verify-wheel-install]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          find release-assets -type f -maxdepth 2 | sort
+          ASSETS=$(find release-assets -type f)
+          gh release create "${GITHUB_REF_NAME}" $ASSETS --generate-notes

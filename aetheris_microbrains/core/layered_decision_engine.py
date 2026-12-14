@@ -1070,6 +1070,7 @@ class _SecurityASTVisitor(ast.NodeVisitor):
             "col_offset": getattr(node, "col_offset", 0),
             "node_type": type(node).__name__,
             "symbol": target_symbol,
+            "ast_fp": hashlib.sha256(ast.dump(node, include_attributes=False).encode("utf-8")).hexdigest()[:16],
         })
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
@@ -1680,6 +1681,7 @@ _PYTHON_AST_DIFF_EXTS = frozenset({".py", ".pyi", ".pyw", ".ipynb"})
 from .script_analyzer import (
     _SHELL_SCRIPT_NONFATAL_FINDINGS,
     analyze_shell_script_content,
+    analyze_shell_script_findings_with_fingerprints,
     extract_seg_downloaded_targets as _extract_seg_downloaded_targets,
     extract_shell_substitutions as _extract_shell_substitutions,
     normalize_script_target_token as _normalize_script_target_token,
@@ -1755,14 +1757,14 @@ def _suppression_matches(rule_token: str, finding: str) -> bool:
     )
 
 
-def _partition_suppressed_ast_findings(
+def _partition_suppressed_ast_findings_fingerprinted(
     visitor: _SecurityASTVisitor,
     source_text: str,
     allow_suppression: bool = True,
-) -> Tuple[List[str], List[Dict[str, Any]]]:
-    """Split visitor AST findings into active findings and auditable inline suppressions."""
+) -> Tuple[List[Tuple[str, str]], List[Dict[str, Any]]]:
+    """Split visitor AST findings into ``(rule, ast_fp)`` pairs and auditable inline suppressions."""
     lines = source_text.splitlines() if source_text else []
-    active: List[str] = []
+    active: List[Tuple[str, str]] = []
     suppressed: List[Dict[str, Any]] = []
     handled_counts: Counter[str] = Counter()
 
@@ -1785,14 +1787,26 @@ def _partition_suppressed_ast_findings(
         if supp_match is not None:
             suppressed.append({"rule": rule, "line": supp_match[0], "reason": supp_match[1]})
         else:
-            active.append(rule)
+            active.append((rule, str(sf.get("ast_fp") or "")))
 
     total_counts = Counter(visitor.findings)
     for rule, cnt in (total_counts - handled_counts).items():
         for _ in range(max(0, cnt)):
-            active.append(rule)
+            active.append((rule, ""))
 
     return active, suppressed
+
+
+def _partition_suppressed_ast_findings(
+    visitor: _SecurityASTVisitor,
+    source_text: str,
+    allow_suppression: bool = True,
+) -> Tuple[List[str], List[Dict[str, Any]]]:
+    """Split visitor AST findings into active findings and auditable inline suppressions."""
+    pairs, suppressed = _partition_suppressed_ast_findings_fingerprinted(
+        visitor, source_text, allow_suppression=allow_suppression
+    )
+    return [rule for rule, _fp in pairs], suppressed
 
 
 def _collect_strings_for_egress_scan(
@@ -2407,20 +2421,26 @@ def _analyze_code_diff_impl(
             if edit_err_sh is not None:
                 sh_diff_findings.append(edit_err_sh)
             else:
-                new_sh_raw = analyze_shell_script_content(
-                    target_sh_text, is_ps1_script=is_ps1_script, fname_lower=fname_lower, policy=policy
-                )
-                new_def_raw = analyze_deferred_execution(path_str, target_sh_text, policy=policy)
                 if is_delta_mode:
-                    orig_sh_raw = analyze_shell_script_content(
+                    new_sh_pairs = analyze_shell_script_findings_with_fingerprints(
+                        target_sh_text, is_ps1_script=is_ps1_script, fname_lower=fname_lower, policy=policy
+                    )
+                    orig_sh_pairs = analyze_shell_script_findings_with_fingerprints(
                         resolved_source or "", is_ps1_script=is_ps1_script, fname_lower=fname_lower, policy=policy
                     )
+                    new_def_raw = analyze_deferred_execution(path_str, target_sh_text, policy=policy)
                     orig_def_raw = analyze_deferred_execution(path_str, resolved_source or "", policy=policy)
-                    sh_diff_findings.extend(list((Counter(new_sh_raw) - Counter(orig_sh_raw)).elements()))
+                    sh_diff_findings.extend(
+                        rule for rule, _fp in (Counter(new_sh_pairs) - Counter(orig_sh_pairs)).elements()
+                    )
                     sh_diff_findings.extend(list((Counter(new_def_raw) - Counter(orig_def_raw)).elements()))
                 else:
-                    sh_diff_findings.extend(new_sh_raw)
-                    sh_diff_findings.extend(new_def_raw)
+                    sh_diff_findings.extend(
+                        analyze_shell_script_content(
+                            target_sh_text, is_ps1_script=is_ps1_script, fname_lower=fname_lower, policy=policy
+                        )
+                    )
+                    sh_diff_findings.extend(analyze_deferred_execution(path_str, target_sh_text, policy=policy))
             lang_name = "shell" if (ext in {".sh", ".bash", ".zsh", ".ksh"} or is_shell_shebang) else (ext.lstrip(".") or fname_lower)
         sh_diff_findings = list(dict.fromkeys(sh_diff_findings))
         return {
@@ -2725,14 +2745,18 @@ def _analyze_code_diff_impl(
             or any("ast_protected_file_access" in f for f in patched_visitor.findings)
         ):
             patched_visitor.findings.append("ast_secret_exfil_pattern")
-        seed_active: List[str] = []
+        seed_pairs: List[Tuple[str, str]] = []
         seed_supp: List[Dict[str, Any]] = []
         if seed_visitor is not None and resolved_source is not None:
-            seed_active, seed_supp = _partition_suppressed_ast_findings(seed_visitor, resolved_source, allow_suppression=allow_suppression)
-        patched_active, patched_supp = _partition_suppressed_ast_findings(patched_visitor, patched_source or "", allow_suppression=allow_suppression)
-        baseline_counts = Counter(seed_active)
-        delta_counts = Counter(patched_active) - baseline_counts
-        for finding, cnt in delta_counts.items():
+            seed_pairs, seed_supp = _partition_suppressed_ast_findings_fingerprinted(
+                seed_visitor, resolved_source, allow_suppression=allow_suppression
+            )
+        patched_pairs, patched_supp = _partition_suppressed_ast_findings_fingerprinted(
+            patched_visitor, patched_source or "", allow_suppression=allow_suppression
+        )
+        baseline_counts = Counter(seed_pairs)
+        delta_counts = Counter(patched_pairs) - baseline_counts
+        for (finding, _fp), cnt in delta_counts.items():
             if cnt > 0:
                 hunk_findings.append(finding)
         seed_supp_counts = Counter((s["rule"], s["reason"]) for s in seed_supp)

@@ -1241,7 +1241,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_init = sub.add_parser("init", help="Scan a project repository and generate starter Microbrains policy/config")
     p_init.add_argument("--scan", action="store_true", help="Scan project languages, baseline findings, and MCP pins")
     p_init.add_argument("--project-dir", default=".", help="Target repository directory to scan (default: .)")
-    p_init.add_argument("--max-files", type=int, default=2000, help="Maximum files to walk during scan")
+    p_init.add_argument("--max-files", type=int, default=2000, help="Maximum source code files to analyze during scan")
+    p_init.add_argument("--criticality", choices=["unknown", "low", "medium", "high"], default="unknown", help="Repository criticality tier ('high' enforces strict recommendations)")
     p_init.add_argument("--write-policy", default=None, help="Optional path to write starter policy JSON")
     p_init.add_argument("--json", action="store_true", help="Emit structured JSON scan output")
 
@@ -1252,7 +1253,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     if known.command == "init":
         from .core.project_scanner import format_scan_report, scan_project
 
-        rep = scan_project(known.project_dir, max_files=max(1, int(known.max_files)))
+        rep = scan_project(
+            known.project_dir,
+            max_files=max(1, int(known.max_files)),
+            criticality=str(known.criticality),
+        )
         if known.write_policy:
             wp = Path(known.write_policy)
             wp.parent.mkdir(parents=True, exist_ok=True)
