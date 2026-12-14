@@ -107,7 +107,7 @@ def check_mcp_handshake(base_url: str) -> bool:
     return True
 
 
-def check_server(base_url: str = "http://127.0.0.1:8080") -> int:
+def check_server(base_url: str = "http://127.0.0.1:8765") -> int:
     """Check /health and /mcp on base_url, supporting both full MCP and core-only builds."""
     health_ok = check_health(base_url)
     mcp_ok = check_mcp_handshake(base_url)
@@ -124,7 +124,7 @@ def check_server(base_url: str = "http://127.0.0.1:8080") -> int:
 
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("base_url", nargs="?", default="http://127.0.0.1:8080", help="Server base URL (default: http://127.0.0.1:8080)")
+    ap.add_argument("base_url", nargs="?", default="http://127.0.0.1:8765", help="Server base URL (default: http://127.0.0.1:8765)")
     args = ap.parse_args(argv)
     return check_server(args.base_url.rstrip("/"))
 

@@ -1246,10 +1246,56 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_init.add_argument("--write-policy", default=None, help="Optional path to write starter policy JSON")
     p_init.add_argument("--json", action="store_true", help="Emit structured JSON scan output")
 
+    p_ebpf = sub.add_parser("export-ebpf", help="Compile capability scope into a validated eBPF-LSM map spec or C header")
+    p_ebpf.add_argument("--scope-file", default=None, help="JSON file containing capability scope keys (file_allow, file_deny, network_allow, network_deny, process_allow, process_deny)")
+    p_ebpf.add_argument("--file-allow", action="append", default=[], help="Absolute file prefix to allow")
+    p_ebpf.add_argument("--file-deny", action="append", default=[], help="Absolute file prefix to deny")
+    p_ebpf.add_argument("--network-allow", action="append", default=[], help="CIDR network to allow")
+    p_ebpf.add_argument("--network-deny", action="append", default=[], help="CIDR network to deny")
+    p_ebpf.add_argument("--process-allow", action="append", default=[], help="Process pattern to allow")
+    p_ebpf.add_argument("--process-deny", action="append", default=[], help="Process pattern to deny")
+    p_ebpf.add_argument("--c-header", action="store_true", help="Emit C header (`AETHERIS_BPF_POLICY_H`) instead of JSON map spec")
+    p_ebpf.add_argument("--output", default=None, help="Write output to this path instead of stdout")
+
     for passthrough in ("audit", "doctor", "mcp-proxy", "meta-proxy", "pr-gate"):
         sub.add_parser(passthrough, add_help=False, help=f"Forward arguments to {passthrough}")
 
     known, unknown = parser.parse_known_args(argv)
+    if known.command == "export-ebpf":
+        from .core.ebpf_policy_compiler import BpfPolicyError, compile_capability_policy
+
+        scope: Dict[str, List[str]] = {}
+        if known.scope_file:
+            raw_scope = json.loads(Path(known.scope_file).read_text(encoding="utf-8"))
+            if not isinstance(raw_scope, dict):
+                print("ERROR: --scope-file must contain a JSON object", file=sys.stderr)
+                return 1
+            for k, v in raw_scope.items():
+                scope[str(k)] = [v] if isinstance(v, str) else [str(x) for x in (v or [])]
+        for key, cli_vals in (
+            ("file_allow", known.file_allow),
+            ("file_deny", known.file_deny),
+            ("network_allow", known.network_allow),
+            ("network_deny", known.network_deny),
+            ("process_allow", known.process_allow),
+            ("process_deny", known.process_deny),
+        ):
+            if cli_vals:
+                scope[key] = scope.get(key, []) + [str(x) for x in cli_vals]
+        try:
+            bpf_pol = compile_capability_policy(scope)
+            rendered = bpf_pol.to_c_header() if known.c_header else json.dumps(bpf_pol.to_map_spec(), indent=2)
+        except BpfPolicyError as exc:
+            print(f"ERROR: invalid eBPF capability policy: {exc}", file=sys.stderr)
+            return 1
+        if known.output:
+            out_p = Path(known.output)
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            out_p.write_text(rendered + ("\n" if not rendered.endswith("\n") else ""), encoding="utf-8")
+        else:
+            print(rendered, end="" if rendered.endswith("\n") else "\n")
+        return 0
+
     if known.command == "init":
         from .core.project_scanner import format_scan_report, scan_project
 

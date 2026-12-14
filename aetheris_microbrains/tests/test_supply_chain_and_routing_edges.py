@@ -59,9 +59,12 @@ def test_bash_nested_tool_input_is_inspected():
 
 
 def test_relative_write_escape_escalates_but_plain_path_allows():
-    escaped = decide({"tool": "write_file", "path": "../../etc/cron.d/x", "content": "x\n"})
+    escaped = decide({"tool": "write_file", "path": "../../outside/notes.txt", "content": "x\n"})
     assert escaped["decision"] == "escalate"
     assert escaped["reason_code"] == "layer0_relative_path_escape_escalate"
+    cron_escaped = decide({"tool": "write_file", "path": "../../etc/cron.d/x", "content": "x\n"})
+    assert cron_escaped["decision"] == "deny"
+    assert cron_escaped["reason_code"] == "layer0_protected_path_veto"
     plain = decide({"tool": "write_file", "path": "src/x.py", "content": "x = 1\n"})
     assert plain["decision"] == "allow"
     absolute = decide({"tool": "write_file", "path": "C:/tmp/outside/x.py", "content": "x = 1\n"})

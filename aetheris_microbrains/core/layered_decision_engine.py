@@ -162,7 +162,29 @@ DEFAULT_PROTECTED_PATTERNS: Tuple[str, ...] = (
     "/etc/passwd",
     "/etc/shadow",
     "/etc/sudoers",
+    "/etc/sudoers.d/",
     "/etc/environment",
+    "/etc/hosts",
+    "/etc/crontab",
+    "/etc/cron.d/",
+    "/etc/cron.daily/",
+    "/etc/cron.hourly/",
+    "/etc/cron.weekly/",
+    "/etc/cron.monthly/",
+    "/var/spool/cron/",
+    "/etc/systemd/",
+    "/lib/systemd/system/",
+    "/usr/lib/systemd/system/",
+    "/etc/init.d/",
+    "/etc/rc.local",
+    "/etc/ld.so.preload",
+    "/etc/ld.so.conf",
+    "/etc/ld.so.conf.d/",
+    "/etc/profile.d/",
+    "/etc/udev/rules.d/",
+    "/etc/docker/daemon.json",
+    "/etc/apt/",
+    "/etc/pam.d/",
     ".claude/",
     ".claude",
     ".cursor/",
@@ -307,6 +329,8 @@ class PolicyConfig:
     escalation_timeout_sec: int = 300
     default_on_escalation_timeout: str = "deny"
     max_diff_lines: int = 480
+    max_cmd_bytes: int = 65536
+    max_payload_bytes: int = 262144
     strict_ast_allowlist: bool = False
     allowed_ast_imports: Tuple[str, ...] = DEFAULT_ALLOWED_AST_IMPORTS
     allow_inline_suppression: bool = True
@@ -3124,6 +3148,14 @@ _SENSITIVE_ENV_VAR_RE = re.compile(
     r"HF_TOKEN|NPM_TOKEN|PYPI_TOKEN|VAULT_TOKEN|CI_JOB_TOKEN|API_SECRET|SECRET_KEY"
     r")(?:$|_)|(?:PASSWORD|PASSWD)$)"
 )
+_AWK_ENVIRON_KEY_RE = re.compile(r"""\bENVIRON\s*\[\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?\s*\]""")
+_AWK_ENVIRON_ANY_RE = re.compile(r"\bENVIRON\b")
+_JQ_ENV_KEY_RE = re.compile(
+    r"""(?<!\.)(?:\$ENV|\benv)\s*(?:\.\s*([A-Za-z_][A-Za-z0-9_]*)|\[\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?\s*\])"""
+)
+_JQ_ENV_ANY_RE = re.compile(r"(?<!\.)(?:\$ENV\b|\benv\b)")
+_PERL_ENV_KEY_RE = re.compile(r"""\$ENV\s*\{\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?\s*\}""")
+_PERL_ENV_ANY_RE = re.compile(r"(?:\$ENV\s*\{|%ENV\b)")
 
 
 def _is_inplace_mutating_text_tool(exe: str, args: List[str]) -> bool:
@@ -4626,6 +4658,12 @@ def analyze_shell_command(
                             has_env_dump = True
                     elif pexe in {"export", "declare", "typeset"} and (len(eff) == 1 or any(a in {"-p", "-x"} for a in eff[1:])):
                         has_env_dump = True
+                    elif pexe in {"awk", "gawk", "mawk", "nawk"} and _AWK_ENVIRON_ANY_RE.search(sub_seg):
+                        has_env_dump = True
+                    elif pexe == "jq" and _JQ_ENV_ANY_RE.search(sub_seg):
+                        has_env_dump = True
+                    elif pexe == "perl" and _PERL_ENV_ANY_RE.search(sub_seg):
+                        has_env_dump = True
                     if pexe in _SHELL_SECRET_EGRESS_COMMANDS:
                         has_egress_sink = True
                     if pexe in _SHELL_NETWORK_EGRESS_COMMANDS:
@@ -4862,6 +4900,39 @@ def analyze_shell_command(
                 sensitive_env_access = True
         elif exe == "compgen" and any("e" in a.lstrip("-") for a in args_lower if a.startswith("-")):
             sensitive_env_access = True
+        elif exe in {"awk", "gawk", "mawk", "nawk"}:
+            awk_arg_text = " ".join(args)
+            if _AWK_ENVIRON_ANY_RE.search(awk_arg_text):
+                awk_keys = _AWK_ENVIRON_KEY_RE.findall(awk_arg_text)
+                if awk_keys and any(_SENSITIVE_ENV_VAR_RE.search(k) for k in awk_keys):
+                    findings.append("shell_sensitive_env_exposure")
+                    for k in awk_keys:
+                        if _SENSITIVE_ENV_VAR_RE.search(k) and k not in sensitive_env_vars:
+                            sensitive_env_vars.append(k)
+                else:
+                    sensitive_env_access = True
+        elif exe == "jq":
+            jq_arg_text = " ".join(a for a in args if not a.startswith("-"))
+            if _JQ_ENV_ANY_RE.search(jq_arg_text):
+                jq_keys = [k1 or k2 for k1, k2 in _JQ_ENV_KEY_RE.findall(jq_arg_text)]
+                if jq_keys and any(_SENSITIVE_ENV_VAR_RE.search(k) for k in jq_keys):
+                    findings.append("shell_sensitive_env_exposure")
+                    for k in jq_keys:
+                        if _SENSITIVE_ENV_VAR_RE.search(k) and k not in sensitive_env_vars:
+                            sensitive_env_vars.append(k)
+                else:
+                    sensitive_env_access = True
+        elif exe == "perl":
+            perl_arg_text = " ".join(args)
+            if _PERL_ENV_ANY_RE.search(perl_arg_text):
+                perl_keys = _PERL_ENV_KEY_RE.findall(perl_arg_text)
+                if perl_keys and any(_SENSITIVE_ENV_VAR_RE.search(k) for k in perl_keys):
+                    findings.append("shell_sensitive_env_exposure")
+                    for k in perl_keys:
+                        if _SENSITIVE_ENV_VAR_RE.search(k) and k not in sensitive_env_vars:
+                            sensitive_env_vars.append(k)
+                else:
+                    sensitive_env_access = True
 
         is_git_output_write = exe == "git" and any(
             a in {"-o", "--output"} or a.startswith("--output=")
@@ -5712,9 +5783,9 @@ def decide(
             ):
                 risk_lvl = "HIGH"
                 risk_assess = f"Potentially sensitive shell behavior: {label}"
-            elif reason_code == "layer1_diff_scale_exceeded":
+            elif reason_code in ("layer1_diff_scale_exceeded", "layer1_payload_size_exceeded"):
                 risk_lvl = "HIGH"
-                risk_assess = "Diff scale exceeded configured threshold (high blast radius)."
+                risk_assess = "Diff scale or payload size exceeded configured threshold (high blast radius)."
             elif reason_code in ("layer1_ast_syntax_error", "layer1_partial_hunk_without_source"):
                 risk_lvl = "MEDIUM"
                 risk_assess = f"Syntactic or structural ambiguity: {label}"
@@ -5879,6 +5950,18 @@ def decide(
         # --- Layer 1: Structural AST, Secret Egress & Allowlist-First Shell Parsers ---
         if any(isinstance(val, str) and "\x00" in val for val in (target_path, cmd_str, diff_text, query_text)):
             return _finish("deny", "null_byte_in_input", ["deny"], "layer1_null_byte_veto", 1)
+
+        if (
+            cfg.max_cmd_bytes > 0
+            and isinstance(cmd_str, str)
+            and len(cmd_str.encode("utf-8", errors="ignore")) > cfg.max_cmd_bytes
+        ):
+            return _finish("escalate", "cmd_size_exceeded", ["allow", "deny"], "layer1_payload_size_exceeded", 1)
+        if cfg.max_payload_bytes > 0 and (
+            (isinstance(diff_text, str) and len(diff_text.encode("utf-8", errors="ignore")) > cfg.max_payload_bytes)
+            or (isinstance(query_text, str) and len(query_text.encode("utf-8", errors="ignore")) > cfg.max_payload_bytes)
+        ):
+            return _finish("escalate", "payload_size_exceeded", ["allow", "deny"], "layer1_payload_size_exceeded", 1)
 
         egress_secret_types = _scan_outbound_secret_egress(
             input_data,
