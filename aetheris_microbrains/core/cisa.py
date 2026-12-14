@@ -200,10 +200,11 @@ class VerificationReceipt:
         target_state_sha256: str = "",
         now_s: Optional[float] = None,
         ttl_s: Optional[float] = 300.0,
+        policy: Optional[Any] = None,
     ) -> "VerificationReceipt":
         issued = float(time.time() if now_s is None else now_s)
         exp = None if ttl_s is None else issued + max(0.0, float(ttl_s))
-        pub = ed25519_public_key_from_seed(seed32)
+        pub = ed25519_public_key_from_seed(seed32, policy=policy)
         draft = cls(
             op_id=str(op_id),
             verifier_id=str(verifier_id),
@@ -213,7 +214,7 @@ class VerificationReceipt:
             expires_at_s=exp,
             public_key=pub,
         )
-        sig = ed25519_sign(seed32, draft.canonical_payload())
+        sig = ed25519_sign(seed32, draft.canonical_payload(), policy=policy)
         return cls(
             op_id=draft.op_id,
             verifier_id=draft.verifier_id,
@@ -229,11 +230,19 @@ class VerificationReceipt:
         self,
         trusted_key: bytes,
         *,
+        expected_op_id: Optional[str] = None,
         expected_input_digest: Optional[str] = None,
         current_state_sha256: Optional[str] = None,
         now_s: Optional[float] = None,
+        revoked_keys: Optional[Collection[bytes]] = None,
     ) -> bool:
         if len(self.public_key) != 32 or len(self.signature) != 64:
+            return False
+        if revoked_keys is not None:
+            revoked_set = {bytes(k) for k in revoked_keys}
+            if bytes(trusted_key) in revoked_set or bytes(self.public_key) in revoked_set:
+                return False
+        if expected_op_id is not None and str(expected_op_id) != self.op_id:
             return False
         if self.expires_at_s is not None:
             check_now = float(time.time() if now_s is None else now_s)
@@ -354,9 +363,11 @@ class ExecutionEnvelope:
                 if v_key is not None:
                     r_ok = self.receipt.verify(
                         v_key,
+                        expected_op_id=self.op_id,
                         expected_input_digest=expected_input_digest,
                         current_state_sha256=current_sha256,
                         now_s=now_s,
+                        revoked_keys=revoked_keys,
                     )
             checks["receipt"] = bool(r_ok)
             if not r_ok:
@@ -412,9 +423,11 @@ def authorize_cisa_commit(
             if v_key is not None:
                 r_ok = receipt.verify(
                     v_key,
+                    expected_op_id=op_id,
                     expected_input_digest=expected_input_digest,
                     current_state_sha256=current_state_sha256,
                     now_s=now_s,
+                    revoked_keys=revoked_keys,
                 )
         if not r_ok:
             return {"allowed": False, "reason": "missing_or_invalid_verification_receipt", "remaining_budget": budget}
@@ -453,13 +466,13 @@ def verify_compositional_trace_refinement(trace: Sequence[Mapping[str, Any]]) ->
                 "to": tx_state,
             })
         compensated_after_vfs = bool(step.get("compensated_after_vfs", False))
-        preconditions_at_commit = bool(step.get("preconditions_at_commit", True))
+        preconditions_at_commit = bool(step.get("preconditions_at_commit", False))
         if compensated_after_vfs:
             violations.append({"step": idx, "invariant": "Inv_NoCompensationAfterVFSCommit"})
         if tx_state in {"vfs_committed", "committed"} and not preconditions_at_commit:
             violations.append({"step": idx, "invariant": "Inv_NoUnsafeExecution"})
         if tx_state == "vfs_committed" and prev_state == "prepared":
-            pre_now = bool(step.get("grant_valid", True) and step.get("state_fresh", True) and step.get("cbf_safe", True))
+            pre_now = bool(step.get("grant_valid", False) and step.get("state_fresh", False) and step.get("cbf_safe", False))
             if not pre_now or not preconditions_at_commit:
                 violations.append({"step": idx, "invariant": "Inv_CommittedRequiresValidPreconditions"})
         prev_state = tx_state

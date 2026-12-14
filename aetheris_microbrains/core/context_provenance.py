@@ -150,6 +150,7 @@ class TrustAuthority:
 
     authority_id: str
     seed32: bytes
+    policy: Optional[Any] = None
 
     def __post_init__(self) -> None:
         if not str(self.authority_id).strip():
@@ -159,7 +160,7 @@ class TrustAuthority:
 
     @property
     def public_key(self) -> bytes:
-        return ed25519_public_key_from_seed(self.seed32)
+        return ed25519_public_key_from_seed(self.seed32, policy=self.policy)
 
     def issue(
         self,
@@ -170,6 +171,7 @@ class TrustAuthority:
         expires_at_s: Optional[float] = None,
         ttl_s: Optional[float] = None,
         grant_id: str = "",
+        policy: Optional[Any] = None,
     ) -> TrustGrant:
         issued = float(time.time() if now_s is None else now_s)
         resolved_exp = expires_at_s
@@ -178,16 +180,18 @@ class TrustAuthority:
             if not math.isfinite(ttl_val) or ttl_val < 0.0:
                 raise ValueError("ttl_s must be finite and >= 0")
             resolved_exp = issued + ttl_val
+        eff_policy = policy if policy is not None else self.policy
+        pub_key = ed25519_public_key_from_seed(self.seed32, policy=eff_policy)
         grant = TrustGrant(
             origin_id=str(origin_id),
             trust_domain=str(trust_domain),
             authority_id=str(self.authority_id),
             issued_at_s=issued,
-            public_key=self.public_key,
+            public_key=pub_key,
             expires_at_s=resolved_exp,
             grant_id=str(grant_id),
         )
-        return replace(grant, signature=ed25519_sign(self.seed32, grant.canonical_payload()))
+        return replace(grant, signature=ed25519_sign(self.seed32, grant.canonical_payload(), policy=eff_policy))
 
 
 @dataclass(frozen=True)
@@ -443,6 +447,7 @@ class DeclassificationEvent:
         seed32: bytes,
         now_s: Optional[float] = None,
         nonce: Optional[str] = None,
+        policy: Optional[Any] = None,
     ) -> "DeclassificationEvent":
         event = cls(
             origin_id=envelope.origin_id,
@@ -454,9 +459,9 @@ class DeclassificationEvent:
             envelope_digest=envelope.digest(),
             nonce=str(nonce or f"declass-{time.time_ns()}"),
             approver_capability=str(approver_capability),
-            public_key=ed25519_public_key_from_seed(seed32),
+            public_key=ed25519_public_key_from_seed(seed32, policy=policy),
         )
-        return replace(event, signature=ed25519_sign(seed32, event.canonical_payload()))
+        return replace(event, signature=ed25519_sign(seed32, event.canonical_payload(), policy=policy))
 
     def verify(self, trusted_key: bytes) -> bool:
         if bytes(trusted_key) != bytes(self.public_key) and self.public_key:
@@ -767,14 +772,19 @@ class TraceDependenceGraph:
         authorities: Optional[Mapping[str, bytes]] = None,
         declassifications: Iterable[DeclassificationEvent] = (),
         now_s: Optional[float] = None,
+        revoked_grant_ids: Optional[Collection[str]] = None,
+        revoked_keys: Optional[Collection[bytes]] = None,
     ) -> Dict[str, Any]:
         """Verify no untrusted or un-declassified tainted ancestor reaches a privileged sink."""
         if step_id not in self.steps:
             raise KeyError(f"unknown step_id {step_id!r}")
         auth_map = authorities or {}
+        revoked_kset = {bytes(k) for k in revoked_keys} if revoked_keys is not None else set()
         declass_by_origin: Dict[str, FrozenSet[str]] = {}
         for ev in declassifications:
-            if any(ev.verify(k) for k in auth_map.values()):
+            if revoked_kset and bytes(ev.public_key) in revoked_kset:
+                continue
+            if any(bytes(k) not in revoked_kset and ev.verify(k) for k in auth_map.values()):
                 cur = declass_by_origin.get(ev.origin_id, frozenset())
                 declass_by_origin[ev.origin_id] = cur | ev.labels
 
@@ -785,7 +795,12 @@ class TraceDependenceGraph:
             if env is None:
                 continue
             rem_taints = sorted(env.taint_labels - declass_by_origin.get(env.origin_id, frozenset()))
-            is_trusted = env.trusted and env.verify_trust(auth_map, now_s=now_s)
+            is_trusted = env.trusted and env.verify_trust(
+                auth_map,
+                now_s=now_s,
+                revoked_grant_ids=revoked_grant_ids,
+                revoked_keys=revoked_keys,
+            )
             if not is_trusted or rem_taints:
                 blocked_sources.append({
                     "step_id": sid,
@@ -812,6 +827,8 @@ def explain_sink_block(
     authorities: Optional[Mapping[str, bytes]] = None,
     declassifications: Iterable[DeclassificationEvent] = (),
     now_s: Optional[float] = None,
+    revoked_grant_ids: Optional[Collection[str]] = None,
+    revoked_keys: Optional[Collection[bytes]] = None,
 ) -> Dict[str, Any]:
     """Produce counterfactual minimal-cut remediation guidance when a TDG sink is blocked."""
     verdict = tdg.check_sink_safety(
@@ -819,6 +836,8 @@ def explain_sink_block(
         authorities=authorities,
         declassifications=declassifications,
         now_s=now_s,
+        revoked_grant_ids=revoked_grant_ids,
+        revoked_keys=revoked_keys,
     )
     if verdict["allowed"]:
         return {

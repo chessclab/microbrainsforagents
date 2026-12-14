@@ -285,3 +285,138 @@ def test_prod_embodied_forbid_python_ed25519_sign_and_host_ipc_mutations(tmp_pat
         with urllib.request.urlopen(req_stop, timeout=3.0) as resp:
             assert resp.status == 200
         t.join(timeout=3.0)
+
+
+def test_receipt_op_id_revocation_tdg_revocation_fail_closed_trace_and_ed25519_wrappers(monkeypatch):
+    from aetheris_microbrains.core import ed25519_and_uri_guard as ed_mod
+    from aetheris_microbrains.core.cisa import (
+        CisaPlan,
+        CognitiveOp,
+        CognitiveOpKind,
+        ExecutionEnvelope,
+        VerificationReceipt,
+        authorize_cisa_commit,
+    )
+    from aetheris_microbrains.core.context_provenance import DeclassificationEvent
+
+    prod_pol = PolicyConfig(profile="prod")
+    auth_strict = TrustAuthority("a-strict", b"\x51" * 32)
+    verifier_seed = b"\x52" * 32
+    v_pub = ed_mod.ed25519_public_key_from_seed(verifier_seed)
+    v_keys = {"verifier-1": v_pub}
+    auth_keys = {auth_strict.authority_id: auth_strict.public_key}
+
+    grant = auth_strict.issue("policy:root", "policy", now_s=100.0, ttl_s=120.0, grant_id="g-r1")
+    prov = DataEnvelope(
+        "policy",
+        "policy",
+        "policy:root",
+        integrity="trusted",
+        allowed_uses=frozenset({"instruction", "data", "tool_arg"}),
+        trust_grant=grant,
+    )
+
+    # 1. Wrong op_id receipt must fail in ExecutionEnvelope and authorize_cisa_commit
+    wrong_op_receipt = VerificationReceipt.create(
+        op_id="c_other",
+        verifier_id="verifier-1",
+        input_digest=prov.digest(),
+        seed32=verifier_seed,
+        now_s=100.0,
+        ttl_s=60.0,
+    )
+    env_wrong_op = ExecutionEnvelope(op_id="c1", provenance=prov, trust_grant=grant, receipt=wrong_op_receipt)
+    res_wrong_op = env_wrong_op.verify_all(
+        authorities=auth_keys,
+        verifier_keys=v_keys,
+        now_s=110.0,
+        require_receipt=True,
+    )
+    assert res_wrong_op["allowed"] is False
+    assert res_wrong_op["reason"] == "missing_or_invalid_verification_receipt"
+
+    good_receipt = VerificationReceipt.create(
+        op_id="c1",
+        verifier_id="verifier-1",
+        input_digest=prov.digest(),
+        seed32=verifier_seed,
+        now_s=100.0,
+        ttl_s=60.0,
+    )
+    plan = CisaPlan((
+        CognitiveOp("o1", CognitiveOpKind.OBSERVE),
+        CognitiveOp("v1", CognitiveOpKind.VERIFY, depends_on=frozenset({"o1"})),
+        CognitiveOp("c1", CognitiveOpKind.COMMIT, depends_on=frozenset({"v1"})),
+    ))
+    rev_commit = authorize_cisa_commit(
+        plan,
+        "c1",
+        grant=grant,
+        authorities=auth_keys,
+        remaining_budget=2,
+        now_s=110.0,
+        revoked_keys={v_pub},
+        receipt=good_receipt,
+        verifier_keys=v_keys,
+        require_receipt=True,
+    )
+    assert rev_commit["allowed"] is False
+    assert rev_commit["reason"] == "missing_or_invalid_verification_receipt"
+
+    # 2. TDG check_sink_safety + explain_sink_block honor revoked_grant_ids and revoked_keys
+    tdg = TraceDependenceGraph()
+    tdg.add_step("obs", "observe", envelope=prov)
+    tdg.add_step("sink", "tool", input_ids=("obs",), sink="Bash")
+    assert tdg.check_sink_safety("sink", authorities=auth_keys, now_s=110.0)["allowed"] is True
+    assert (
+        tdg.check_sink_safety("sink", authorities=auth_keys, now_s=110.0, revoked_grant_ids={"g-r1"})["allowed"]
+        is False
+    )
+    assert (
+        explain_sink_block(
+            tdg,
+            "sink",
+            authorities=auth_keys,
+            now_s=110.0,
+            revoked_keys={auth_strict.public_key},
+        )["allowed"]
+        is False
+    )
+
+    # 3. verify_compositional_trace_refinement fails closed when precondition keys are omitted
+    omitted = verify_compositional_trace_refinement([
+        {"tx_state": "prepared"},
+        {"tx_state": "vfs_committed"},
+    ])
+    assert omitted["ok"] is False
+
+    # 4. Internal crypto wrappers propagate policy.forbid_python_ed25519_sign when native TCB is absent
+    monkeypatch.setattr(ed_mod, "ed25519_public_key_native", lambda _s: None)
+    monkeypatch.setattr(ed_mod, "ed25519_sign_native", lambda _s, _m: None)
+
+    for fn in (
+        lambda: ed_mod.ed25519_public_key_from_seed(b"\x53" * 32, policy=prod_pol),
+        lambda: TrustAuthority("a-prod", b"\x53" * 32, policy=prod_pol).issue("p", "policy"),
+        lambda: VerificationReceipt.create(
+            op_id="c1",
+            verifier_id="v",
+            input_digest="d",
+            seed32=b"\x53" * 32,
+            policy=prod_pol,
+        ),
+        lambda: DeclassificationEvent.create(
+            prov,
+            {"UNTRUSTED_WEB"},
+            justification="reviewed safe content",
+            approver="sec",
+            approver_capability="cap",
+            policy_version="1.0",
+            seed32=b"\x53" * 32,
+            policy=prod_pol,
+        ),
+    ):
+        try:
+            fn()
+            raise AssertionError("expected PermissionError under prod policy without native Ed25519")
+        except PermissionError:
+            pass

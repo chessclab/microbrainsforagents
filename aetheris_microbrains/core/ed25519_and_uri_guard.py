@@ -260,9 +260,12 @@ def ed25519_public_key_from_seed(
     seed32: bytes | str,
     *,
     allow_non_ct_python_fallback: bool = True,
+    policy: Optional[Any] = None,
 ) -> bytes:
     """Derive 32-byte RFC 8032 Ed25519 public key, preferring branchless `#![no_std]` Rust over Python PyLong."""
     _check_signing_policy()
+    if policy is not None and bool(getattr(policy, "forbid_python_ed25519_sign", False)):
+        allow_non_ct_python_fallback = False
     native = ed25519_public_key_native(seed32)
     if native is not None:
         return native
