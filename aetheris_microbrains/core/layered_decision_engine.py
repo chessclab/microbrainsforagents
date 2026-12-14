@@ -902,6 +902,16 @@ def evaluate_layer0_policy(
         }
     if target_path and is_protected_path(target_path, cfg):
         if is_write or clean_tool in ("", "apply_patch"):
+            if (
+                str(cfg.profile or "strict").strip().lower() in {"dev", "guardrails"}
+                and _is_agent_instruction_or_memory_doc(target_path)
+            ):
+                return {
+                    "decision": "escalate",
+                    "risk_class": risk_class,
+                    "reason_code": "layer0_agent_doc_write_requires_confirmation",
+                    "protected_path": target_path,
+                }
             return {
                 "decision": "deny",
                 "risk_class": risk_class,
@@ -1666,6 +1676,13 @@ _NON_PYTHON_LANGUAGE_FILENAMES: Set[str] = {
 _NON_PYTHON_LANGUAGE_EXTS: Set[str] = {".gradle", ".nix", ".cmake"}
 _PYTHON_SOURCE_EXTS = frozenset({".py", ".pyi", ".pyw"})
 _PYTHON_AST_DIFF_EXTS = frozenset({".py", ".pyi", ".pyw", ".ipynb"})
+_SHELL_SCRIPT_NONFATAL_FINDINGS = frozenset({
+    "shell_command_substitution",
+    "shell_backtick_substitution",
+    "shell_parameter_expansion_obfuscation",
+    "shell_ansi_c_quoting",
+    "shell_process_substitution",
+})
 
 
 def _relative_path_escapes(path: Any) -> bool:
@@ -2342,6 +2359,7 @@ def _analyze_code_diff_impl(
             backend_name = df_res["ast_parser_backend"]
             lang_name = "dockerfile"
         else:
+            is_ps1_script = ext == ".ps1"
             for ln in dedented.splitlines():
                 stripped = ln.strip()
                 if not stripped or stripped.startswith("#"):
@@ -2352,9 +2370,19 @@ def _analyze_code_diff_impl(
                     stripped = stripped.lstrip("@-+").strip()
                     if not stripped:
                         continue
-                sh_res = analyze_shell_command(stripped, policy=policy)
+                sh_res = analyze_shell_command(stripped, policy=policy, force_powershell=is_ps1_script)
                 if not sh_res.get("is_safe", True):
+                    sh_cmds = [str(c).lower() for c in (sh_res.get("commands") or ())]
                     for f_item in sh_res.get("findings", []):
+                        if f_item in _SHELL_SCRIPT_NONFATAL_FINDINGS:
+                            continue
+                        if (
+                            f_item == "shell_direct_rce_builtin"
+                            and not is_ps1_script
+                            and "eval" not in sh_cmds
+                            and any(c in {"source", ".", "exec"} for c in sh_cmds)
+                        ):
+                            continue
                         sh_diff_findings.append(f"shell_script_unsafe_cmd:{f_item}")
             sh_diff_findings.extend(analyze_deferred_execution(path_str, dedented, policy=policy))
             lang_name = "shell" if (ext in {".sh", ".bash", ".zsh", ".ksh"} or is_shell_shebang) else (ext.lstrip(".") or fname_lower)
@@ -2922,6 +2950,7 @@ SAFE_DEV_SHELL_COMMANDS: Set[str] = {
     "go", "gofmt", "golangci-lint", "rustc", "rustfmt", "clippy",
     "make", "cmake", "ninja", "just", "bazel", "gradle", "gradlew", "mvn", "mvnw",
     "dotnet", "javac", "java", "gcc", "g++", "clang", "clang++", "zig", "swift",
+    "flutter", "dart",
     "ruby", "bundle", "rspec", "php", "composer", "mix", "elixir",
 }
 SAFE_GIT_SUBCOMMANDS: Set[str] = {
@@ -5053,6 +5082,31 @@ def _is_agent_control_plane_path(path_str: str) -> bool:
     if any(cred in norm for cred in _AGENT_CREDENTIAL_SEGMENTS):
         return False
     return any(seg in _AGENT_CONTROL_PLANE_SEGMENTS for seg in norm_segments)
+
+
+def _is_agent_instruction_or_memory_doc(path_str: str) -> bool:
+    """True for markdown instruction/memory docs (`AGENTS.md`, `CLAUDE.md`, `.claude/projects/.../memory/*.md`)."""
+    raw = str(path_str or "")
+    if not raw or "\x00" in raw:
+        return False
+    raw_norm = raw.replace("\\", "/").strip().lower()
+    raw_segments = [seg for seg in raw_norm.split("/") if seg]
+    if ".." in raw_segments:
+        return False
+    norm = posixpath.normpath(raw_norm)
+    norm_segments = [seg for seg in norm.split("/") if seg]
+    if ".." in norm_segments:
+        return False
+    if any(cred in norm for cred in _AGENT_CREDENTIAL_SEGMENTS):
+        return False
+    base = norm_segments[-1] if norm_segments else ""
+    if base in {"agents.md", "claude.md"}:
+        return True
+    return (
+        (".claude/projects/" in f"/{norm}" or norm.startswith(".claude/projects/"))
+        and "/memory/" in norm
+        and norm.endswith(".md")
+    )
 
 
 _VERIFIED_SHELL_TOOLS: Set[str] = {
