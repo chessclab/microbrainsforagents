@@ -114,6 +114,14 @@ def test_compositional_trace_refinement_valid_and_invalid():
     invs = {v["invariant"] for v in bad_rollback["violations"]}
     assert "Inv_NoCompensationAfterVFSCommit" in invs
 
+    bad_init = verify_compositional_trace_refinement([
+        {"tx_state": "vfs_committed", "preconditions_at_commit": True},
+    ])
+    assert bad_init["ok"] is False
+    bad_init_invs = {v["invariant"] for v in bad_init["violations"]}
+    assert "InitState" in bad_init_invs
+    assert "Inv_CommittedRequiresValidPreconditions" in bad_init_invs
+
 
 def test_counterfactual_explain_sink_block_and_policy_diff():
     auth = TrustAuthority("exp-auth", b"\x41" * 32)

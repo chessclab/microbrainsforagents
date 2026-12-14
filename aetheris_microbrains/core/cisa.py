@@ -458,7 +458,14 @@ def verify_compositional_trace_refinement(trace: Sequence[Mapping[str, Any]]) ->
         if tx_state not in _VALID_TX_STATES:
             violations.append({"step": idx, "invariant": "ValidState", "tx_state": tx_state})
             continue
-        if prev_state is not None and tx_state not in _ALLOWED_TX_TRANSITIONS.get(prev_state, frozenset()):
+        if prev_state is None and tx_state != "idle":
+            violations.append({
+                "step": idx,
+                "invariant": "InitState",
+                "tx_state": tx_state,
+                "expected": "idle",
+            })
+        elif prev_state is not None and tx_state not in _ALLOWED_TX_TRANSITIONS.get(prev_state, frozenset()):
             violations.append({
                 "step": idx,
                 "invariant": "RefinementTransition",
@@ -471,7 +478,7 @@ def verify_compositional_trace_refinement(trace: Sequence[Mapping[str, Any]]) ->
             violations.append({"step": idx, "invariant": "Inv_NoCompensationAfterVFSCommit"})
         if tx_state in {"vfs_committed", "committed"} and not preconditions_at_commit:
             violations.append({"step": idx, "invariant": "Inv_NoUnsafeExecution"})
-        if tx_state == "vfs_committed" and prev_state == "prepared":
+        if tx_state == "vfs_committed" and prev_state != "vfs_committed":
             pre_now = bool(step.get("grant_valid", False) and step.get("state_fresh", False) and step.get("cbf_safe", False))
             if not pre_now or not preconditions_at_commit:
                 violations.append({"step": idx, "invariant": "Inv_CommittedRequiresValidPreconditions"})
