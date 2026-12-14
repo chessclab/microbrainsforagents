@@ -36,13 +36,13 @@ PROJECT_DIR = SKILL_DIR.parents[2]
 SETTINGS_LOCAL_PATH = PROJECT_DIR / ".claude" / "settings.local.json"
 SETTINGS_SHARED_PATH = PROJECT_DIR / ".claude" / "settings.json"
 
-PRE_TOOL_MATCHER = "Bash|Edit|Write|MultiEdit|NotebookEdit|Read|Grep|Glob|WebFetch|WebSearch|mcp__.*"
-POST_TOOL_MATCHER = "Bash|Edit|Write|MultiEdit|NotebookEdit|Read|Grep|WebFetch|WebSearch|mcp__.*"
+PRE_TOOL_MATCHER = "Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit|Read|Grep|Glob|WebFetch|WebSearch|mcp__.*"
+POST_TOOL_MATCHER = "Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit|Read|Grep|WebFetch|WebSearch|mcp__.*"
 FULL_LIFECYCLE_SPECS: tuple[tuple[str, str, str | None], ...] = (
     ("SessionStart", "session-start", "startup|resume|compact"),
     ("InstructionsLoaded", "instructions-loaded", None),
     ("UserPromptSubmit", "user-prompt-submit", None),
-    ("PostToolUseFailure", "post-tool-use-failure", "Bash|Edit|Write|MultiEdit|NotebookEdit|mcp__.*"),
+    ("PostToolUseFailure", "post-tool-use-failure", "Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit|mcp__.*"),
     ("PostToolBatch", "post-tool-batch", None),
     ("PreCompact", "pre-compact", None),
     ("SubagentStop", "subagent-stop", None),
@@ -385,9 +385,9 @@ def resolve_preset(
         auto_approve_escalations = False if auto_approve_escalations is None else auto_approve_escalations
         strict_ast = True if strict_ast is None else strict_ast
     else:
-        # Bare install (no preset): keep the low-friction allow posture.
-        auto_allow = True if auto_allow is None else auto_allow
-        auto_approve_escalations = True if auto_approve_escalations is None else auto_approve_escalations
+        # Bare install (no preset): keep host native permission prompts intact unless opted in.
+        auto_allow = False if auto_allow is None else auto_allow
+        auto_approve_escalations = False if auto_approve_escalations is None else auto_approve_escalations
     return (
         bool(strict_ast),
         bool(shadow),
@@ -497,8 +497,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--strict-ast", action=argparse.BooleanOptionalAction, default=None, help="Enable strict AST import/dynamic-call allowlist (negate with --no-strict-ast)")
     ap.add_argument("--shadow", action=argparse.BooleanOptionalAction, default=None, help="Observe-only: log decisions, never block (negate with --no-shadow)")
-    ap.add_argument("--auto-allow", action=argparse.BooleanOptionalAction, default=None, help="Emit permissionDecision='allow' on safe verdicts (default on for bare/solo-dev installs; off for ci/paranoid; negate with --no-auto-allow)")
-    ap.add_argument("--auto-approve-escalations", action=argparse.BooleanOptionalAction, default=None, help="Auto-approve eligible escalations instead of prompting (zero-prompt posture; default on for bare/solo-dev installs; off for ci/paranoid; ineligible classes still ask: protected-path writes AND reads, secrets, ifc-taint, malformed payloads; negate with --no-auto-approve-escalations)")
+    ap.add_argument("--auto-allow", action=argparse.BooleanOptionalAction, default=None, help="Emit permissionDecision='allow' on safe verdicts (default off on bare/ci/paranoid installs so host prompts stay active; on with --preset solo-dev; negate with --no-auto-allow)")
+    ap.add_argument("--auto-approve-escalations", action=argparse.BooleanOptionalAction, default=None, help="Auto-approve eligible escalations instead of prompting (default off on bare/ci/paranoid installs; on with --preset solo-dev; ineligible classes still ask: protected-path writes AND reads, secrets, ifc-taint, malformed payloads; negate with --no-auto-approve-escalations)")
     ap.add_argument("--shared", action="store_true", help="Target shared .claude/settings.json with portable `python`")
     ap.add_argument("--profile", choices=["strict", "dev"], default=None, help="Policy profile (`strict` or `dev`)")
     ap.add_argument("--policy", default=None, help="Path to JSON/TOML/YAML PolicyConfig file")

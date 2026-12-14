@@ -17,11 +17,11 @@ and fail-closed escalation. It is a static-analysis layer, NOT an OS sandbox.
 Run the bundled installer (idempotent, merges without clobbering existing hooks).
 It writes `.claude/settings.local.json` (gitignored, pinned to your local Python)
 and registers `PreToolUse` + synchronous `PostToolUse` for
-`Bash|Edit|Write|MultiEdit|NotebookEdit|Read|Grep|Glob|WebFetch|WebSearch|mcp__.*`
+`Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit|Read|Grep|Glob|WebFetch|WebSearch|mcp__.*`
 with fail-closed `"onFailure": "block"` and `--session-state auto`:
 
 ```bash
-python .claude/skills/microbrains/install_hook.py              # enforce mode (defaults: auto-allow, auto-approve escalations, session state)
+python .claude/skills/microbrains/install_hook.py              # enforce mode (safe default: no auto-allow, keeps host permission prompts; session state auto)
 python .claude/skills/microbrains/install_hook.py --shadow     # observe-only
 python .claude/skills/microbrains/install_hook.py --preset solo-dev   # also: ci, paranoid
 python .claude/skills/microbrains/install_hook.py --strict-ast --profile dev

@@ -1664,6 +1664,8 @@ _NON_PYTHON_LANGUAGE_FILENAMES: Set[str] = {
     "gemfile", "rakefile", "jenkinsfile", "vagrantfile", "podfile", "go.mod", "flake.nix",
 }
 _NON_PYTHON_LANGUAGE_EXTS: Set[str] = {".gradle", ".nix", ".cmake"}
+_PYTHON_SOURCE_EXTS = frozenset({".py", ".pyi", ".pyw"})
+_PYTHON_AST_DIFF_EXTS = frozenset({".py", ".pyi", ".pyw", ".ipynb"})
 
 
 def _relative_path_escapes(path: Any) -> bool:
@@ -2221,7 +2223,7 @@ def _analyze_code_diff_impl(
     line_count = len(diff_text.splitlines())
 
     resolved_source = original_source
-    if resolved_source is None and path_str and (ext == ".py" or not ext or (edit_ops and ext == ".json")):
+    if resolved_source is None and path_str and (ext in _PYTHON_SOURCE_EXTS or not ext or (edit_ops and ext == ".json")):
         try:
             candidate_path = Path(path_str)
             if candidate_path.is_file() and candidate_path.stat().st_size <= 512 * 1024:
@@ -2378,12 +2380,7 @@ def _analyze_code_diff_impl(
         }
 
     if (
-        ext in {
-            ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
-            ".css", ".html", ".md", ".yaml", ".yml", ".toml", ".txt",
-            ".c", ".cpp", ".cc", ".cxx", ".h", ".hpp", ".hh", ".rs", ".go", ".sql", ".rb", ".java", ".php",
-            ".tf", ".tfvars", ".hcl", ".pth", ".ini", ".cfg", ".xml", ".svg", ".lock",
-        }
+        (ext and ext not in _PYTHON_AST_DIFF_EXTS)
         or fname_lower == "procfile"
         or fname_lower in _NON_PYTHON_LANGUAGE_FILENAMES
         or ext in _NON_PYTHON_LANGUAGE_EXTS
@@ -4332,7 +4329,12 @@ def _analyze_powershell_invocation(
     return dedup_findings, dedup_unrec, (not dedup_findings and not dedup_unrec)
 
 
-def analyze_shell_command(cmd_str: Optional[str], policy: Optional[PolicyConfig] = None) -> Dict[str, Any]:
+def analyze_shell_command(
+    cmd_str: Optional[str],
+    policy: Optional[PolicyConfig] = None,
+    *,
+    force_powershell: bool = False,
+) -> Dict[str, Any]:
     """Layer 1 structural POSIX/Windows shell parser using shlex tokenization.
 
     Combines explicit destructive pattern blocking, wrapper unwrapping (`env`, `sudo`,
@@ -4671,11 +4673,21 @@ def analyze_shell_command(cmd_str: Optional[str], policy: Optional[PolicyConfig]
                 sensitive_env_access = True
             for e_var in ps_extra.get("sensitive_env_vars") or ():
                 sensitive_env_vars.append(e_var)
-        elif os.name == "nt" and exe in (
-            _PS_SAFE_READONLY_CMDLETS
-            | set(_PS_DANGEROUS_CMDLETS)
-            | _PS_MUTATING_CMDLETS
-        ) and exe not in _PS_UNIX_DELEGATED_DESTRUCTIVE:
+        elif (
+            (force_powershell or os.name == "nt")
+            and (
+                exe in (
+                    _PS_SAFE_READONLY_CMDLETS
+                    | set(_PS_DANGEROUS_CMDLETS)
+                    | _PS_MUTATING_CMDLETS
+                )
+                or (
+                    force_powershell
+                    and ("::" in sub or exe in {"&", "."} or exe.startswith("&"))
+                )
+            )
+            and exe not in _PS_UNIX_DELEGATED_DESTRUCTIVE
+        ):
             # Bare PowerShell cmdlets (including each stage of a pipeline) use
             # the same narrow inspection path as `powershell -Command`. Only
             # known cmdlets are routed here so hyphenated native executables
@@ -5044,7 +5056,7 @@ def _is_agent_control_plane_path(path_str: str) -> bool:
 
 
 _VERIFIED_SHELL_TOOLS: Set[str] = {
-    "run_command", "execute_shell", "run_tests", "pytest_runner", "git_commit",
+    "run_command", "execute_shell", "run_tests", "pytest_runner", "git_commit", "powershell", "pwsh",
 }
 _VERIFIED_EDIT_WRITE_TOOLS: Set[str] = {
     "write_file", "repo_write", "edit_file", "str_replace_editor", "apply_patch", "format_code",
@@ -5330,7 +5342,7 @@ def decide(
         # Shell aliases (Bash/terminal/...) get the same target fallback as the
         # canonical names, and nested tool_input is inspected like hook payloads.
         _shell_alias = str(tool_name).strip().lower() in {
-            "run_command", "execute_shell", "bash", "shell", "shell_command", "exec_command", "terminal",
+            "run_command", "execute_shell", "bash", "powershell", "pwsh", "shell", "shell_command", "exec_command", "terminal",
         }
         cmd_str = input_data.get("cmd") or input_data.get("command")
         if cmd_str is None and _shell_alias:
@@ -5726,7 +5738,8 @@ def decide(
             )
 
         if cmd_str:
-            sh_res = analyze_shell_command(cmd_str, policy=cfg)
+            _is_ps_tool = raw_tool in {"powershell", "pwsh"} or clean_tool in {"powershell", "pwsh"}
+            sh_res = analyze_shell_command(cmd_str, policy=cfg, force_powershell=_is_ps_tool)
             if not sh_res["is_safe"]:
                 return _finish("deny", sh_res["findings"][0], ["deny"], "layer1_shell_parser_veto", 1)
             if sh_res.get("protected_path_reads"):

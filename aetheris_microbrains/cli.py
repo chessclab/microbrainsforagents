@@ -248,14 +248,14 @@ def _build_generic_hook_bundle(
         pre_hook["onFailure"] = "block"
     pre_matcher = (
         "run_shell_command|read_file|write_file|edit|grep_search|glob|find_files|list_directory|web_fetch|web_search|"
-        "Bash|Edit|Write|MultiEdit|NotebookEdit|Read|Grep|Glob|WebFetch|WebSearch|mcp__.*"
+        "Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit|Read|Grep|Glob|WebFetch|WebSearch|mcp__.*"
         if host == "qwen"
-        else "Bash|Edit|Write|MultiEdit|NotebookEdit|Read|Grep|Glob|WebFetch|WebSearch|mcp__.*"
+        else "Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit|Read|Grep|Glob|WebFetch|WebSearch|mcp__.*"
     )
     post_matcher = (
         pre_matcher
         if host == "qwen"
-        else "Bash|Edit|Write|MultiEdit|NotebookEdit|Read|Grep|WebFetch|WebSearch|mcp__.*"
+        else "Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit|Read|Grep|WebFetch|WebSearch|mcp__.*"
     )
     return {
         "hooks": {
