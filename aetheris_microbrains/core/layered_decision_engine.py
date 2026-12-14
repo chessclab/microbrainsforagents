@@ -1787,7 +1787,9 @@ def _partition_suppressed_ast_findings_fingerprinted(
         if supp_match is not None:
             suppressed.append({"rule": rule, "line": supp_match[0], "reason": supp_match[1]})
         else:
-            active.append((rule, str(sf.get("ast_fp") or "")))
+            scope = str(sf.get("scope") or "module")
+            ast_fp = str(sf.get("ast_fp") or "")
+            active.append((rule, f"{scope}:{ast_fp}"))
 
     total_counts = Counter(visitor.findings)
     for rule, cnt in (total_counts - handled_counts).items():

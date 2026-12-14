@@ -74,7 +74,7 @@ def scan_project(
     criticality: str = "unknown",
     state_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    """Scan a project tree prioritizing source code files up to ``max_files`` scanned files."""
+    """Scan a project tree with exact coverage accounting and conservative unknown-criticality defaults."""
     root = Path(project_dir).resolve()
     crit = str(criticality or "unknown").strip().lower()
     if crit not in _VALID_CRITICALITY:
@@ -85,8 +85,12 @@ def scan_project(
 
     ext_counts: Counter[str] = Counter()
     total_files_walked = 0
+    eligible_code_files = 0
     scanned_code_files = 0
-    truncated_reason: Optional[str] = None
+    skipped_oversize_files = 0
+    skipped_unreadable_files = 0
+    not_scanned_due_to_limit = 0
+    walk_truncated = False
     strict_blocked_files: List[str] = []
     dev_blocked_files: List[str] = []
     has_agent_docs = any((root / name).is_file() for name in ("AGENTS.md", "CLAUDE.md"))
@@ -98,7 +102,7 @@ def scan_project(
         dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIRS)
         for fname in sorted(filenames):
             if total_files_walked >= walk_cap:
-                truncated_reason = "walk_cap"
+                walk_truncated = True
                 break
             total_files_walked += 1
             fpath = Path(dirpath) / fname
@@ -106,14 +110,17 @@ def scan_project(
             ext_counts[ext] += 1
             if fpath.suffix.lower() not in _SCANNABLE_EXTS:
                 continue
-            if scanned_code_files >= code_cap:
-                truncated_reason = "code_cap"
-                break
+            eligible_code_files += 1
             try:
                 if fpath.stat().st_size > 256 * 1024:
+                    skipped_oversize_files += 1
+                    continue
+                if scanned_code_files >= code_cap:
+                    not_scanned_due_to_limit += 1
                     continue
                 content = fpath.read_text(encoding="utf-8", errors="ignore")
             except OSError:
+                skipped_unreadable_files += 1
                 continue
             scanned_code_files += 1
             rel_str = str(fpath.relative_to(root)).replace("\\", "/")
@@ -130,10 +137,16 @@ def scan_project(
             )
             if has_hard_dev:
                 dev_blocked_files.append(rel_str)
-        if truncated_reason is not None:
+        if walk_truncated:
             break
 
+    truncated_reason: Optional[str] = None
+    if walk_truncated:
+        truncated_reason = "walk_cap"
+    elif not_scanned_due_to_limit > 0:
+        truncated_reason = "code_cap"
     truncated = truncated_reason is not None
+
     mcp_servers = _collect_mcp_servers(root)
     pins = load_mcp_pins(state_dir=state_dir)
     unpinned_mcp: List[str] = []
@@ -147,31 +160,39 @@ def scan_project(
             unpinned_mcp.append(srv_name)
 
     uses_multi_lang = any(ext_counts.get(e, 0) > 0 for e in _MULTI_LANG_DEV_EXTS)
+    dev_ergonomics_indicated = bool(uses_multi_lang or has_agent_docs or strict_blocked_files)
+
     if crit == "high":
         recommended_profile = "strict"
         strict_ast_flag = True
         inline_supp = False
+    elif crit in {"low", "medium"}:
+        recommended_profile = "dev" if dev_ergonomics_indicated else "strict"
+        strict_ast_flag = False
+        inline_supp = True
     else:
-        recommended_profile = "dev" if (uses_multi_lang or has_agent_docs or strict_blocked_files) else "strict"
+        # Unknown criticality defaults conservatively to strict rather than auto-loosening.
+        recommended_profile = "strict"
         strict_ast_flag = False
         inline_supp = True
 
     if truncated:
         confidence = "preliminary_truncated"
     elif crit == "unknown":
-        confidence = "heuristic_unknown_criticality"
+        confidence = "conservative_unknown_criticality"
     else:
         confidence = "explicit_criticality"
 
     assumptions: List[str] = []
     if truncated:
         assumptions.append(
-            f"Scan stopped early ({truncated_reason}: walked={total_files_walked}, scanned={scanned_code_files}); re-run with higher --max-files for full coverage."
+            f"Scan stopped early ({truncated_reason}: walked={total_files_walked}, scanned={scanned_code_files}, unreached_due_to_limit={not_scanned_due_to_limit}); re-run with higher --max-files for full coverage."
         )
     if crit == "unknown":
-        assumptions.append(
-            "Project criticality was not specified (--criticality unknown); re-run with --criticality high for production/high-risk repositories to keep strict AST allowlisting."
-        )
+        msg = "Project criticality was not specified (--criticality unknown); conservatively keeping profile='strict'."
+        if dev_ergonomics_indicated:
+            msg += " Detected multi-language/agent-doc signals; pass --criticality medium (or --profile dev) if dev ergonomics are desired."
+        assumptions.append(msg)
     if recommended_profile == "dev":
         assumptions.append(
             "dev profile softens subprocess/rmtree/unsafe-C findings to confirmation prompts; policy remains enforceable via human escalation."
@@ -186,13 +207,22 @@ def scan_project(
 
     install_cmd = f"python .claude/skills/microbrains/install_hook.py --project-dir {root} --profile {recommended_profile}"
     shadow_cmd = f"python .claude/skills/microbrains/install_hook.py --project-dir {root} --shadow --profile {recommended_profile}"
+    dev_opt_in_cmd = (
+        f"python .claude/skills/microbrains/install_hook.py --project-dir {root} --profile dev"
+        if dev_ergonomics_indicated
+        else None
+    )
 
     return {
         "schema": "aetheris-project-scan/v1",
         "project_dir": str(root),
         "criticality": crit,
         "total_files_walked": total_files_walked,
+        "eligible_code_files": eligible_code_files,
         "scanned_code_files": scanned_code_files,
+        "skipped_oversize_files": skipped_oversize_files,
+        "skipped_unreadable_files": skipped_unreadable_files,
+        "not_scanned_due_to_limit": not_scanned_due_to_limit,
         "max_code_files": code_cap,
         "truncated": truncated,
         "truncated_reason": truncated_reason,
@@ -211,6 +241,7 @@ def scan_project(
         "recommended_profile": recommended_profile,
         "recommended_install_cmd": install_cmd,
         "recommended_shadow_cmd": shadow_cmd,
+        "recommended_dev_cmd": dev_opt_in_cmd,
         "starter_policy": starter_policy,
     }
 
@@ -219,7 +250,12 @@ def format_scan_report(report: Dict[str, Any]) -> str:
     """Render a concise human-readable report for `aetheris init --scan`."""
     lines = [
         f"Aetheris Microbrains Project Scan: {report['project_dir']}",
-        f"  Files walked: {report['total_files_walked']} | code scanned: {report['scanned_code_files']} | truncated={report['truncated']} ({report['recommendation_confidence']})",
+        (
+            f"  Files walked: {report['total_files_walked']} | eligible: {report['eligible_code_files']} "
+            f"| scanned: {report['scanned_code_files']} | oversize: {report['skipped_oversize_files']} "
+            f"| unreadable: {report['skipped_unreadable_files']} | limit-skipped: {report['not_scanned_due_to_limit']} "
+            f"| truncated={report['truncated']} ({report['recommendation_confidence']})"
+        ),
         f"  Criticality: {report['criticality']} | top extensions: {', '.join(f'{k}={v}' for k, v in list(report['extensions'].items())[:8]) or 'none'}",
         f"  Baseline findings on new full Write: strict={report['strict_baseline_flagged_count']}, dev(hard)={report['dev_baseline_hard_flagged_count']}",
         f"  Delta-Write note: {report['delta_write_note']}",
@@ -234,4 +270,6 @@ def format_scan_report(report: Dict[str, Any]) -> str:
         f"  Install (safe prompts): {report['recommended_install_cmd']}",
         f"  Observe-only (--shadow): {report['recommended_shadow_cmd']}",
     ])
+    if report.get("recommended_dev_cmd") and report["recommended_profile"] != "dev":
+        lines.append(f"  Optional dev ergonomics: {report['recommended_dev_cmd']}")
     return "\n".join(lines)

@@ -338,6 +338,7 @@ def analyze_shell_script_findings_with_fingerprints(
     findings: List[Tuple[str, str]] = []
     script_protected_reads: List[str] = []
     script_sensitive_env_vars: List[str] = []
+    script_network_egress_sinks: List[str] = []
     script_downloaded_targets: Set[str] = set()
     script_has_env_dump = False
     script_has_network_egress = False
@@ -410,6 +411,9 @@ def analyze_shell_script_findings_with_fingerprints(
             script_has_env_dump = True
         if any(c in _lde._SHELL_NETWORK_EGRESS_COMMANDS for c in sh_cmds):
             script_has_network_egress = True
+            norm_sink = " ".join(snippet.split())
+            if norm_sink and norm_sink not in script_network_egress_sinks:
+                script_network_egress_sinks.append(norm_sink)
 
         if is_ps1_script:
             ps_targets = [snippet]
@@ -443,6 +447,9 @@ def analyze_shell_script_findings_with_fingerprints(
                         script_sensitive_env_vars.append(ev)
             if _PS_NET_EGRESS_RE.search(snippet):
                 script_has_network_egress = True
+                norm_ps_sink = " ".join(snippet.split())
+                if norm_ps_sink and norm_ps_sink not in script_network_egress_sinks:
+                    script_network_egress_sinks.append(norm_ps_sink)
 
         if not sh_res.get("is_safe", True):
             for f_item in sh_res.get("findings", []):
@@ -480,15 +487,16 @@ def analyze_shell_script_findings_with_fingerprints(
                 continue
         _inspect_snippet(stripped)
 
+    egress_sinks_fp = "|".join(sorted(script_network_egress_sinks))
     if script_protected_reads and script_has_network_egress:
         findings.append((
             "shell_script_unsafe_cmd:shell_staged_protected_path_egress",
-            _script_snippet_fp("|".join(sorted(script_protected_reads))),
+            _script_snippet_fp(f"{'|'.join(sorted(script_protected_reads))}=>{egress_sinks_fp}"),
         ))
     if (script_sensitive_env_vars or script_has_env_dump) and script_has_network_egress:
         findings.append((
             "shell_script_unsafe_cmd:shell_staged_env_egress",
-            _script_snippet_fp("|".join(sorted(script_sensitive_env_vars or ["env_dump"]))),
+            _script_snippet_fp(f"{'|'.join(sorted(script_sensitive_env_vars or ['env_dump']))}=>{egress_sinks_fp}"),
         ))
     return findings
 

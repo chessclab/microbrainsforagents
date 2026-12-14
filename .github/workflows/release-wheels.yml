@@ -59,11 +59,20 @@ jobs:
           path: dist/*
 
   verify-wheel-install:
-    needs: build-dist-and-sbom
+    needs: [build-native, build-dist-and-sbom]
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        include:
+          - os: ubuntu-latest
+            label: linux-x86_64
+            gate_bin: aetheris-gate
+          - os: windows-latest
+            label: windows-x86_64
+            gate_bin: aetheris-gate.exe
+          - os: macos-latest
+            label: macos-arm64
+            gate_bin: aetheris-gate
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/setup-python@v6
@@ -74,7 +83,12 @@ jobs:
         with:
           name: aetheris-dist-and-sbom
           path: dist
-      - name: Install wheel in fresh venv and smoke-test CLI
+      - name: Download platform native binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: aetheris-native-${{ matrix.label }}
+          path: native-bin
+      - name: Install wheel and native shim in fresh venv, then verify Python + native runtime
         shell: bash
         run: |
           python -m venv clean_env
@@ -88,6 +102,28 @@ jobs:
           "$VENV_PY" -m aetheris_microbrains.cli --help > /dev/null
           "$VENV_PY" -m aetheris_microbrains.cli verify-core --strict
           "$VENV_PY" -m aetheris_microbrains.cli init --scan --json > /dev/null
+          "$VENV_PY" -c "
+          import json, os, pathlib, shutil, subprocess, aetheris_microbrains as mb
+          from aetheris_microbrains.core import rust_shim
+          pkg_bin = pathlib.Path(mb.__file__).resolve().parent / '_bin'
+          pkg_bin.mkdir(parents=True, exist_ok=True)
+          for item in pathlib.Path('native-bin').iterdir():
+              if item.is_file():
+                  dst = pkg_bin / item.name
+                  shutil.copy2(item, dst)
+                  if os.name != 'nt':
+                      os.chmod(dst, 0o755)
+          found_gate = rust_shim.find_aetheris_gate()
+          found_cdylib = rust_shim.find_aetheris_gate_cdylib()
+          assert found_gate and pathlib.Path(found_gate).name == '${{ matrix.gate_bin }}', f'Unexpected gate binary: {found_gate}'
+          assert found_cdylib and pathlib.Path(found_cdylib).is_file(), f'Missing native cdylib: {found_cdylib}'
+          proc = subprocess.run([found_gate, '--self-test'], capture_output=True, text=True, check=True)
+          st = json.loads(proc.stdout.strip())
+          assert st.get('ok') is True and st.get('layer0_native_veto') is True, st
+          rt_lib = rust_shim.get_native_rt_gate_lib()
+          assert rt_lib is not None, 'Failed to load native cdylib via C-ABI'
+          print('native_shim_verified', found_gate, found_cdylib)
+          "
 
   publish-github-release:
     if: startsWith(github.ref, 'refs/tags/v')

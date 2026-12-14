@@ -936,6 +936,7 @@ class UniversalDomainEngine:
         self.audit_recovery_required: bool = False
         self.audit_last_error: Optional[str] = None
         self.last_commit_status: Optional[Dict[str, Any]] = None
+        self._flushed_decision_ids: Set[str] = set()
         self.audit_outbox: List[Dict[str, Any]] = self._load_audit_outbox()
 
     def _load_audit_outbox(self) -> List[Dict[str, Any]]:
@@ -961,16 +962,17 @@ class UniversalDomainEngine:
                 raise AuditOutboxCorruptedError(err_msg) from exc
             return []
 
-    def _save_audit_outbox(self) -> None:
+    def _save_audit_outbox(self, entries: Optional[List[Dict[str, Any]]] = None) -> None:
         if self._audit_outbox_path is None:
             return
+        payload = self.audit_outbox if entries is None else entries
         p = self._audit_outbox_path
         p.parent.mkdir(parents=True, exist_ok=True)
         with file_lock(p):
             fd, tmp_name = tempfile.mkstemp(prefix=f".{p.name}.", dir=str(p.parent))
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                    fh.write(json.dumps(self.audit_outbox, sort_keys=True, separators=(",", ":")) + "\n")
+                    fh.write(json.dumps(payload, sort_keys=True, separators=(",", ":")) + "\n")
                     fh.flush()
                     try:
                         os.fsync(fh.fileno())
@@ -1589,11 +1591,15 @@ class UniversalDomainEngine:
         )
 
     def flush_audit_outbox(self) -> int:
-        """Retry delivery of buffered COMMITTED audit events whose initial recording failed."""
+        """Retry delivery of buffered COMMITTED audit events with decision_id dedup and write-first persistence."""
         with self._lock:
             flushed = 0
             remaining: List[Dict[str, Any]] = []
             for idx, entry in enumerate(self.audit_outbox):
+                did = str(entry.get("decision_id") or "")
+                if did and did in self._flushed_decision_ids:
+                    flushed += 1
+                    continue
                 try:
                     self._record(
                         str(entry.get("tool_name") or self.domain),
@@ -1605,17 +1611,28 @@ class UniversalDomainEngine:
                             str(entry.get("reason") or "ok"),
                         ),
                         phase=str(entry.get("phase") or "COMMITTED"),
-                        decision_id=str(entry.get("decision_id") or ""),
+                        decision_id=did,
                     )
+                    if did:
+                        self._flushed_decision_ids.add(did)
                     flushed += 1
                 except Exception:
                     remaining.extend(self.audit_outbox[idx:])
                     break
-            self.audit_outbox = remaining
             try:
-                self._save_audit_outbox()
+                self._save_audit_outbox(entries=remaining)
             except Exception as save_exc:
-                _log.debug("Failed to persist flushed audit outbox: %s", save_exc)
+                err_msg = f"audit_outbox_flush_persist_failed:{save_exc}"
+                self.audit_recovery_required = True
+                self.audit_last_error = err_msg
+                _log.warning("Failed to persist flushed audit outbox; retaining in-memory queue: %s", save_exc)
+                if self._strict_audit_durability:
+                    raise AuditOutboxCorruptedError(err_msg) from save_exc
+                return flushed
+            self.audit_outbox = remaining
+            if not remaining:
+                self.audit_recovery_required = False
+                self.audit_last_error = None
             return flushed
 
     def evaluate(
