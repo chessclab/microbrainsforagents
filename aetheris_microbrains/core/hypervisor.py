@@ -533,6 +533,7 @@ class AgentHypervisor:
         domain_state_provider: Optional[Any] = None,
         domain_config: Optional[Mapping[str, Any]] = None,
         require_replay_guard: Optional[bool] = None,
+        domain_profile: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Run unified hypervisor pre-execution checks, attenuation, sandbox, and checkpoints."""
         tool_low = str(tool_raw or norm.get("tool") or "").strip().lower()
@@ -662,8 +663,9 @@ class AgentHypervisor:
         dom_updated_args: Optional[Dict[str, Any]] = None
         dom_res: Optional[Dict[str, Any]] = None
         if eff_domain != "none":
-            from .domain_gateway import DomainEnvelopeGateway
+            from .domain_gateway import DomainEnvelopeGateway, resolve_domain_gateway_profile
 
+            eff_dom_profile = resolve_domain_gateway_profile(domain_profile or os.getenv("AETHERIS_DOMAIN_PROFILE"))
             dom_gw = DomainEnvelopeGateway(
                 domain_mode=eff_domain,
                 strict_freshness=bool(strict_domain_freshness or os.getenv("AETHERIS_DOMAIN_STRICT") == "1"),
@@ -671,6 +673,7 @@ class AgentHypervisor:
                 domain_config=domain_config,
                 replay_guard=self._replay_guard,
                 require_replay_guard=eff_req_replay,
+                profile=eff_dom_profile,
             )
             dom_gw.load_state(_read_json_dict(self.domain_state_path))
             dom_res = dom_gw.evaluate_tool_call(

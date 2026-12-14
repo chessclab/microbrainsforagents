@@ -20,6 +20,23 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Tuple
 
+_BOUNDS_REASON_TOKENS = (
+    "bound",
+    "limit",
+    "range",
+    "polytope",
+    "infeasible",
+    "exceed",
+    "clamp",
+    "overflow",
+    "threshold",
+    "max_",
+    "min_",
+    "high",
+    "low",
+    "violation",
+    "out_of",
+)
 _ALLOW_WORDS = frozenset({"allow", "allowed", "permit", "permitted", "pass", "passed", "ok", "project", "projected"})
 _DENY_WORDS = frozenset(
     {"deny", "denied", "block", "blocked", "reject", "rejected", "escalate", "escalated", "abstain", "abstained", "halt", "safe_halt", "veto", "vetoed"}
@@ -215,6 +232,8 @@ def generate_cases(domain: str, spec: Any, *, now_ms: int = 1_000_000) -> List[C
             if dec in _DENY_WORDS:
                 if any(bad in reason for bad in ("saga_registration_required", "stale_telemetry", "unknown_domain")):
                     return False, f"{key}={over} rejected for unrelated reason {reason!r}"
+                if reason and (key.lower() not in reason) and not any(tok in reason for tok in _BOUNDS_REASON_TOKENS):
+                    return False, f"{key}={over} rejected for non-bounds reason {reason!r}"
                 return True, f"{key}={over} -> {dec} (rejected: {reason or 'denied'})"
             if dec not in _ALLOW_WORDS:
                 return False, f"{key}={over} -> protocol_error:unrecognized_decision={dec!r}"

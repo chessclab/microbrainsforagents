@@ -890,6 +890,7 @@ def evaluate_hook_payload(
             domain_mode=eff_domain,
             domain_config=eff_domain_cfg,
             require_replay_guard=bool(getattr(policy, "require_replay_guard", False)),
+            domain_profile=getattr(policy, "profile", None) or os.getenv("AETHERIS_DOMAIN_PROFILE"),
         )
         ov_dec = hv_pre.get("override_decision")
         dv = hv_pre.get("domain_verdict")
@@ -918,15 +919,19 @@ def evaluate_hook_payload(
         if isinstance(hv_pre.get("updated_domain_args"), dict):
             hv_updated_domain_args = dict(hv_pre["updated_domain_args"])
     elif (eff_domain or eff_domain_cfg is not None) and not shadow_mode:
-        from .core.domain_gateway import DomainEnvelopeGateway
+        from .core.domain_gateway import DomainEnvelopeGateway, resolve_domain_gateway_profile
         from .core.security_hardening import ReplayWindowGuard
 
         t_raw_dom, r_inp_dom = _extract_tool_and_input(payload if isinstance(payload, dict) else {})
+        eff_dom_profile = resolve_domain_gateway_profile(
+            getattr(policy, "profile", None) or os.getenv("AETHERIS_DOMAIN_PROFILE")
+        )
         gw = DomainEnvelopeGateway(
             domain_mode=eff_domain or "auto",
             domain_config=eff_domain_cfg,
             replay_guard=ReplayWindowGuard(get_state_dir() / "hook_domain_replay_window.json"),
             require_replay_guard=bool(getattr(policy, "require_replay_guard", False)),
+            profile=eff_dom_profile,
         )
         dv = gw.evaluate_tool_call(
             t_raw_dom or str(norm.get("tool") or ""),

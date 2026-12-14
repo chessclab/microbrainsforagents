@@ -419,7 +419,7 @@ def test_aet01_to_aet11_atomicity_audit_and_integrations(tmp_path):
     assert ok_frames[-2]["state"]["decision_id"] == ok_frames[-1]["state"]["decision_id"]
 
     class _FailingRegistry(PersistentLeaseRegistry):
-        def record_nonce(self, nonce, *, issued_at_s=0.0, expires_at_s=None, now_s=None):
+        def record_nonce(self, nonce, *, issued_at_s=0.0, expires_at_s=None, now_s=None, owner_tx_id=None):
             raise OSError("disk full")
 
     eng_fail = UniversalDomainEngine(atomic_spec, lease_root_secret="lease-sec", lease_registry=_FailingRegistry(tmp_path / "lease_fail.json"))
@@ -678,3 +678,130 @@ def test_aet12_to_aet16_replay_consistency_profiles_and_outbox(tmp_path):
     assert eng_ob.audit_outbox == []
     assert eng_ob.recorder._frames[-1]["state"]["phase"] == "COMMITTED"
     assert eng_ob.recorder._frames[-1]["state"]["decision_id"] == ob_dec_id
+
+
+def test_aet17_to_aet22_ownership_durable_outbox_profiles_and_oracle(tmp_path):
+    import time
+
+    from aetheris_microbrains.core.domain_conformance import generate_cases, run_conformance
+    from aetheris_microbrains.core.universal_runtime import (
+        DisconnectedAutonomyLease,
+        DomainExtensionSpec,
+        FieldBound,
+        PersistentLeaseRegistry,
+        UniversalDomainEngine,
+        mint_offline_lease,
+    )
+    from aetheris_microbrains.hook import evaluate_hook_payload
+    from aetheris_microbrains.mcp_proxy import MCPProxyGateway
+
+    now_s = time.time()
+
+    # AET-17: Conditional remove_nonce enforces owner_tx_id and registry_version
+    lreg = PersistentLeaseRegistry(tmp_path / "own_lease_reg.json")
+    ver1 = lreg.record_nonce("n-own-1", issued_at_s=now_s, owner_tx_id="tx-owner-A")
+    assert ver1 >= 1
+    assert lreg.remove_nonce("n-own-1", expected_owner_tx_id="tx-wrong") is False
+    assert lreg.has_nonce("n-own-1") is True
+    assert lreg.remove_nonce("n-own-1", expected_owner_tx_id="tx-owner-A", expected_version=ver1 + 99) is False
+    assert lreg.has_nonce("n-own-1") is True
+    assert lreg.remove_nonce("n-own-1", expected_owner_tx_id="tx-owner-A", expected_version=ver1) is True
+    assert lreg.has_nonce("n-own-1") is False
+
+    # AET-18: Durable audit_outbox_path survives engine restart
+    outbox_path = tmp_path / "durable_outbox.json"
+    spec_ob = DomainExtensionSpec(
+        domain="dur_ob_dom",
+        tool_prefixes=("dob_",),
+        bounds=(FieldBound("v", 0.0, 10.0, 1.0),),
+    )
+    eng1 = UniversalDomainEngine(spec_ob, audit_outbox_path=outbox_path)
+    prep_1 = eng1.prepare("dob_step", {"v": 3.0, "observed_at_s": now_s}, now_s=now_s)
+
+    def _boom_rec(**_kw):
+        raise OSError("recorder offline")
+
+    eng1.recorder.record = _boom_rec
+    prep_1.commit()
+    assert outbox_path.is_file() and len(eng1.audit_outbox) == 1
+
+    eng2 = UniversalDomainEngine(spec_ob, audit_outbox_path=outbox_path)
+    assert len(eng2.audit_outbox) == 1
+    assert eng2.flush_audit_outbox() == 1
+    assert eng2.audit_outbox == []
+    eng3 = UniversalDomainEngine(spec_ob, audit_outbox_path=outbox_path)
+    assert eng3.audit_outbox == []
+
+    # AET-19: DisconnectedAutonomyLease no longer exposes misplaced flush_audit_outbox
+    assert not hasattr(DisconnectedAutonomyLease(lease_id="l-clean", issued_at_s=now_s), "flush_audit_outbox")
+
+    # AET-20: Gateway commit failure before replay does NOT consume replay sequence number
+    class _FailingNonceReg(PersistentLeaseRegistry):
+        fail_now = True
+
+        def record_nonce(self, nonce, *, issued_at_s=0.0, expires_at_s=None, now_s=None, owner_tx_id=None):
+            if self.fail_now:
+                raise OSError("transient disk error")
+            return super().record_nonce(nonce, issued_at_s=issued_at_s, expires_at_s=expires_at_s, now_s=now_s, owner_tx_id=owner_tx_id)
+
+    fail_lreg = _FailingNonceReg(tmp_path / "gw_lease_retry.json")
+    gw_tx = DomainEnvelopeGateway(domain_mode="auto", require_replay_guard=True)
+    lease_spec = DomainExtensionSpec(
+        domain="gw_tx_dom",
+        tool_prefixes=("gwtx_",),
+        bounds=(FieldBound("val", 0.0, 10.0, 1.0),),
+        default_offline_lease=mint_offline_lease(
+            lease_id="l-gw", domain="gw_tx_dom", issued_at_s=now_s, expires_at_s=now_s + 300.0, root_secret="gw-sec"
+        ),
+    )
+    gw_tx.register_domain_spec(lease_spec)
+    gw_tx.envelopes["gw_tx_dom"]._lease_root_secret = "gw-sec"
+    gw_tx.envelopes["gw_tx_dom"]._lease_registry = fail_lreg
+
+    try:
+        gw_tx.evaluate_tool_call("gwtx_run", {"seq_no": 7, "val": 2.0, "observed_at_s": now_s}, now_s=now_s)
+        raise AssertionError("expected OSError")
+    except OSError:
+        pass
+    assert gw_tx.replay_guard.peek("gw_tx_dom", 7)["ok"] is True
+    fail_lreg.fail_now = False
+    retry_ok = gw_tx.evaluate_tool_call("gwtx_run", {"seq_no": 7, "val": 2.0, "observed_at_s": now_s}, now_s=now_s)
+    assert retry_ok["allowed"] is True and retry_ok["outcome"] == "ALLOW"
+
+    # AET-21: MCPProxyGateway and hook.py propagate domain security profiles end-to-end
+    mcp_sc = MCPProxyGateway(state_dir=tmp_path / "mcp_sc", domain_mode="auto", domain_profile="safety_critical")
+    assert mcp_sc.domain_gateway.profile == "safety_critical"
+    assert mcp_sc.domain_gateway.fail_closed_on_unknown is True
+    assert mcp_sc.evaluate_tool_call("srv", "unknown_sc_tool", {})["decision"] == "deny"
+
+    hook_sc = evaluate_hook_payload(
+        {"tool_name": "plc_write", "tool_input": {}},
+        profile="embodied",
+        domain="auto",
+        hypervisor=False,
+    )
+    assert hook_sc["decision"] == "deny"
+
+    # AET-22: Bounds conformance rejects denials with non-bounds reason and accepts bounds reason
+    b_cases = generate_cases("d", {"control_bounds": {"x": (0.0, 5.0)}}, now_ms=1_000_000)
+
+    class _NonBoundsDenyEngine:
+        def evaluate(self, domain, payload):
+            if domain == "__aetheris_conformance_unknown_domain__":
+                return {"decision": "deny"}
+            if "value" in payload:
+                return {"decision": "deny", "reason": "invalid_nan"}
+            return {"decision": "deny", "reason": "missing_auth_header"}
+
+    rep_bad = run_conformance(_NonBoundsDenyEngine(), b_cases, domain="d")
+    assert "bounds_projected_or_rejected" in {f["case"] for f in rep_bad.to_dict()["failed"]}
+
+    class _BoundsDenyEngine:
+        def evaluate(self, domain, payload):
+            if domain == "__aetheris_conformance_unknown_domain__":
+                return {"decision": "deny"}
+            if "value" in payload:
+                return {"decision": "deny", "reason": "invalid_nan"}
+            return {"decision": "deny", "reason": "x_exceeds_limit"}
+
+    assert run_conformance(_BoundsDenyEngine(), b_cases, domain="d").ok is True

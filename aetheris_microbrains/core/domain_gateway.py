@@ -208,6 +208,18 @@ CRITICAL_PHYSICAL_DOMAINS: frozenset[str] = frozenset(
 )
 
 
+def resolve_domain_gateway_profile(profile: Optional[str]) -> str:
+    """Normalize runtime policy/CLI profile into canonical DomainEnvelopeGateway profile."""
+    raw = str(profile or "").strip().lower()
+    if not raw or raw in {"dev", "development", "strict", "guardrails"}:
+        return "development"
+    if raw in {"prod", "production"}:
+        return "production"
+    if raw in {"embodied", "safety_critical"}:
+        return "safety_critical"
+    raise ValueError(f"Unsupported DomainEnvelopeGateway profile: {profile!r}")
+
+
 class DomainEnvelopeGateway:
     """Stateful gateway evaluating, configuring, persisting, and projecting across all 30 domains."""
 
@@ -228,15 +240,7 @@ class DomainEnvelopeGateway:
     ) -> None:
         mode = str(domain_mode or "auto").strip().lower()
         self.domain_mode = mode if mode in SUPPORTED_DOMAIN_MODES else "auto"
-        prof = str(profile or "development").strip().lower()
-        if prof in {"dev", "development"}:
-            canon_profile = "development"
-        elif prof in {"prod", "production"}:
-            canon_profile = "production"
-        elif prof in {"safety_critical", "embodied"}:
-            canon_profile = "safety_critical"
-        else:
-            raise ValueError(f"Unsupported DomainEnvelopeGateway profile: {profile!r}")
+        canon_profile = resolve_domain_gateway_profile(profile)
         self.profile: str = canon_profile
         self.strict_freshness = bool(strict_freshness or canon_profile == "safety_critical")
         self.state_provider = state_provider
@@ -576,6 +580,8 @@ class DomainEnvelopeGateway:
             eval_args = dict(arg_dict)
             if obs_f is not None and "observed_at_s" not in eval_args:
                 eval_args["observed_at_s"] = obs_f
+            pending_replay = (replay_sid, int(sec2_res["seq_no"])) if sec2_res.get("seq_no") is not None else None
+            replay_recorded = pending_replay is not None
             with env._lock:
                 prep = env.prepare(
                     tool_name,
@@ -583,25 +589,27 @@ class DomainEnvelopeGateway:
                     now_s=now_val,
                     trusted_context=trusted_context,
                     _check_replay_guard=False,
+                    _pending_replay=pending_replay,
                 )
                 verdict = prep.verdict
                 if prep.allowed:
-                    if sec2_res.get("seq_no") is not None:
-                        rec_r = self.replay_guard.check_and_record(replay_sid, int(sec2_res["seq_no"]))
-                        if not rec_r.get("ok"):
-                            verdict = EnvelopeVerdict(domain, False, "deny", str(rec_r.get("reason") or "replay_rejected"))
+                    try:
+                        prep.commit()
+                    except RuntimeError as exc:
+                        if "replay_commit_rejected" in str(exc):
+                            reason = str(exc).split(":", 1)[-1] or "replay_rejected"
+                            rej_rep = EnvelopeVerdict(domain, False, "deny", reason)
                             return {
                                 "matched": True,
                                 "domain": domain,
                                 "allowed": False,
-                                "action": verdict.action,
-                                "outcome": _outcome_for_verdict(verdict.action, False),
-                                "reason": verdict.reason,
+                                "action": rej_rep.action,
+                                "outcome": _outcome_for_verdict(rej_rep.action, False),
+                                "reason": rej_rep.reason,
                                 "updated_args": None,
-                                "verdict": verdict.to_dict(),
+                                "verdict": rej_rep.to_dict(),
                             }
-                        replay_recorded = True
-                    prep.commit()
+                        raise
             if verdict.action == "project" and isinstance(verdict.filtered, Mapping):
                 updated.update(verdict.filtered)
         else:

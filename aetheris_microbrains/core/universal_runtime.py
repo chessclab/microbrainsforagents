@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 import hashlib
 import hmac
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -39,6 +40,8 @@ from .security_hardening import (
     verify_action_intent_and_replay,
 )
 from .state_freshness import verify_sensor_freshness
+
+_log = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -485,32 +488,6 @@ class DisconnectedAutonomyLease:
     reusable_until_expiry: bool = False
     signature: str = ""
 
-    def flush_audit_outbox(self) -> int:
-        """Retry delivery of buffered COMMITTED audit events whose initial recording failed."""
-        with self._lock:
-            flushed = 0
-            remaining: List[Dict[str, Any]] = []
-            for idx, entry in enumerate(self.audit_outbox):
-                try:
-                    self._record(
-                        str(entry.get("tool_name") or self.domain),
-                        {},
-                        EnvelopeVerdict(
-                            self.domain,
-                            True,
-                            str(entry.get("action") or "allow"),
-                            str(entry.get("reason") or "ok"),
-                        ),
-                        phase=str(entry.get("phase") or "COMMITTED"),
-                        decision_id=str(entry.get("decision_id") or ""),
-                    )
-                    flushed += 1
-                except Exception:
-                    remaining.extend(self.audit_outbox[idx:])
-                    break
-            self.audit_outbox = remaining
-            return flushed
-
     def evaluate(
         self,
         *,
@@ -551,7 +528,12 @@ class PersistentLeaseRegistry:
 
     def _load_unlocked(self) -> Dict[str, Any]:
         if not self.path.is_file():
-            return {"seen_nonces": {}, "last_contact_by_domain": {}, "min_valid_issued_at_s": 0.0}
+            return {
+                "seen_nonces": {},
+                "last_contact_by_domain": {},
+                "min_valid_issued_at_s": 0.0,
+                "registry_version": 0,
+            }
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
         except Exception as exc:
@@ -571,7 +553,10 @@ class PersistentLeaseRegistry:
                 issued = float(meta.get("issued_at_s", 0.0))
                 exp_raw = meta.get("expires_at_s")
                 exp = float(exp_raw) if exp_raw is not None else None
-                nonces_map[str(k)] = {"issued_at_s": issued, "expires_at_s": exp}
+                entry: Dict[str, Any] = {"issued_at_s": issued, "expires_at_s": exp}
+                if meta.get("owner_tx_id") is not None:
+                    entry["owner_tx_id"] = str(meta["owner_tx_id"])
+                nonces_map[str(k)] = entry
         else:
             raise LeaseRegistryCorruptedError(f"corrupted_lease_nonces_container:{self.path}")
 
@@ -587,10 +572,14 @@ class PersistentLeaseRegistry:
         wm_raw = raw.get("min_valid_issued_at_s", 0.0)
         if isinstance(wm_raw, bool) or not isinstance(wm_raw, (int, float)) or not math.isfinite(float(wm_raw)):
             raise LeaseRegistryCorruptedError(f"corrupted_lease_watermark:{self.path}")
+        reg_ver_raw = raw.get("registry_version", 0)
+        if isinstance(reg_ver_raw, bool) or not isinstance(reg_ver_raw, int) or reg_ver_raw < 0:
+            raise LeaseRegistryCorruptedError(f"corrupted_lease_registry_version:{self.path}")
         return {
             "seen_nonces": nonces_map,
             "last_contact_by_domain": contacts,
             "min_valid_issued_at_s": float(wm_raw),
+            "registry_version": int(reg_ver_raw),
         }
 
     def _save_unlocked(self, data: Mapping[str, Any]) -> None:
@@ -634,21 +623,26 @@ class PersistentLeaseRegistry:
         issued_at_s: float = 0.0,
         expires_at_s: Optional[float] = None,
         now_s: Optional[float] = None,
-    ) -> None:
+        owner_tx_id: Optional[str] = None,
+    ) -> int:
         n = str(nonce).strip()
         if not n:
-            return
+            return 0
         now_val = float(time.time() if now_s is None else now_s)
         self._ensure_dir()
         with file_lock(self.path):
             data = self._load_unlocked()
             nonces_map: Dict[str, Dict[str, Any]] = dict(data["seen_nonces"])
             wm = float(data["min_valid_issued_at_s"])
+            reg_ver = int(data.get("registry_version", 0))
             if n not in nonces_map:
-                nonces_map[n] = {
+                entry: Dict[str, Any] = {
                     "issued_at_s": round(float(issued_at_s), 6),
                     "expires_at_s": round(float(expires_at_s), 6) if expires_at_s is not None else None,
                 }
+                if owner_tx_id is not None:
+                    entry["owner_tx_id"] = str(owner_tx_id)
+                nonces_map[n] = entry
                 if len(nonces_map) > self.max_nonces:
                     # 1. Evict entries already past expires_at_s first (safe: expiry check rejects them)
                     expired_keys = [
@@ -669,12 +663,21 @@ class PersistentLeaseRegistry:
                         nonces_map.pop(k, None)
                         if iss > wm:
                             wm = iss
+                reg_ver += 1
                 data["seen_nonces"] = nonces_map
                 data["min_valid_issued_at_s"] = wm
+                data["registry_version"] = reg_ver
                 self._save_unlocked(data)
+            return reg_ver
 
-    def remove_nonce(self, nonce: str) -> bool:
-        """Compensating rollback removing a previously recorded nonce."""
+    def remove_nonce(
+        self,
+        nonce: str,
+        *,
+        expected_owner_tx_id: Optional[str] = None,
+        expected_version: Optional[int] = None,
+    ) -> bool:
+        """Conditionally remove a previously recorded nonce matching owner transaction and version."""
         n = str(nonce).strip()
         if not n:
             return False
@@ -682,10 +685,16 @@ class PersistentLeaseRegistry:
         with file_lock(self.path):
             data = self._load_unlocked()
             nonces_map: Dict[str, Dict[str, Any]] = dict(data["seen_nonces"])
-            if n not in nonces_map:
+            entry = nonces_map.get(n)
+            if entry is None:
+                return False
+            if expected_version is not None and int(data.get("registry_version", 0)) != int(expected_version):
+                return False
+            if expected_owner_tx_id is not None and str(entry.get("owner_tx_id") or "") != str(expected_owner_tx_id):
                 return False
             nonces_map.pop(n, None)
             data["seen_nonces"] = nonces_map
+            data["registry_version"] = int(data.get("registry_version", 0)) + 1
             self._save_unlocked(data)
             return True
 
@@ -875,6 +884,7 @@ class UniversalDomainEngine:
         require_replay_guard: Optional[bool] = None,
         saga_verifier: Optional[Callable[[str, str], bool]] = None,
         require_trusted_saga: bool = False,
+        audit_outbox_path: Optional[Union[str, Path]] = None,
     ) -> None:
         self.spec = spec
         self.domain = str(spec.domain)
@@ -898,7 +908,41 @@ class UniversalDomainEngine:
         self._trusted_last_contact_s: Optional[float] = None
         self._contact_provider: Optional[Callable[[], Optional[float]]] = None
         self._seen_lease_nonces: Set[str] = set()
-        self.audit_outbox: List[Dict[str, Any]] = []
+        self._audit_outbox_path: Optional[Path] = Path(audit_outbox_path) if audit_outbox_path is not None else None
+        self.audit_outbox: List[Dict[str, Any]] = self._load_audit_outbox()
+
+    def _load_audit_outbox(self) -> List[Dict[str, Any]]:
+        if self._audit_outbox_path is None or not self._audit_outbox_path.is_file():
+            return []
+        try:
+            with file_lock(self._audit_outbox_path):
+                raw = json.loads(self._audit_outbox_path.read_text(encoding="utf-8"))
+                return [dict(item) for item in raw if isinstance(item, Mapping)] if isinstance(raw, list) else []
+        except Exception:
+            return []
+
+    def _save_audit_outbox(self) -> None:
+        if self._audit_outbox_path is None:
+            return
+        p = self._audit_outbox_path
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with file_lock(p):
+            fd, tmp_name = tempfile.mkstemp(prefix=f".{p.name}.", dir=str(p.parent))
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(json.dumps(self.audit_outbox, sort_keys=True, separators=(",", ":")) + "\n")
+                    fh.flush()
+                    try:
+                        os.fsync(fh.fileno())
+                    except OSError:
+                        pass
+                atomic_replace(tmp_name, p)
+            except Exception:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                raise
 
     def record_trusted_heartbeat(self, now_s: Optional[float] = None) -> float:
         """Record a monotonic heartbeat from a trusted control-plane transport."""
@@ -926,6 +970,7 @@ class UniversalDomainEngine:
         pending_replay_seq: Optional[int] = None,
         pending_trusted_contact: Optional[float] = None,
         expected_version: Optional[int] = None,
+        decision_id: Optional[str] = None,
     ) -> None:
         """Commit external persistence first, then atomically publish state/FSM with rollback on failure."""
         with self._lock:
@@ -940,14 +985,16 @@ class UniversalDomainEngine:
                 if not pk_res.get("ok"):
                     raise RuntimeError(f"replay_commit_rejected:{pk_res.get('reason')}")
 
-            # Persist external durable registries before mutating in-memory state (with lease compensation)
+            # Persist external durable registries before mutating in-memory state (with conditional lease compensation)
             lease_persisted = False
+            recorded_reg_ver: Optional[int] = None
             if pending_lease_nonce and self._lease_registry is not None:
-                self._lease_registry.record_nonce(
+                recorded_reg_ver = self._lease_registry.record_nonce(
                     pending_lease_nonce,
                     issued_at_s=pending_lease_issued_at,
                     expires_at_s=pending_lease_expires_at,
                     now_s=now_val,
+                    owner_tx_id=decision_id,
                 )
                 lease_persisted = True
             if pending_replay_seq is not None and pending_replay_session:
@@ -956,14 +1003,22 @@ class UniversalDomainEngine:
                 except Exception:
                     if lease_persisted and pending_lease_nonce and self._lease_registry is not None:
                         try:
-                            self._lease_registry.remove_nonce(pending_lease_nonce)
+                            self._lease_registry.remove_nonce(
+                                pending_lease_nonce,
+                                expected_owner_tx_id=decision_id,
+                                expected_version=recorded_reg_ver,
+                            )
                         except OSError:
                             pass
                     raise
                 if not rep_res.get("ok"):
                     if lease_persisted and pending_lease_nonce and self._lease_registry is not None:
                         try:
-                            self._lease_registry.remove_nonce(pending_lease_nonce)
+                            self._lease_registry.remove_nonce(
+                                pending_lease_nonce,
+                                expected_owner_tx_id=decision_id,
+                                expected_version=recorded_reg_ver,
+                            )
                         except OSError:
                             pass
                     raise RuntimeError(f"replay_commit_rejected:{rep_res.get('reason')}")
@@ -1051,6 +1106,7 @@ class UniversalDomainEngine:
         quorum: Optional[HumanAuthorityQuorum] = None,
         trusted_context: Optional[Mapping[str, Any]] = None,
         _check_replay_guard: bool = True,
+        _pending_replay: Optional[Tuple[str, int]] = None,
     ) -> PreparedDomainEvaluation:
         """Non-mutating PREPARE phase returning staged commit callback for atomic orchestration."""
         now_val = float(time.time() if now_s is None else now_s)
@@ -1124,6 +1180,9 @@ class UniversalDomainEngine:
             if sec2_res.get("seq_no") is not None:
                 pending_replay_session = replay_sid
                 pending_replay_seq = int(sec2_res["seq_no"])
+        elif _pending_replay is not None:
+            pending_replay_session = str(_pending_replay[0])
+            pending_replay_seq = int(_pending_replay[1])
 
         # 0d. SEC-1: IFC untrusted provenance -> domain actuation guard (merges trusted_context & caller taints)
         merged_taints: List[Any] = []
@@ -1336,15 +1395,19 @@ class UniversalDomainEngine:
                             pending_replay_seq,
                             pending_trusted_contact=pending_trusted_contact,
                             expected_version=base_version,
-                        )
-                    except Exception as exc:
-                        self._record(
-                            tool_name,
-                            arg_dict,
-                            EnvelopeVerdict(self.domain, False, "deny", f"commit_aborted:{exc}"),
-                            phase="ABORTED",
                             decision_id=decision_id,
                         )
+                    except Exception as exc:
+                        try:
+                            self._record(
+                                tool_name,
+                                arg_dict,
+                                EnvelopeVerdict(self.domain, False, "deny", f"commit_aborted:{exc}"),
+                                phase="ABORTED",
+                                decision_id=decision_id,
+                            )
+                        except Exception as rec_exc:
+                            _log.debug("Failed to record ABORTED frame for %s: %s", decision_id, rec_exc)
                         raise
                     committed_flag[0] = True
                     try:
@@ -1362,6 +1425,10 @@ class UniversalDomainEngine:
                                 "recorded_at_s": now_val,
                             }
                         )
+                        try:
+                            self._save_audit_outbox()
+                        except Exception as save_exc:
+                            _log.debug("Failed to persist audit outbox for %s: %s", decision_id, save_exc)
 
             return PreparedDomainEvaluation(
                 verdict=recorded,
@@ -1448,6 +1515,10 @@ class UniversalDomainEngine:
                     remaining.extend(self.audit_outbox[idx:])
                     break
             self.audit_outbox = remaining
+            try:
+                self._save_audit_outbox()
+            except Exception as save_exc:
+                _log.debug("Failed to persist flushed audit outbox: %s", save_exc)
             return flushed
 
     def evaluate(

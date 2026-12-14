@@ -665,6 +665,7 @@ class MCPProxyGateway:
         domain_mode: str = "none",
         replay_guard_path: Optional[Path | str] = None,
         require_replay_guard: bool = False,
+        domain_profile: Optional[str] = None,
     ) -> None:
         base = Path(state_dir) if state_dir is not None else get_state_dir()
         resolved_pin = Path(pin_path) if pin_path is not None else (base / "mcp_manifest_pins.json")
@@ -687,6 +688,11 @@ class MCPProxyGateway:
         resolved_replay = Path(replay_guard_path) if replay_guard_path is not None else (base / "mcp_replay_window.json")
         self.replay_guard = ReplayWindowGuard(resolved_replay)
         self.domain_mode = str(domain_mode or "none").strip().lower()
+        from .core.domain_gateway import resolve_domain_gateway_profile
+
+        self.domain_profile = resolve_domain_gateway_profile(
+            domain_profile or getattr(policy, "profile", None) or os.getenv("AETHERIS_DOMAIN_PROFILE")
+        )
         self.domain_gateway: Optional[Any] = None
         if self.domain_mode != "none":
             from .core.domain_gateway import DomainEnvelopeGateway
@@ -695,6 +701,7 @@ class MCPProxyGateway:
                 domain_mode=self.domain_mode,
                 replay_guard=self.replay_guard,
                 require_replay_guard=self.require_replay_guard,
+                profile=self.domain_profile,
             )
         self._quarantined: Set[str] = set()
         self._pinned_prefix: List[str] = []
