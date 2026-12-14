@@ -306,7 +306,7 @@ def test_docs_domain_counts_and_whitepaper_sync():
     from aetheris_microbrains.core.domain_gateway import DomainEnvelopeGateway
 
     expected_domains = len(DomainEnvelopeGateway().list_domains())
-    assert expected_domains == 30
+    assert expected_domains == 35
 
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
     whitepaper = (REPO_ROOT / "WHITEPAPER.md").read_text(encoding="utf-8")
@@ -324,7 +324,7 @@ def test_docs_domain_counts_and_whitepaper_sync():
     assert "**Date:** December 6, 2026" in whitepaper
     assert "Production hypervisor" not in whitepaper
     assert f"{expected_domains} cross-domain" in whitepaper
-    assert "30-Domain Envelope Gateway" in whitepaper
+    assert f"{expected_domains}-Domain Envelope Gateway" in whitepaper
     assert "not_run_kani_absent" in whitepaper
 
 
