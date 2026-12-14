@@ -224,20 +224,39 @@ class DomainEnvelopeGateway:
         fail_closed_on_unknown: bool = False,
         saga_verifier: Optional[Callable[[str, str], bool]] = None,
         require_trusted_saga: bool = False,
+        profile: str = "development",
     ) -> None:
         mode = str(domain_mode or "auto").strip().lower()
         self.domain_mode = mode if mode in SUPPORTED_DOMAIN_MODES else "auto"
-        self.strict_freshness = bool(strict_freshness)
+        prof = str(profile or "development").strip().lower()
+        if prof in {"dev", "development"}:
+            canon_profile = "development"
+        elif prof in {"prod", "production"}:
+            canon_profile = "production"
+        elif prof in {"safety_critical", "embodied"}:
+            canon_profile = "safety_critical"
+        else:
+            raise ValueError(f"Unsupported DomainEnvelopeGateway profile: {profile!r}")
+        self.profile: str = canon_profile
+        self.strict_freshness = bool(strict_freshness or canon_profile == "safety_critical")
         self.state_provider = state_provider
         self.replay_guard: ReplayWindowGuard = replay_guard if replay_guard is not None else ReplayWindowGuard()
-        self.require_replay_guard: bool = bool(require_replay_guard)
-        self.fail_closed_on_unknown: bool = bool(fail_closed_on_unknown)
+        self.require_replay_guard: bool = bool(
+            require_replay_guard or canon_profile in {"production", "safety_critical"}
+        )
+        self.fail_closed_on_unknown: bool = bool(
+            fail_closed_on_unknown or canon_profile == "safety_critical"
+        )
         self._saga_verifier: Optional[Callable[[str, str], bool]] = saga_verifier
-        self._require_trusted_saga: bool = bool(require_trusted_saga)
+        self._require_trusted_saga: bool = bool(
+            require_trusted_saga or canon_profile in {"production", "safety_critical"}
+        )
         cfg = dict(domain_config or {})
         self._strict_freshness_domains: set[str] = {
             str(d).strip().lower() for d in (strict_freshness_domains or ()) if str(d).strip()
         }
+        if canon_profile in {"production", "safety_critical"}:
+            self._strict_freshness_domains.update(CRITICAL_PHYSICAL_DOMAINS)
         for dom_k, dom_v in cfg.items():
             if isinstance(dom_v, Mapping) and bool(dom_v.get("strict_freshness", False)):
                 self._strict_freshness_domains.add(str(dom_k).strip().lower())
@@ -552,6 +571,7 @@ class DomainEnvelopeGateway:
                 "verdict": rej.to_dict(),
             }
 
+        replay_recorded = False
         if isinstance(env, UniversalDomainEngine):
             eval_args = dict(arg_dict)
             if obs_f is not None and "observed_at_s" not in eval_args:
@@ -580,6 +600,7 @@ class DomainEnvelopeGateway:
                                 "updated_args": None,
                                 "verdict": verdict.to_dict(),
                             }
+                        replay_recorded = True
                     prep.commit()
             if verdict.action == "project" and isinstance(verdict.filtered, Mapping):
                 updated.update(verdict.filtered)
@@ -608,7 +629,7 @@ class DomainEnvelopeGateway:
                     "verdict": rej_num.to_dict(),
                 }
 
-        if verdict.allowed and sec2_res.get("seq_no") is not None:
+        if (not replay_recorded) and verdict.allowed and sec2_res.get("seq_no") is not None:
             rec_r = self.replay_guard.check_and_record(replay_sid, int(sec2_res["seq_no"]))
             if not rec_r.get("ok"):
                 rej = EnvelopeVerdict(domain, False, "deny", str(rec_r.get("reason") or "replay_rejected"))

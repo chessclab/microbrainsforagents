@@ -546,3 +546,135 @@ def test_aet01_to_aet11_atomicity_audit_and_integrations(tmp_path):
         hypervisor=False,
     )
     assert hook_res["decision"] == "escalate" and hook_res["domain_verdict"]["action"] == "escalate"
+
+
+def test_aet12_to_aet16_replay_consistency_profiles_and_outbox(tmp_path):
+    import time
+
+    from aetheris_microbrains.core.domain_envelopes import EnvelopeVerdict
+    from aetheris_microbrains.core.security_hardening import ReplayWindowGuard
+    from aetheris_microbrains.core.universal_runtime import (
+        DomainExtensionSpec,
+        FieldBound,
+        PersistentLeaseRegistry,
+        StateMachineSpec,
+        UniversalDomainEngine,
+        mint_offline_lease,
+    )
+
+    now_s = time.time()
+
+    # AET-12: DomainEnvelopeGateway records replay sequence ONCE for UniversalDomainEngine (no false double-replay DENY)
+    gw_rep = DomainEnvelopeGateway(domain_mode="auto", require_replay_guard=True)
+    eng_dc = gw_rep.envelopes["datacenter_cooling"]
+    v0 = eng_dc._state_version
+    first_call = gw_rep.evaluate_tool_call(
+        "cdu_set_pump",
+        {"saga_id": "dc-seq-1", "seq_no": 1, "coolant_temp_c": 22.0, "dew_point_c": 18.0, "observed_at_s": now_s},
+        now_s=now_s,
+    )
+    assert first_call["allowed"] is True and first_call["outcome"] == "ALLOW"
+    assert eng_dc._state_version == v0 + 1
+
+    replay_call = gw_rep.evaluate_tool_call(
+        "cdu_set_pump",
+        {"saga_id": "dc-seq-1", "seq_no": 1, "coolant_temp_c": 22.0, "dew_point_c": 18.0, "observed_at_s": now_s},
+        now_s=now_s,
+    )
+    assert replay_call["allowed"] is False and replay_call["outcome"] == "DENY"
+    assert eng_dc._state_version == v0 + 1
+
+    # AET-13: If replay_guard fails during commit after lease_registry persisted nonce, compensating remove_nonce rolls it back
+    def _bump(_t: str, _a, st):
+        st["n"] = int(st.get("n", 0)) + 1
+        return EnvelopeVerdict("comp_dom", True, "allow", "ok")
+
+    comp_spec = DomainExtensionSpec(
+        domain="comp_dom",
+        tool_prefixes=("cmp_",),
+        bounds=(FieldBound("val", 0.0, 10.0, 1.0),),
+        fsm=StateMachineSpec(
+            states=("INIT", "RUN", "SAFE_HALT"),
+            initial_state="INIT",
+            safe_halt_state="SAFE_HALT",
+            transitions={"INIT": {"go": "RUN", "halt": "SAFE_HALT"}, "RUN": {"halt": "SAFE_HALT"}, "SAFE_HALT": {}},
+        ),
+        require_replay_guard=True,
+        custom_validator=_bump,
+    )
+
+    class _FailOnRecordReplay(ReplayWindowGuard):
+        def check_and_record(self, session_id: str, seq_no: int):
+            return {"ok": False, "reason": "injected_replay_write_failure"}
+
+    lreg = PersistentLeaseRegistry(tmp_path / "comp_lease_reg.json")
+    rguard = _FailOnRecordReplay(tmp_path / "comp_replay.json")
+    eng_comp = UniversalDomainEngine(
+        comp_spec,
+        lease_root_secret="comp-sec",
+        lease_registry=lreg,
+        replay_guard=rguard,
+    )
+    comp_lease = mint_offline_lease(lease_id="l-cmp", domain="comp_dom", issued_at_s=now_s, root_secret="comp-sec")
+    prep_cmp = eng_comp.prepare(
+        "cmp_step",
+        {"fsm_event": "go", "seq_no": 1, "val": 2.0, "observed_at_s": now_s},
+        now_s=now_s,
+        offline_lease=comp_lease,
+    )
+    assert prep_cmp.allowed is True
+    try:
+        prep_cmp.commit()
+        raise AssertionError("expected RuntimeError on replay_commit_rejected")
+    except RuntimeError as exc:
+        assert "replay_commit_rejected" in str(exc)
+    assert lreg.has_nonce(comp_lease.nonce) is False
+    assert eng_comp.state_store == {}
+    assert eng_comp._state_version == 0
+    assert eng_comp.fsm.state == "INIT"
+
+    # AET-14 & AET-15: Production and safety_critical profiles enforce strict freshness, replay, and trusted saga automatically
+    gw_prod = DomainEnvelopeGateway(domain_mode="auto", profile="production")
+    assert gw_prod.profile == "production"
+    assert gw_prod.require_replay_guard is True
+    assert gw_prod._require_trusted_saga is True
+    assert gw_prod.evaluate_tool_call("plc_write", {"seq_no": 1}, now_s=now_s)["allowed"] is False  # missing observed_at_s
+    assert (
+        gw_prod.evaluate_tool_call(
+            "cdu_set_pump",
+            {"saga_id": "forged", "seq_no": 1, "coolant_temp_c": 22.0, "dew_point_c": 18.0, "observed_at_s": now_s},
+            now_s=now_s,
+        )["reason"]
+        == "unverified_saga_authorization"
+    )
+
+    gw_sc = DomainEnvelopeGateway(domain_mode="auto", profile="safety_critical")
+    assert gw_sc.profile == "safety_critical"
+    assert gw_sc.strict_freshness is True and gw_sc.fail_closed_on_unknown is True
+    unk_sc = gw_sc.evaluate_tool_call("totally_unknown_tool", {})
+    assert unk_sc["allowed"] is False and unk_sc["outcome"] == "DENY"
+
+    # AET-16: Post-commit audit recording failure queues to audit_outbox without reverting committed state and flushes later
+    eng_ob = UniversalDomainEngine(
+        DomainExtensionSpec(domain="ob_dom", tool_prefixes=("ob_",), bounds=(FieldBound("v", 0.0, 5.0, 1.0),), custom_validator=_bump)
+    )
+    orig_record = eng_ob.recorder.record
+    prep_ob = eng_ob.prepare("ob_run", {"v": 2.0, "observed_at_s": now_s}, now_s=now_s)
+    ob_dec_id = eng_ob.recorder._frames[-1]["state"]["decision_id"]
+
+    def _boom_record(**_kwargs):
+        raise OSError("recorder sink unavailable")
+
+    eng_ob.recorder.record = _boom_record
+    prep_ob.commit()
+    assert eng_ob.state_store["n"] == 1
+    assert eng_ob._state_version == 1
+    assert len(eng_ob.audit_outbox) == 1
+    assert eng_ob.audit_outbox[0]["decision_id"] == ob_dec_id
+    assert eng_ob.audit_outbox[0]["phase"] == "COMMITTED"
+
+    eng_ob.recorder.record = orig_record
+    assert eng_ob.flush_audit_outbox() == 1
+    assert eng_ob.audit_outbox == []
+    assert eng_ob.recorder._frames[-1]["state"]["phase"] == "COMMITTED"
+    assert eng_ob.recorder._frames[-1]["state"]["decision_id"] == ob_dec_id

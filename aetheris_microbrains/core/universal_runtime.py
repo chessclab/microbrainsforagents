@@ -485,6 +485,32 @@ class DisconnectedAutonomyLease:
     reusable_until_expiry: bool = False
     signature: str = ""
 
+    def flush_audit_outbox(self) -> int:
+        """Retry delivery of buffered COMMITTED audit events whose initial recording failed."""
+        with self._lock:
+            flushed = 0
+            remaining: List[Dict[str, Any]] = []
+            for idx, entry in enumerate(self.audit_outbox):
+                try:
+                    self._record(
+                        str(entry.get("tool_name") or self.domain),
+                        {},
+                        EnvelopeVerdict(
+                            self.domain,
+                            True,
+                            str(entry.get("action") or "allow"),
+                            str(entry.get("reason") or "ok"),
+                        ),
+                        phase=str(entry.get("phase") or "COMMITTED"),
+                        decision_id=str(entry.get("decision_id") or ""),
+                    )
+                    flushed += 1
+                except Exception:
+                    remaining.extend(self.audit_outbox[idx:])
+                    break
+            self.audit_outbox = remaining
+            return flushed
+
     def evaluate(
         self,
         *,
@@ -646,6 +672,22 @@ class PersistentLeaseRegistry:
                 data["seen_nonces"] = nonces_map
                 data["min_valid_issued_at_s"] = wm
                 self._save_unlocked(data)
+
+    def remove_nonce(self, nonce: str) -> bool:
+        """Compensating rollback removing a previously recorded nonce."""
+        n = str(nonce).strip()
+        if not n:
+            return False
+        self._ensure_dir()
+        with file_lock(self.path):
+            data = self._load_unlocked()
+            nonces_map: Dict[str, Dict[str, Any]] = dict(data["seen_nonces"])
+            if n not in nonces_map:
+                return False
+            nonces_map.pop(n, None)
+            data["seen_nonces"] = nonces_map
+            self._save_unlocked(data)
+            return True
 
     def get_last_contact(self, domain: str) -> Optional[float]:
         self._ensure_dir()
@@ -856,6 +898,7 @@ class UniversalDomainEngine:
         self._trusted_last_contact_s: Optional[float] = None
         self._contact_provider: Optional[Callable[[], Optional[float]]] = None
         self._seen_lease_nonces: Set[str] = set()
+        self.audit_outbox: List[Dict[str, Any]] = []
 
     def record_trusted_heartbeat(self, now_s: Optional[float] = None) -> float:
         """Record a monotonic heartbeat from a trusted control-plane transport."""
@@ -897,7 +940,8 @@ class UniversalDomainEngine:
                 if not pk_res.get("ok"):
                     raise RuntimeError(f"replay_commit_rejected:{pk_res.get('reason')}")
 
-            # Persist external durable registries before mutating in-memory state
+            # Persist external durable registries before mutating in-memory state (with lease compensation)
+            lease_persisted = False
             if pending_lease_nonce and self._lease_registry is not None:
                 self._lease_registry.record_nonce(
                     pending_lease_nonce,
@@ -905,9 +949,23 @@ class UniversalDomainEngine:
                     expires_at_s=pending_lease_expires_at,
                     now_s=now_val,
                 )
+                lease_persisted = True
             if pending_replay_seq is not None and pending_replay_session:
-                rep_res = self._replay_guard.check_and_record(pending_replay_session, int(pending_replay_seq))
+                try:
+                    rep_res = self._replay_guard.check_and_record(pending_replay_session, int(pending_replay_seq))
+                except Exception:
+                    if lease_persisted and pending_lease_nonce and self._lease_registry is not None:
+                        try:
+                            self._lease_registry.remove_nonce(pending_lease_nonce)
+                        except OSError:
+                            pass
+                    raise
                 if not rep_res.get("ok"):
+                    if lease_persisted and pending_lease_nonce and self._lease_registry is not None:
+                        try:
+                            self._lease_registry.remove_nonce(pending_lease_nonce)
+                        except OSError:
+                            pass
                     raise RuntimeError(f"replay_commit_rejected:{rep_res.get('reason')}")
 
             # Publish in-memory state atomically with snapshot rollback if any mutation raises
@@ -1289,7 +1347,21 @@ class UniversalDomainEngine:
                         )
                         raise
                     committed_flag[0] = True
-                    self._record(tool_name, arg_dict, verdict, phase="COMMITTED", decision_id=decision_id)
+                    try:
+                        self._record(tool_name, arg_dict, verdict, phase="COMMITTED", decision_id=decision_id)
+                    except Exception as audit_exc:
+                        self.audit_outbox.append(
+                            {
+                                "decision_id": decision_id,
+                                "domain": self.domain,
+                                "tool_name": tool_name,
+                                "phase": "COMMITTED",
+                                "action": verdict.action,
+                                "reason": verdict.reason,
+                                "error": f"{type(audit_exc).__name__}: {audit_exc}",
+                                "recorded_at_s": now_val,
+                            }
+                        )
 
             return PreparedDomainEvaluation(
                 verdict=recorded,
@@ -1351,6 +1423,32 @@ class UniversalDomainEngine:
                 },
             )
         )
+
+    def flush_audit_outbox(self) -> int:
+        """Retry delivery of buffered COMMITTED audit events whose initial recording failed."""
+        with self._lock:
+            flushed = 0
+            remaining: List[Dict[str, Any]] = []
+            for idx, entry in enumerate(self.audit_outbox):
+                try:
+                    self._record(
+                        str(entry.get("tool_name") or self.domain),
+                        {},
+                        EnvelopeVerdict(
+                            self.domain,
+                            True,
+                            str(entry.get("action") or "allow"),
+                            str(entry.get("reason") or "ok"),
+                        ),
+                        phase=str(entry.get("phase") or "COMMITTED"),
+                        decision_id=str(entry.get("decision_id") or ""),
+                    )
+                    flushed += 1
+                except Exception:
+                    remaining.extend(self.audit_outbox[idx:])
+                    break
+            self.audit_outbox = remaining
+            return flushed
 
     def evaluate(
         self,
