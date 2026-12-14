@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from aetheris_microbrains.core.cbf_composer import MonotonicRiskModulator
 from aetheris_microbrains.core.hil_robotics_bench import run_hil_fault_injection_matrix
@@ -64,6 +65,7 @@ def test_fleet_coordinator_resolve_joint_conflicts():
     assert len(res["conflicts"]) == 1
 
 
+@pytest.mark.hil
 def test_hil_fault_injection_matrix_all_fail_closed():
     report = run_hil_fault_injection_matrix()
     assert report["total"] == 4

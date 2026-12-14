@@ -211,3 +211,77 @@ def test_audit_bugfixes_policy_propagation_egress_413_and_doctor_policy_diff(tmp
     old_p.write_text(json.dumps({"require_approval_for_external": True}), encoding="utf-8")
     new_p.write_text(json.dumps({"require_approval_for_external": False}), encoding="utf-8")
     assert doctor_main(["--policy-diff", str(old_p), str(new_p), "--json"]) == 2
+
+
+def test_prod_embodied_forbid_python_ed25519_sign_and_host_ipc_mutations(tmp_path, monkeypatch):
+    import threading
+    import time
+    import urllib.error
+    import urllib.request
+    from aetheris_microbrains.core import ed25519_and_uri_guard as ed_mod
+    from aetheris_microbrains import hook_daemon
+
+    assert PolicyConfig(profile="prod").forbid_python_ed25519_sign is True
+    assert PolicyConfig(profile="embodied").forbid_python_ed25519_sign is True
+    assert PolicyConfig(profile="strict").forbid_python_ed25519_sign is False
+
+    monkeypatch.setattr(ed_mod, "ed25519_sign_native", lambda _s, _m: None)
+    try:
+        ed_mod.ed25519_sign(b"\x05" * 32, b"payload", policy=PolicyConfig(profile="prod"))
+        raise AssertionError("expected PermissionError when native Ed25519 missing in prod profile")
+    except PermissionError:
+        pass
+    sig = ed_mod.ed25519_sign(b"\x05" * 32, b"payload", policy=PolicyConfig(profile="strict"))
+    assert len(sig) == 64
+
+    for hname in ("opencode", "kilocode"):
+        probe = probe_host_contract(hname)
+        assert probe["ok"] is True
+        assert probe["canaries"]["pre_deny"]["ok"] is True
+        assert "host_missing_on_failure_block" in probe["advisory_warnings"]
+
+    state_p = tmp_path / "daemon_state.json"
+    tok = "ipc-mut-tok-99"
+    t = threading.Thread(
+        target=hook_daemon.serve_http,
+        kwargs={"host": "127.0.0.1", "port": 0, "state_path": state_p, "token": tok},
+        daemon=True,
+    )
+    t.start()
+    url = ""
+    for _ in range(60):
+        if state_p.is_file():
+            try:
+                url = str(json.loads(state_p.read_text(encoding="utf-8")).get("url") or "")
+                if url:
+                    break
+            except ValueError:
+                pass
+        time.sleep(0.05)
+    assert url, "hook_daemon HTTP endpoint did not publish state"
+
+    try:
+        for hdrs in ({}, {"Authorization": "Bearer wrong-token"}):
+            req_bad = urllib.request.Request(url + "/v1/audit/summary", headers=hdrs)
+            try:
+                urllib.request.urlopen(req_bad, timeout=3.0)
+                raise AssertionError(f"expected 401 for headers={hdrs}")
+            except urllib.error.HTTPError as exc:
+                assert exc.code == 401
+
+        req_ok = urllib.request.Request(
+            url + "/v1/audit/summary",
+            headers={"Authorization": f"Bearer {tok}"},
+        )
+        with urllib.request.urlopen(req_ok, timeout=3.0) as resp:
+            assert resp.status == 200
+    finally:
+        req_stop = urllib.request.Request(
+            url + "/v1/shutdown",
+            data=b"{}",
+            headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req_stop, timeout=3.0) as resp:
+            assert resp.status == 200
+        t.join(timeout=3.0)

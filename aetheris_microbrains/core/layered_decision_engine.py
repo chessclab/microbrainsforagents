@@ -324,11 +324,15 @@ class PolicyConfig:
     # whose own source contains AST-vetoed constructs escalates (never denies).
     import_taint_enabled: bool = False
     require_replay_guard: Optional[bool] = None
+    forbid_python_ed25519_sign: Optional[bool] = None
     profile: str = "strict"  # "strict" (default), "dev", "guardrails", "prod", or "embodied"
 
     def __post_init__(self) -> None:
+        is_critical = str(self.profile or "").strip().lower() in {"prod", "embodied"}
         if self.require_replay_guard is None:
-            self.require_replay_guard = str(self.profile or "").strip().lower() in {"prod", "embodied"}
+            self.require_replay_guard = is_critical
+        if self.forbid_python_ed25519_sign is None:
+            self.forbid_python_ed25519_sign = is_critical
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> PolicyConfig:
@@ -390,14 +394,15 @@ class PolicyConfig:
                         stacklevel=2,
                     )
                 kwargs[k] = tuple(validated_rules)
-            elif k in {"allow_inline_suppression", "require_replay_guard", "import_taint_enabled"}:
+            elif k in {"allow_inline_suppression", "require_replay_guard", "import_taint_enabled", "forbid_python_ed25519_sign"}:
                 if not isinstance(v, bool):
                     raise ValueError(f"PolicyConfig.{k} must be a bool, got {type(v).__name__}")
                 kwargs[k] = v
             else:
                 kwargs[k] = v
-        if "require_replay_guard" not in kwargs and str(kwargs.get("profile") or "").strip().lower() in {"prod", "embodied"}:
-            kwargs["require_replay_guard"] = True
+        if str(kwargs.get("profile") or "").strip().lower() in {"prod", "embodied"}:
+            kwargs.setdefault("require_replay_guard", True)
+            kwargs.setdefault("forbid_python_ed25519_sign", True)
         cfg = cls(**kwargs)
         if cfg.profile not in {"strict", "dev", "guardrails", "prod", "embodied"}:
             raise ValueError(

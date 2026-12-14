@@ -314,9 +314,12 @@ def ed25519_sign(
     msg: bytes,
     *,
     allow_non_ct_python_fallback: bool = True,
+    policy: Optional[Any] = None,
 ) -> bytes:
     """Produce a 64-byte deterministic RFC 8032 Ed25519 signature, preferring branchless `#![no_std]` Rust."""
     _check_signing_policy()
+    if policy is not None and bool(getattr(policy, "forbid_python_ed25519_sign", False)):
+        allow_non_ct_python_fallback = False
     native = ed25519_sign_native(seed32, msg)
     if native is not None:
         return native

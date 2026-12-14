@@ -139,3 +139,8 @@ exclude = ["aetheris_microbrains.tests*"]
 
 [tool.bandit]
 exclude_dirs = ["aetheris_microbrains/tests"]
+
+[tool.pytest.ini_options]
+markers = [
+    "hil: hardware-in-the-loop and closed-loop robotics safety tests",
+]
