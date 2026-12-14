@@ -189,9 +189,9 @@ def test_mb01_to_mb06_and_gateway_thread_safety():
     with pytest.raises(ValueError, match="collision"):
         gw.register_domain_spec(DomainExtensionSpec(domain="custom_dup", tool_prefixes=("gpu_",)))
 
-    # MB-04: Explicit outcome semantics (NOT_APPLICABLE vs fail-closed DENY)
+    # MB-04: Explicit outcome semantics (NOT_APPLICABLE has allowed=False vs fail-closed DENY)
     unmatched_open = gw.evaluate_tool_call("unknown_random_tool", {})
-    assert unmatched_open["matched"] is False and unmatched_open["outcome"] == "NOT_APPLICABLE"
+    assert unmatched_open["matched"] is False and unmatched_open["allowed"] is False and unmatched_open["outcome"] == "NOT_APPLICABLE"
 
     gw_closed = DomainEnvelopeGateway(domain_mode="auto", fail_closed_on_unknown=True)
     unmatched_closed = gw_closed.evaluate_tool_call("unknown_random_tool", {})
@@ -252,3 +252,117 @@ def test_mb01_to_mb06_and_gateway_thread_safety():
         outcomes = list(pool.map(_worker, range(90)))
     assert all(exp == got and mode == "auto" for exp, got, mode in outcomes)
     assert gw.domain_mode == "auto"
+
+
+def test_new01_to_new06_hardening_and_concurrency_stress():
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    import pytest
+
+    from aetheris_microbrains.core.domain_conformance import EngineConformanceAdapter
+    from aetheris_microbrains.core.domain_envelopes import EnvelopeVerdict
+    from aetheris_microbrains.core.domain_gateway import (
+        BUILTIN_DOMAIN_TOOL_PREFIXES,
+        find_domain_prefix_collisions,
+    )
+    from aetheris_microbrains.core.universal_runtime import (
+        DomainExtensionSpec,
+        FieldBound,
+        StateMachineSpec,
+        UniversalDomainEngine,
+    )
+
+    now_s = time.time()
+
+    # NEW-01: sci_discovery requires trusted_context by default (zero config)
+    gw_default = DomainEnvelopeGateway(domain_mode="auto")
+    untrusted_default = gw_default.evaluate_tool_call(
+        "evaluator_score",
+        {"saga_id": "sci-def-1", "dataset_split": "holdout", "agent_role": "isolated_evaluator", "observed_at_s": now_s},
+        now_s=now_s,
+    )
+    assert untrusted_default["allowed"] is False and untrusted_default["reason"] == "unverified_agent_role_rejected"
+
+    # NEW-02: NOT_APPLICABLE never sets allowed=True
+    none_gw = DomainEnvelopeGateway(domain_mode="none")
+    res_none = none_gw.evaluate_tool_call("cdu_set_pump", {})
+    assert res_none["matched"] is False and res_none["allowed"] is False
+    assert res_none["action"] == "not_applicable" and res_none["outcome"] == "NOT_APPLICABLE"
+
+    res_unmatched = gw_default.evaluate_tool_call("totally_unknown_tool", {})
+    assert res_unmatched["matched"] is False and res_unmatched["allowed"] is False
+    assert res_unmatched["action"] == "not_applicable" and res_unmatched["outcome"] == "NOT_APPLICABLE"
+
+    # NEW-03: Partial prefix overlaps detected & pump_station_ routes cleanly to water
+    partial = find_domain_prefix_collisions({"a": ("gpu_",), "b": ("gpu_admin_",)})
+    assert len(partial) == 1 and "gpu_" in partial[0][0] and "gpu_admin_" in partial[0][0]
+    assert find_domain_prefix_collisions(BUILTIN_DOMAIN_TOOL_PREFIXES) == []
+    assert detect_domain_for_tool("pump_station_open", {}) == "water"
+    assert detect_domain_for_tool("med_pump_bolus", {}) == "medical"
+    with pytest.raises(ValueError, match="collision"):
+        gw_default.register_domain_spec(DomainExtensionSpec(domain="custom_gpu_sub", tool_prefixes=("gpu_admin_",)))
+
+    # NEW-04: Non-canonical domain names rejected on registration
+    for bad_name in ("MyCustom", " spaced_dom ", "bad.domain", ""):
+        with pytest.raises(ValueError, match="Non-canonical"):
+            gw_default.register_domain_spec(DomainExtensionSpec(domain=bad_name, tool_prefixes=("x_bad_",)))
+    gw_default.register_domain_spec(DomainExtensionSpec(domain="custom_ok", tool_prefixes=("customok_",)))
+    assert "custom_ok" in gw_default.envelopes and gw_default._custom_prefix_map["custom_ok"] == ("customok_",)
+
+    # NEW-05: EngineConformanceAdapter preserves escalate/project actions and updated_args
+    sup_adapter = EngineConformanceAdapter(gw_default.envelopes["supply_chain"], "supply_chain")
+    esc_res = sup_adapter.evaluate(
+        "supply_chain",
+        {"tool_name": "supply_po", "saga_id": "s-1", "notional_usd": 999_999.0, "observed_at_s": now_s, "now_s": now_s},
+    )
+    assert esc_res["decision"] == "escalate" and esc_res["action"] == "escalate" and esc_res["allowed"] is False
+
+    proj_adapter = EngineConformanceAdapter(gw_default.envelopes["bms"], "bms")
+    proj_res = proj_adapter.evaluate(
+        "bms",
+        {"tool_name": "bms_set", "saga_id": "b-1", "hvac_setpoint_c": 40.0, "observed_at_s": now_s, "now_s": now_s},
+    )
+    assert proj_res["decision"] == "project" and proj_res["allowed"] is True
+    assert proj_res["updated_args"]["hvac_setpoint_c"] < 40.0
+
+    # NEW-06: Thread-safe atomic state updates, monotonic recorder ticks, and OCC conflict guard
+    def _inc_validator(_tool: str, _args, state):
+        state["count"] = int(state.get("count", 0)) + 1
+        return EnvelopeVerdict("stress_dom", True, "allow", "ok")
+
+    stress_spec = DomainExtensionSpec(
+        domain="stress_dom",
+        tool_prefixes=("stress_",),
+        bounds=(FieldBound("x", 0.0, 10.0, 1.0),),
+        fsm=StateMachineSpec(
+            states=("READY", "ACTIVE", "SAFE_HALT"),
+            initial_state="READY",
+            safe_halt_state="SAFE_HALT",
+            transitions={"READY": {"go": "ACTIVE", "halt": "SAFE_HALT"}, "ACTIVE": {"halt": "SAFE_HALT"}, "SAFE_HALT": {}},
+        ),
+        custom_validator=_inc_validator,
+    )
+    engine = UniversalDomainEngine(stress_spec)
+
+    def _run_eval(i: int):
+        v = engine.evaluate("stress_step", {"x": 2.0, "observed_at_s": now_s}, now_s=now_s)
+        assert v.allowed is True
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(_run_eval, range(320)))
+
+    assert engine.state_store["count"] == 320
+    assert engine._state_version == 320
+    assert len(engine.recorder) == 320
+    assert [f["tick"] for f in engine.recorder._frames] == list(range(1, 321))
+
+    # Optimistic concurrency & duplicate-commit guard in explicit prepare() -> commit()
+    prep_a = engine.prepare("stress_go", {"fsm_event": "go", "x": 1.0, "observed_at_s": now_s}, now_s=now_s)
+    prep_b = engine.prepare("stress_go", {"fsm_event": "go", "x": 1.0, "observed_at_s": now_s}, now_s=now_s)
+    prep_a.commit()
+    assert engine.fsm.state == "ACTIVE"
+    with pytest.raises(RuntimeError, match="prepared_evaluation_already_committed"):
+        prep_a.commit()
+    with pytest.raises(RuntimeError, match="concurrent_state_conflict"):
+        prep_b.commit()

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
@@ -99,7 +100,7 @@ BUILTIN_DOMAIN_TOOL_PREFIXES: Dict[str, Tuple[str, ...]] = {
     "browser": ("playwright_", "browser_", "dom_"),
     "wetlab": ("opentrons_", "pylabrobot_", "pipette_", "wetlab_", "centrifuge_"),
     "clinical": ("fhir_", "ehr_", "prescribe_", "medication_", "clinical_"),
-    "medical": ("cgm_", "pump_", "insulin_", "aid_", "infusion_"),
+    "medical": ("cgm_", "med_pump_", "insulin_", "aid_", "infusion_"),
     "aerial": ("drone_", "utm_", "uav_", "waypoint_"),
     "water": ("water_", "chlorine_", "pump_station_", "reservoir_"),
     "process_sis": ("reactor_", "coolant_", "autoclave_", "sis_", "process_sis_"),
@@ -131,20 +132,27 @@ BUILTIN_DOMAIN_TOOL_PREFIXES: Dict[str, Tuple[str, ...]] = {
 
 
 def find_domain_prefix_collisions(prefix_map: Mapping[str, Sequence[str]]) -> List[Tuple[str, str, str]]:
-    """Return ``(prefix, domain_a, domain_b)`` triples for colliding prefixes across distinct domains."""
-    seen: Dict[str, str] = {}
-    collisions: List[Tuple[str, str, str]] = []
+    """Return ``(collision_desc, domain_a, domain_b)`` triples for exact or partial prefix overlaps across domains."""
+    normalized: List[Tuple[str, Tuple[str, ...]]] = []
     for dom, prefixes in prefix_map.items():
         dom_norm = str(dom).strip().lower()
-        for raw_p in prefixes:
-            p = str(raw_p).strip().lower()
-            if not p:
+        clean_p = tuple(str(p).strip().lower() for p in prefixes if str(p).strip())
+        normalized.append((dom_norm, clean_p))
+
+    collisions: List[Tuple[str, str, str]] = []
+    seen_pairs: set[Tuple[str, str, str]] = set()
+    for i, (dom_a, p_a_list) in enumerate(normalized):
+        for dom_b, p_b_list in normalized[i + 1 :]:
+            if dom_a == dom_b:
                 continue
-            owner = seen.get(p)
-            if owner is not None and owner != dom_norm:
-                collisions.append((p, owner, dom_norm))
-            else:
-                seen[p] = dom_norm
+            for p_a in p_a_list:
+                for p_b in p_b_list:
+                    if p_a == p_b or p_a.startswith(p_b) or p_b.startswith(p_a):
+                        desc = p_a if p_a == p_b else f"{p_a}<->{p_b}"
+                        key = (desc, dom_a, dom_b)
+                        if key not in seen_pairs:
+                            seen_pairs.add(key)
+                            collisions.append(key)
     return collisions
 
 
@@ -239,7 +247,10 @@ class DomainEnvelopeGateway:
         """Mount a declarative `DomainExtensionSpec` cartridge onto this gateway at runtime."""
         from .universal_runtime import UniversalDomainEngine
 
-        dom_key = str(spec.domain).strip().lower()
+        raw_dom = str(spec.domain)
+        dom_key = raw_dom.strip().lower()
+        if not dom_key or raw_dom != dom_key or not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", dom_key):
+            raise ValueError(f"Non-canonical domain name: {raw_dom!r}; expected lowercase [a-z0-9_-]")
         new_prefixes = tuple(str(p).strip().lower() for p in spec.tool_prefixes if str(p).strip())
         if not allow_prefix_override and new_prefixes:
             combined: Dict[str, Sequence[str]] = {
@@ -253,12 +264,12 @@ class DomainEnvelopeGateway:
             if collisions:
                 raise ValueError(f"Tool prefix collision for domain {dom_key!r}: {collisions}")
 
-        self.envelopes[spec.domain] = UniversalDomainEngine(
+        self.envelopes[dom_key] = UniversalDomainEngine(
             spec,
             replay_guard=self.replay_guard,
             require_replay_guard=True if self.require_replay_guard else None,
         )
-        self._custom_prefix_map[spec.domain] = tuple(str(p).lower() for p in spec.tool_prefixes)
+        self._custom_prefix_map[dom_key] = new_prefixes
 
     def list_domains(self) -> Dict[str, str]:
         """Return mapping of domain name -> runtime kind ('universal_cartridge' | 'legacy_envelope')."""
@@ -354,10 +365,11 @@ class DomainEnvelopeGateway:
             if self.domain_mode == "none":
                 return {
                     "matched": False,
-                    "allowed": True,
-                    "action": "allow",
+                    "allowed": False,
+                    "action": "not_applicable",
                     "outcome": "NOT_APPLICABLE",
                     "domain": None,
+                    "reason": "no_applicable_domain_policy",
                     "updated_args": None,
                 }
 
@@ -388,10 +400,11 @@ class DomainEnvelopeGateway:
                     }
                 return {
                     "matched": False,
-                    "allowed": True,
-                    "action": "allow",
+                    "allowed": False,
+                    "action": "not_applicable",
                     "outcome": "NOT_APPLICABLE",
                     "domain": None,
+                    "reason": "no_applicable_domain_policy",
                     "updated_args": None,
                 }
 
@@ -462,30 +475,31 @@ class DomainEnvelopeGateway:
             eval_args = dict(arg_dict)
             if obs_f is not None and "observed_at_s" not in eval_args:
                 eval_args["observed_at_s"] = obs_f
-            prep = env.prepare(
-                tool_name,
-                eval_args,
-                now_s=now_val,
-                trusted_context=trusted_context,
-                _check_replay_guard=False,
-            )
-            verdict = prep.verdict
-            if prep.allowed:
-                if sec2_res.get("seq_no") is not None:
-                    rec_r = self.replay_guard.check_and_record(replay_sid, int(sec2_res["seq_no"]))
-                    if not rec_r.get("ok"):
-                        verdict = EnvelopeVerdict(domain, False, "deny", str(rec_r.get("reason") or "replay_rejected"))
-                        return {
-                            "matched": True,
-                            "domain": domain,
-                            "allowed": False,
-                            "action": verdict.action,
-                            "outcome": _outcome_for_verdict(verdict.action, False),
-                            "reason": verdict.reason,
-                            "updated_args": None,
-                            "verdict": verdict.to_dict(),
-                        }
-                prep.commit()
+            with env._lock:
+                prep = env.prepare(
+                    tool_name,
+                    eval_args,
+                    now_s=now_val,
+                    trusted_context=trusted_context,
+                    _check_replay_guard=False,
+                )
+                verdict = prep.verdict
+                if prep.allowed:
+                    if sec2_res.get("seq_no") is not None:
+                        rec_r = self.replay_guard.check_and_record(replay_sid, int(sec2_res["seq_no"]))
+                        if not rec_r.get("ok"):
+                            verdict = EnvelopeVerdict(domain, False, "deny", str(rec_r.get("reason") or "replay_rejected"))
+                            return {
+                                "matched": True,
+                                "domain": domain,
+                                "allowed": False,
+                                "action": verdict.action,
+                                "outcome": _outcome_for_verdict(verdict.action, False),
+                                "reason": verdict.reason,
+                                "updated_args": None,
+                                "verdict": verdict.to_dict(),
+                            }
+                    prep.commit()
             if verdict.action == "project" and isinstance(verdict.filtered, Mapping):
                 updated.update(verdict.filtered)
         elif domain == "energy":

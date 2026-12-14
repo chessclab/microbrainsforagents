@@ -65,7 +65,7 @@ def test_minios16_fsm_dwell_safe_halt_and_custom_cartridge():
         tool_prefixes=("haul_truck_",),
         bounds=(FieldBound("speed_mps", 0.0, 8.0, 2.0),),
     )
-    gw.register_domain_spec(custom_spec)
+    gw.register_domain_spec(custom_spec, allow_prefix_override=True)
     now_s = time.time()
     res = gw.evaluate_tool_call("haul_truck_drive", {"speed_mps": 25.0, "observed_at_s": now_s}, now_s=now_s)
     assert res["matched"] is True and res["domain"] == "custom_mining"
@@ -406,24 +406,27 @@ def test_domains_21_to_26_and_unified_runtime_adapter():
     )
     assert sup_esc["allowed"] is False and sup_esc["action"] == "escalate"
 
-    # 25. sci_discovery: holdout isolation + isolated_evaluator query budget
+    # 25. sci_discovery: holdout isolation + isolated_evaluator query budget (requires trusted_context)
     sci_leak = gw.evaluate_tool_call(
         "dataset_read",
         {"saga_id": "sci-0", "dataset_split": "holdout", "agent_role": "researcher", "observed_at_s": now_s},
         now_s=now_s,
+        trusted_context={"agent_role": "researcher"},
     )
     assert sci_leak["allowed"] is False and "holdout_data_leakage_blocked" in sci_leak["reason"]
     for idx in range(5):
         ok_eval = gw.evaluate_tool_call(
             "evaluator_score",
-            {"saga_id": f"sci-{idx}", "dataset_split": "holdout", "agent_role": "isolated_evaluator", "observed_at_s": now_s},
+            {"saga_id": f"sci-{idx}", "dataset_split": "holdout", "observed_at_s": now_s},
             now_s=now_s,
+            trusted_context={"agent_role": "isolated_evaluator"},
         )
         assert ok_eval["allowed"] is True
     exhausted = gw.evaluate_tool_call(
         "evaluator_score",
-        {"saga_id": "sci-6", "dataset_split": "holdout", "agent_role": "isolated_evaluator", "observed_at_s": now_s},
+        {"saga_id": "sci-6", "dataset_split": "holdout", "observed_at_s": now_s},
         now_s=now_s,
+        trusted_context={"agent_role": "isolated_evaluator"},
     )
     assert exhausted["allowed"] is False and "holdout_query_budget_exhausted" in exhausted["reason"]
 

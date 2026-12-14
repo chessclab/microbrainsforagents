@@ -95,7 +95,7 @@ def _make_supply_validator(max_notional_usd: float, max_sla_lead_hours: float):
     return _validate
 
 
-def _make_sci_validator(max_holdout_queries: int, *, require_trusted_role: bool = False):
+def _make_sci_validator(max_holdout_queries: int, *, require_trusted_role: bool = True):
     def _validate(_tool_name: str, args: Mapping[str, Any], state: Dict[str, Any]) -> Optional[EnvelopeVerdict]:
         split = str(args.get("dataset_split") or "").strip().lower()
         trusted_ctx = state.get("__trusted_context__")
@@ -437,7 +437,7 @@ def build_builtin_domain_specs(domain_config: Optional[Mapping[str, Any]] = None
         max_age_s=float(sci_cfg.get("max_age_s", 60.0)),
         custom_validator=_make_sci_validator(
             int(sci_cfg.get("max_holdout_queries", 5)),
-            require_trusted_role=bool(sci_cfg.get("require_trusted_role", False)),
+            require_trusted_role=bool(sci_cfg.get("require_trusted_role", True)),
         ),
     )
 

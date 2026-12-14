@@ -235,8 +235,17 @@ class EngineConformanceAdapter:
             now_s=payload.get("now_s"),
         )
         allowed = bool(getattr(verdict, "allowed", False))
+        raw_action = str(getattr(verdict, "action", "") or "").strip().lower()
+        decision = raw_action if raw_action else ("allow" if allowed else "deny")
         reason = str(getattr(verdict, "reason", ""))
-        return {"decision": "allow" if allowed else "deny", "reason": reason}
+        filtered = getattr(verdict, "filtered", None)
+        return {
+            "decision": decision,
+            "action": decision,
+            "allowed": allowed,
+            "reason": reason,
+            "updated_args": dict(filtered) if isinstance(filtered, Mapping) else None,
+        }
 
 
 def run_conformance(engine: Any, cases: Iterable[ConformanceCase], domain: str = "unknown") -> ConformanceReport:

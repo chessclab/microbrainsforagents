@@ -21,6 +21,7 @@ import math
 import os
 from pathlib import Path
 import tempfile
+import threading
 import time
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, Union
 import uuid
@@ -836,6 +837,8 @@ class UniversalDomainEngine:
         self.max_age_s = float(spec.max_age_s if max_age_s is None else max_age_s)
         self.recorder = FlightDataRecorder(capacity=2048)
         self._tick = 0
+        self._lock = threading.RLock()
+        self._state_version = 0
         self.perception_gate = MonotonicPerceptionGate()
         self.fsm: Optional[DeterministicStateMachine] = DeterministicStateMachine(spec.fsm) if spec.fsm else None
         self.state_store: Dict[str, Any] = {}
@@ -852,12 +855,13 @@ class UniversalDomainEngine:
 
     def record_trusted_heartbeat(self, now_s: Optional[float] = None) -> float:
         """Record a monotonic heartbeat from a trusted control-plane transport."""
-        ts = float(time.time() if now_s is None else now_s)
-        if self._trusted_last_contact_s is None or ts > self._trusted_last_contact_s:
-            self._trusted_last_contact_s = ts
-        if self._lease_registry is not None:
-            self._trusted_last_contact_s = self._lease_registry.set_last_contact(self.domain, self._trusted_last_contact_s)
-        return self._trusted_last_contact_s
+        with self._lock:
+            ts = float(time.time() if now_s is None else now_s)
+            if self._trusted_last_contact_s is None or ts > self._trusted_last_contact_s:
+                self._trusted_last_contact_s = ts
+            if self._lease_registry is not None:
+                self._trusted_last_contact_s = self._lease_registry.set_last_contact(self.domain, self._trusted_last_contact_s)
+            return self._trusted_last_contact_s
 
     def set_trusted_contact_provider(self, provider: Optional[Callable[[], Optional[float]]]) -> None:
         """Attach a trusted callback returning the timestamp of the last authenticated contact."""
@@ -873,45 +877,56 @@ class UniversalDomainEngine:
         pending_lease_expires_at: Optional[float] = None,
         pending_replay_session: Optional[str] = None,
         pending_replay_seq: Optional[int] = None,
+        expected_version: Optional[int] = None,
     ) -> None:
         """Commit staged domain state, FSM transition, single-use lease nonce, and SEC-2 replay seq only after all gates succeed."""
-        if pending_replay_seq is not None and pending_replay_session:
-            rep_res = self._replay_guard.check_and_record(pending_replay_session, int(pending_replay_seq))
-            if not rep_res.get("ok"):
-                raise RuntimeError(f"replay_commit_rejected:{rep_res.get('reason')}")
-        self.state_store = staged_state
-        if self.fsm is not None and pending_fsm_event is not None:
-            self.fsm.commit_transition(pending_fsm_event, now_s=now_val)
-        if pending_lease_nonce:
-            self._seen_lease_nonces.add(pending_lease_nonce)
-            if self._lease_registry is not None:
-                self._lease_registry.record_nonce(
-                    pending_lease_nonce,
-                    issued_at_s=pending_lease_issued_at,
-                    expires_at_s=pending_lease_expires_at,
-                    now_s=now_val,
-                )
+        with self._lock:
+            if expected_version is not None and self._state_version != expected_version:
+                raise RuntimeError(f"concurrent_state_conflict:{expected_version}!={self._state_version}")
+            if self.fsm is not None and pending_fsm_event is not None:
+                fsm_chk = self.fsm.can_transition(pending_fsm_event, now_s=now_val)
+                if not fsm_chk.get("allowed"):
+                    raise RuntimeError(f"fsm_commit_rejected:{fsm_chk.get('reason')}")
+            if pending_replay_seq is not None and pending_replay_session:
+                rep_res = self._replay_guard.check_and_record(pending_replay_session, int(pending_replay_seq))
+                if not rep_res.get("ok"):
+                    raise RuntimeError(f"replay_commit_rejected:{rep_res.get('reason')}")
+            self.state_store = staged_state
+            self._state_version += 1
+            if self.fsm is not None and pending_fsm_event is not None:
+                self.fsm.commit_transition(pending_fsm_event, now_s=now_val)
+            if pending_lease_nonce:
+                self._seen_lease_nonces.add(pending_lease_nonce)
+                if self._lease_registry is not None:
+                    self._lease_registry.record_nonce(
+                        pending_lease_nonce,
+                        issued_at_s=pending_lease_issued_at,
+                        expires_at_s=pending_lease_expires_at,
+                        now_s=now_val,
+                    )
 
     def _record(self, action: str, args: Mapping[str, Any], verdict: EnvelopeVerdict) -> EnvelopeVerdict:
-        self._tick += 1
-        safe_slack = float(verdict.min_slack) if math.isfinite(float(verdict.min_slack)) else -1.0
-        safe_nom = {
-            str(k): v
-            for k, v in args.items()
-            if isinstance(v, (bool, str, int, float)) and not (isinstance(v, float) and not math.isfinite(v))
-        }
-        self.recorder.record(
-            tick=self._tick,
-            timestamp_ns=time.time_ns(),
-            state={"domain": self.domain, "tool": str(action)},
-            u_nominal=safe_nom,
-            u_filtered=verdict.filtered if verdict.filtered is not None else {},
-            min_barrier_slack=safe_slack,
-            aci_q_hat=0.0,
-            token_id=None,
-            status=f"{self.domain}:{verdict.action}:{verdict.reason}",
-        )
-        return verdict
+        with self._lock:
+            self._tick += 1
+            tick = self._tick
+            safe_slack = float(verdict.min_slack) if math.isfinite(float(verdict.min_slack)) else -1.0
+            safe_nom = {
+                str(k): v
+                for k, v in args.items()
+                if isinstance(v, (bool, str, int, float)) and not (isinstance(v, float) and not math.isfinite(v))
+            }
+            self.recorder.record(
+                tick=tick,
+                timestamp_ns=time.time_ns(),
+                state={"domain": self.domain, "tool": str(action)},
+                u_nominal=safe_nom,
+                u_filtered=verdict.filtered if verdict.filtered is not None else {},
+                min_barrier_slack=safe_slack,
+                aci_q_hat=0.0,
+                token_id=None,
+                status=f"{self.domain}:{verdict.action}:{verdict.reason}",
+            )
+            return verdict
 
     def prepare(
         self,
@@ -1131,16 +1146,17 @@ class UniversalDomainEngine:
             if not t_res["allowed"]:
                 return _deny(EnvelopeVerdict(self.domain, False, "deny", str(t_res["reason"]), details=t_res))
 
-        # 6. Transactional FSM pre-check WITHOUT mutating state
-        pending_fsm_event: Optional[str] = None
-        if self.fsm is not None and "fsm_event" in arg_dict:
-            pending_fsm_event = str(arg_dict["fsm_event"])
-            fsm_res = self.fsm.can_transition(pending_fsm_event, now_s=now_val)
-            if not fsm_res["allowed"]:
-                return _deny(EnvelopeVerdict(self.domain, False, "deny", str(fsm_res["reason"]), details=fsm_res))
+        # 6-7. Snapshot state version/store + FSM check + custom validator under RLock
+        with self._lock:
+            base_version = self._state_version
+            staged_state = copy.deepcopy(self.state_store)
+            pending_fsm_event: Optional[str] = None
+            if self.fsm is not None and "fsm_event" in arg_dict:
+                pending_fsm_event = str(arg_dict["fsm_event"])
+                fsm_res = self.fsm.can_transition(pending_fsm_event, now_s=now_val)
+                if not fsm_res["allowed"]:
+                    return _deny(EnvelopeVerdict(self.domain, False, "deny", str(fsm_res["reason"]), details=fsm_res))
 
-        # 7. Domain-specific validator on deep copy; permissive results CANNOT bypass bounds/polytope
-        staged_state = copy.deepcopy(self.state_store)
         if self.spec.custom_validator is not None:
             if trusted_context is not None:
                 staged_state["__trusted_context__"] = dict(trusted_context)
@@ -1155,19 +1171,29 @@ class UniversalDomainEngine:
             recorded = self._record(tool_name, arg_dict, verdict)
             l_iss = float(lease.issued_at_s) if lease is not None else 0.0
             l_exp = lease.expires_at_s if lease is not None else None
+            committed_flag = [False]
+
+            def _guarded_commit() -> None:
+                with self._lock:
+                    if committed_flag[0]:
+                        raise RuntimeError("prepared_evaluation_already_committed")
+                    self._commit_staged(
+                        staged_state,
+                        pending_fsm_event,
+                        now_val,
+                        pending_lease_nonce,
+                        l_iss,
+                        l_exp,
+                        pending_replay_session,
+                        pending_replay_seq,
+                        expected_version=base_version,
+                    )
+                    committed_flag[0] = True
+
             return PreparedDomainEvaluation(
                 verdict=recorded,
                 allowed=True,
-                commit=lambda: self._commit_staged(
-                    staged_state,
-                    pending_fsm_event,
-                    now_val,
-                    pending_lease_nonce,
-                    l_iss,
-                    l_exp,
-                    pending_replay_session,
-                    pending_replay_seq,
-                ),
+                commit=_guarded_commit,
             )
 
         # 8. Mandatory Box + Polytope Dykstra projection with monotonic perception + lease scaling
@@ -1237,19 +1263,20 @@ class UniversalDomainEngine:
         quorum: Optional[HumanAuthorityQuorum] = None,
         trusted_context: Optional[Mapping[str, Any]] = None,
     ) -> EnvelopeVerdict:
-        prep = self.prepare(
-            tool_name,
-            args,
-            now_s=now_s,
-            perception=perception,
-            offline_lease=offline_lease,
-            human_ticket=human_ticket,
-            quorum=quorum,
-            trusted_context=trusted_context,
-        )
-        if prep.allowed:
-            prep.commit()
-        return prep.verdict
+        with self._lock:
+            prep = self.prepare(
+                tool_name,
+                args,
+                now_s=now_s,
+                perception=perception,
+                offline_lease=offline_lease,
+                human_ticket=human_ticket,
+                quorum=quorum,
+                trusted_context=trusted_context,
+            )
+            if prep.allowed:
+                prep.commit()
+            return prep.verdict
 
 
 def verify_domain_spec(spec: DomainExtensionSpec) -> Dict[str, Any]:
