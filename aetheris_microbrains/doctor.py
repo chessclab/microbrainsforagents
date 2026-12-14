@@ -696,6 +696,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--stop-cert", default=None, metavar="FILE", help="Verify a sealed T0/T1/T2 stop-latency certificate JSON")
     parser.add_argument("--rt", action="store_true", help="Inspect real-time host readiness (PREEMPT_RT, CPU isolation, mlockall)")
     parser.add_argument("--probe-host", default=None, metavar="HOST", help="Run canary probes verifying host adapter enforcement contract")
+    parser.add_argument("--policy-diff", nargs=2, default=None, metavar=("OLD", "NEW"), help="Simulate decision flips between OLD and NEW policy JSON files")
+    parser.add_argument("--journal", default=None, help="Decision journal JSONL path used by --policy-diff")
     args = parser.parse_args(argv)
 
     if hasattr(sys.stdout, "reconfigure"):
@@ -772,6 +774,38 @@ def main(argv: Optional[List[str]] = None) -> int:
                 f"warnings={','.join(rep['advisory_warnings']) or '-'}"
             )
         return 0 if rep["ok"] else 1
+
+    if args.policy_diff:
+        from .core.layered_decision_engine import PolicyConfig
+        from .core.replay_bench import simulate_policy_diff
+
+        old_p = PolicyConfig.from_dict(json.loads(Path(args.policy_diff[0]).read_text(encoding="utf-8")))
+        new_p = PolicyConfig.from_dict(json.loads(Path(args.policy_diff[1]).read_text(encoding="utf-8")))
+        entries: List[Dict[str, Any]] = []
+        if args.journal and Path(args.journal).is_file():
+            for raw in Path(args.journal).read_text(encoding="utf-8", errors="replace").splitlines():
+                if raw.strip():
+                    try:
+                        entries.append(json.loads(raw))
+                    except ValueError:
+                        continue
+        if not entries:
+            entries = [
+                {"tool": "read_file", "path": "README.md"},
+                {"tool": "execute_shell", "cmd": "git status"},
+                {"tool": "webfetch", "url": "https://docs.python.org"},
+                {"tool": "read_file", "path": ".env"},
+            ]
+        diff = simulate_policy_diff(old_p, new_p, entries)
+        if args.json:
+            print(json.dumps(diff, indent=2))
+        else:
+            print(
+                f"total={diff['total']} unchanged={diff['unchanged']} "
+                f"tightened={diff['tightened']} relaxed={diff['relaxed']} "
+                f"regression={diff['has_security_regression']}"
+            )
+        return 2 if diff["has_security_regression"] else 0
 
     if args.scan_mcp:
         return scan_mcp_command(

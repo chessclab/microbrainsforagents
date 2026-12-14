@@ -582,8 +582,27 @@ class ZeroTrustEgressBroker:
                     self.send_response(404)
                     self.end_headers()
                     return
-                length = int(self.headers.get("Content-Length") or "0")
-                raw = self.rfile.read(min(max(0, length), 1024 * 1024))
+                try:
+                    length = int(str(self.headers.get("Content-Length") or "0").strip())
+                except ValueError:
+                    length = -1
+                if length < 0:
+                    encoded = json.dumps({"allowed": False, "reason": "invalid_content_length"}).encode("utf-8")
+                    self.send_response(400)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(encoded)))
+                    self.end_headers()
+                    self.wfile.write(encoded)
+                    return
+                if length > 1024 * 1024:
+                    encoded = json.dumps({"allowed": False, "reason": "payload_too_large"}).encode("utf-8")
+                    self.send_response(413)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(encoded)))
+                    self.end_headers()
+                    self.wfile.write(encoded)
+                    return
+                raw = self.rfile.read(length)
                 try:
                     req_obj = json.loads(raw.decode("utf-8"))
                 except Exception:

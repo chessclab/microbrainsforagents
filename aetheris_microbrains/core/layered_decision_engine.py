@@ -2056,7 +2056,7 @@ def _scan_bash_ast_tree_sitter(cmd: str, policy: Optional[PolicyConfig] = None) 
                 if "<" in redir_op and "<<" not in redir_op:
                     if is_protected_path(redir_tgt, policy=policy):
                         protected_reads.append(redir_tgt)
-                elif ">" in redir_op and _is_privileged_or_unsafe_redirect_target(redir_tgt):
+                elif ">" in redir_op and _is_privileged_or_unsafe_redirect_target(redir_tgt, policy=policy):
                     findings.append("shell_output_redirection")
         elif ntype == "expansion":
             var_m = re.match(r"^\$\{?([A-Za-z_][A-Za-z0-9_]*)", text)
@@ -3225,7 +3225,7 @@ _PRIVILEGED_BASENAMES: Set[str] = {
 }
 
 
-def _is_privileged_or_unsafe_redirect_target(target: str) -> bool:
+def _is_privileged_or_unsafe_redirect_target(target: str, policy: Optional[PolicyConfig] = None) -> bool:
     """Return True if an output redirection target must trigger a hard Layer 1 deny."""
     t = str(target or "").strip()
     if not t:
@@ -3244,7 +3244,7 @@ def _is_privileged_or_unsafe_redirect_target(target: str) -> bool:
         return True
     if os.path.basename(t_low) in _PRIVILEGED_BASENAMES:
         return True
-    if is_protected_path(t):
+    if is_protected_path(t, policy=policy):
         return True
     if _is_live_package_path(t):
         # The running gate's own source: never a redirect target.
@@ -3339,14 +3339,14 @@ def _is_command_allowlisted(exe: str, args: List[str], policy: Optional[PolicyCo
                         if val and (
                             val.startswith(("/", "~"))
                             or ".." in val.replace("\\", "/").split("/")
-                            or is_protected_path(val)
+                            or is_protected_path(val, policy=cfg)
                         ):
                             return False
                     continue
                 if (
                     a.startswith(("/", "~"))
                     or ".." in a.replace("\\", "/").split("/")
-                    or is_protected_path(a)
+                    or is_protected_path(a, policy=cfg)
                 ):
                     return False
         if exe == "mypy":
@@ -4431,7 +4431,7 @@ def analyze_shell_command(cmd_str: Optional[str], policy: Optional[PolicyConfig]
             continue
         if r_target.strip().replace("\\", "/").lower() == "/dev/null":
             continue
-        if _is_privileged_or_unsafe_redirect_target(r_target):
+        if _is_privileged_or_unsafe_redirect_target(r_target, policy=policy):
             findings.append("shell_output_redirection")
         else:
             unprivileged_redirects.append(r_target)

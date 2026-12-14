@@ -25,6 +25,7 @@ import hmac
 import json
 import os
 from pathlib import Path
+import tempfile
 import threading
 import time
 from typing import Any, Callable, Dict, List, Mapping, Optional, Union
@@ -516,9 +517,24 @@ class TransactionalOutbox:
             json.dumps(self._entries[k], sort_keys=True, separators=(",", ":"), default=str)
             for k in sorted(self._entries.keys())
         ]
-        tmp = self.outbox_path.with_suffix(".tmp")
-        tmp.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
-        os.replace(tmp, self.outbox_path)
+        content = "\n".join(lines) + ("\n" if lines else "")
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{self.outbox_path.name}.",
+            suffix=".tmp",
+            dir=str(self.outbox_path.parent),
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(content)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_name, self.outbox_path)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
 
     def enqueue(self, idempotency_key: str, op_name: str, payload: Mapping[str, Any]) -> Dict[str, Any]:
         key = str(idempotency_key or "").strip()

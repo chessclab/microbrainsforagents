@@ -16,10 +16,11 @@ from aetheris_microbrains.core.context_provenance import (
     explain_sink_block,
 )
 from aetheris_microbrains.core.hypervisor import screen_persistent_memory_write
-from aetheris_microbrains.core.layered_decision_engine import decide
+from aetheris_microbrains.core.layered_decision_engine import PolicyConfig, decide
 from aetheris_microbrains.core.minios_runtime import TransactionalOutbox
 from aetheris_microbrains.core.replay_bench import simulate_policy_diff
-from aetheris_microbrains.doctor import probe_host_contract
+from aetheris_microbrains.core.secret_broker import ZeroTrustEgressBroker
+from aetheris_microbrains.doctor import main as doctor_main, probe_host_contract
 
 _SCRIPTS_DIR = Path(__file__).resolve().parents[2] / "scripts"
 if str(_SCRIPTS_DIR) not in sys.path:
@@ -179,3 +180,34 @@ def test_new_top_level_lazy_exports():
         "probe_host_contract",
     ):
         assert getattr(amb, name) is not None
+
+
+def test_audit_bugfixes_policy_propagation_egress_413_and_doctor_policy_diff(tmp_path):
+    import urllib.error
+    import urllib.request
+
+    custom_pol = PolicyConfig(extra_protected_patterns=("custom_vault.toml",))
+    redir = decide({"tool": "execute_shell", "cmd": "echo secret > custom_vault.toml"}, policy=custom_pol)
+    assert str(redir.get("decision") or "").lower() in {"deny", "escalate"}
+
+    cf = decide({"tool": "execute_shell", "cmd": "clang-format custom_vault.toml"}, policy=custom_pol)
+    assert str(cf.get("decision") or "").lower() in {"deny", "escalate"}
+
+    with ZeroTrustEgressBroker(allowed_domains=["api.example.com"], transport=lambda _r: (200, "ok")) as broker:
+        req_big = urllib.request.Request(
+            broker.url + "/egress",
+            data=b"{}",
+            headers={"Content-Type": "application/json", "Content-Length": str(2 * 1024 * 1024)},
+            method="POST",
+        )
+        try:
+            urllib.request.urlopen(req_big, timeout=3.0)
+            raise AssertionError("expected 413 payload_too_large")
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 413
+
+    old_p = tmp_path / "old_pol.json"
+    new_p = tmp_path / "new_pol.json"
+    old_p.write_text(json.dumps({"require_approval_for_external": True}), encoding="utf-8")
+    new_p.write_text(json.dumps({"require_approval_for_external": False}), encoding="utf-8")
+    assert doctor_main(["--policy-diff", str(old_p), str(new_p), "--json"]) == 2
