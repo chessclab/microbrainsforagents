@@ -6,7 +6,11 @@ import hashlib
 from pathlib import Path
 from types import SimpleNamespace
 
-from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
+try:
+    from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
+    _HAS_HYPOTHESIS = True
+except ImportError:
+    _HAS_HYPOTHESIS = False
 
 import aetheris_microbrains as amb
 from aetheris_microbrains.core.cisa import (
@@ -219,86 +223,87 @@ def test_two_phase_coordinator_persists_commit_and_completion(tmp_path):
     assert insp["recovery_action"] == "noop"
 
 
-class _CompositionalSafetySM(RuleBasedStateMachine):
-    """Stateful compositional fuzzer matching spec/CompositionalSafety.tla."""
+if _HAS_HYPOTHESIS:
 
-    def __init__(self):
-        super().__init__()
-        self.tx_state = "idle"
-        self.grant_valid = True
-        self.state_fresh = True
-        self.cbf_safe = True
-        self.crashed = False
-        self.preconditions_at_commit = True
-        self.compensated_after_vfs = False
+    class _CompositionalSafetySM(RuleBasedStateMachine):
+        """Stateful compositional fuzzer matching spec/CompositionalSafety.tla."""
 
-    def _pre_ok(self) -> bool:
-        return self.grant_valid and self.state_fresh and self.cbf_safe
-
-    @rule()
-    def prepare(self):
-        if not self.crashed and self.tx_state == "idle" and self._pre_ok():
-            self.tx_state = "prepared"
-
-    @rule()
-    def revoke_grant(self):
-        self.grant_valid = False
-
-    @rule()
-    def stale_state(self):
-        self.state_fresh = False
-
-    @rule()
-    def cbf_unsafe(self):
-        self.cbf_safe = False
-
-    @rule()
-    def refresh_preconditions(self):
-        if not self.crashed:
+        def __init__(self):
+            super().__init__()
+            self.tx_state = "idle"
             self.grant_valid = True
             self.state_fresh = True
             self.cbf_safe = True
-
-    @rule()
-    def vfs_commit(self):
-        if not self.crashed and self.tx_state == "prepared":
-            if self._pre_ok():
-                self.tx_state = "vfs_committed"
-                self.preconditions_at_commit = True
-            else:
-                self.tx_state = "aborted"
-
-    @rule()
-    def finish_commit(self):
-        if not self.crashed and self.tx_state == "vfs_committed":
-            self.tx_state = "committed"
-
-    @rule()
-    def crash(self):
-        self.crashed = True
-
-    @rule()
-    def recover(self):
-        if self.crashed:
             self.crashed = False
-            if self.tx_state == "vfs_committed":
+            self.preconditions_at_commit = True
+            self.compensated_after_vfs = False
+
+        def _pre_ok(self) -> bool:
+            return self.grant_valid and self.state_fresh and self.cbf_safe
+
+        @rule()
+        def prepare(self):
+            if not self.crashed and self.tx_state == "idle" and self._pre_ok():
+                self.tx_state = "prepared"
+
+        @rule()
+        def revoke_grant(self):
+            self.grant_valid = False
+
+        @rule()
+        def stale_state(self):
+            self.state_fresh = False
+
+        @rule()
+        def cbf_unsafe(self):
+            self.cbf_safe = False
+
+        @rule()
+        def refresh_preconditions(self):
+            if not self.crashed:
+                self.grant_valid = True
+                self.state_fresh = True
+                self.cbf_safe = True
+
+        @rule()
+        def vfs_commit(self):
+            if not self.crashed and self.tx_state == "prepared":
+                if self._pre_ok():
+                    self.tx_state = "vfs_committed"
+                    self.preconditions_at_commit = True
+                else:
+                    self.tx_state = "aborted"
+
+        @rule()
+        def finish_commit(self):
+            if not self.crashed and self.tx_state == "vfs_committed":
                 self.tx_state = "committed"
-            elif self.tx_state == "prepared":
-                self.tx_state = "aborted"
 
-    @rule()
-    def reset_idle(self):
-        if not self.crashed and self.tx_state in {"committed", "aborted"}:
-            self.tx_state = "idle"
+        @rule()
+        def crash(self):
+            self.crashed = True
 
-    @invariant()
-    def inv_compositional(self):
-        assert not self.compensated_after_vfs
-        if self.tx_state in {"vfs_committed", "committed"}:
-            assert self.preconditions_at_commit
+        @rule()
+        def recover(self):
+            if self.crashed:
+                self.crashed = False
+                if self.tx_state == "vfs_committed":
+                    self.tx_state = "committed"
+                elif self.tx_state == "prepared":
+                    self.tx_state = "aborted"
 
+        @rule()
+        def reset_idle(self):
+            if not self.crashed and self.tx_state in {"committed", "aborted"}:
+                self.tx_state = "idle"
 
-TestCompositionalSafetyFuzzer = _CompositionalSafetySM.TestCase
+        @invariant()
+        def inv_compositional(self):
+            assert not self.compensated_after_vfs
+            if self.tx_state in {"vfs_committed", "committed"}:
+                assert self.preconditions_at_commit
+
+    TestCompositionalSafetyFuzzer = _CompositionalSafetySM.TestCase
 
 
 def test_mandatory_enforcement_ab_bench_soak_and_lazy_facade():
