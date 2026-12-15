@@ -36,6 +36,7 @@ import posixpath
 import re
 import shlex
 import textwrap
+import threading
 import time
 from collections import Counter, deque
 from urllib.parse import urlparse
@@ -317,6 +318,61 @@ DEFAULT_ALLOWED_AST_IMPORTS: Tuple[str, ...] = (
 )
 
 
+_CUSTOM_RULES_TLS = threading.local()
+
+
+def _validate_custom_rules(raw_rules: Any) -> Tuple[Dict[str, Any], ...]:
+    """Validate and normalize PolicyConfig.custom_rules identically across API and file loaders."""
+    if not isinstance(raw_rules, (tuple, list)):
+        raise ValueError(
+            f"PolicyConfig.custom_rules must be a tuple/list of dicts, got {type(raw_rules).__name__}"
+        )
+    validated_rules: List[Dict[str, Any]] = []
+    for idx, item in enumerate(raw_rules):
+        if not isinstance(item, dict):
+            raise ValueError(f"PolicyConfig.custom_rules[{idx}] must be a dict")
+        rule_id = str(item.get("id") or "").strip()
+        action = str(item.get("action") or "").strip().lower()
+        if not rule_id:
+            raise ValueError(f"PolicyConfig.custom_rules[{idx}] missing non-empty 'id'")
+        if action not in {"deny", "escalate", "allow"}:
+            raise ValueError(f"PolicyConfig.custom_rules[{idx}] invalid action {action!r}")
+        for rk in ("tool", "cmd_regex"):
+            rv = item.get(rk)
+            if rv is not None:
+                try:
+                    re.compile(str(rv))
+                except re.error as exc:
+                    raise ValueError(f"PolicyConfig.custom_rules[{idx}].{rk} invalid regex: {exc}") from exc
+        validated_rules.append(dict(item))
+    already_verifying = getattr(_CUSTOM_RULES_TLS, "verifying", False)
+    if (
+        not already_verifying
+        and any(str(r.get("action") or "").strip().lower() == "allow" for r in validated_rules)
+    ):
+        import warnings
+        from .policy_governance import verify_policy_patch
+
+        _CUSTOM_RULES_TLS.verifying = True
+        try:
+            allow_ids: List[str] = []
+            for idx, rule_dict in enumerate(validated_rules):
+                if str(rule_dict.get("action") or "").strip().lower() == "allow":
+                    v_res = verify_policy_patch(rule_dict)
+                    if not v_res.get("ok"):
+                        issues_str = ", ".join(str(x) for x in (v_res.get("issues") or ["invalid_allow_rule"]))
+                        raise ValueError(f"PolicyConfig.custom_rules[{idx}] rejected: {issues_str}")
+                    allow_ids.append(str(rule_dict.get("id") or idx))
+            warnings.warn(
+                f"PolicyConfig loaded allow custom_rules that can override escalations: {', '.join(allow_ids)}",
+                UserWarning,
+                stacklevel=3,
+            )
+        finally:
+            _CUSTOM_RULES_TLS.verifying = False
+    return tuple(validated_rules)
+
+
 @dataclass
 class PolicyConfig:
     """Configurable security policy without hardcoded domain dogma."""
@@ -416,16 +472,7 @@ class PolicyConfig:
                 norm_items.append(item)
             setattr(self, str_seq_field, tuple(norm_items))
 
-        if not isinstance(self.custom_rules, (tuple, list)):
-            raise ValueError(
-                f"PolicyConfig.custom_rules must be a tuple/list of dicts, got {type(self.custom_rules).__name__}"
-            )
-        norm_rules: List[Dict[str, Any]] = []
-        for idx, rule_item in enumerate(self.custom_rules):
-            if not isinstance(rule_item, dict):
-                raise ValueError(f"PolicyConfig.custom_rules[{idx}] must be a dict")
-            norm_rules.append(dict(rule_item))
-        self.custom_rules = tuple(norm_rules)
+        self.custom_rules = _validate_custom_rules(self.custom_rules)
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> PolicyConfig:
@@ -455,45 +502,6 @@ class PolicyConfig:
                         )
                     str_items.append(x)
                 kwargs[k] = tuple(str_items)
-            elif k == "custom_rules":
-                if not isinstance(v, (list, tuple)):
-                    raise ValueError(f"PolicyConfig field 'custom_rules' must be a list/tuple, got {type(v).__name__}")
-                validated_rules: List[Dict[str, Any]] = []
-                for idx, item in enumerate(v):
-                    if not isinstance(item, dict):
-                        raise ValueError(f"PolicyConfig.custom_rules[{idx}] must be a dict")
-                    rule_id = str(item.get("id") or "").strip()
-                    action = str(item.get("action") or "").strip().lower()
-                    if not rule_id:
-                        raise ValueError(f"PolicyConfig.custom_rules[{idx}] missing non-empty 'id'")
-                    if action not in {"deny", "escalate", "allow"}:
-                        raise ValueError(f"PolicyConfig.custom_rules[{idx}] invalid action {action!r}")
-                    for rk in ("tool", "cmd_regex"):
-                        rv = item.get(rk)
-                        if rv is not None:
-                            try:
-                                re.compile(str(rv))
-                            except re.error as exc:
-                                raise ValueError(f"PolicyConfig.custom_rules[{idx}].{rk} invalid regex: {exc}") from exc
-                    validated_rules.append(dict(item))
-                if any(str(r.get("action") or "").strip().lower() == "allow" for r in validated_rules):
-                    import warnings
-                    from .policy_governance import verify_policy_patch
-
-                    allow_ids: List[str] = []
-                    for idx, rule_dict in enumerate(validated_rules):
-                        if str(rule_dict.get("action") or "").strip().lower() == "allow":
-                            v_res = verify_policy_patch(rule_dict)
-                            if not v_res.get("ok"):
-                                issues_str = ", ".join(str(x) for x in (v_res.get("issues") or ["invalid_allow_rule"]))
-                                raise ValueError(f"PolicyConfig.custom_rules[{idx}] rejected: {issues_str}")
-                            allow_ids.append(str(rule_dict.get("id") or idx))
-                    warnings.warn(
-                        f"PolicyConfig loaded allow custom_rules that can override escalations: {', '.join(allow_ids)}",
-                        UserWarning,
-                        stacklevel=2,
-                    )
-                kwargs[k] = tuple(validated_rules)
             elif k in {"allow_inline_suppression", "require_replay_guard", "import_taint_enabled", "forbid_python_ed25519_sign"}:
                 if not isinstance(v, bool):
                     raise ValueError(f"PolicyConfig.{k} must be a bool, got {type(v).__name__}")

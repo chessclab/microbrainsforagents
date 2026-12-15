@@ -131,3 +131,84 @@ def test_aet68_aet69_flight_recorder_thread_safe_and_concurrent_unique_temp_expo
     v_res = verify_flight_log(dump_path)
     assert v_res["verified"] is True and v_res["valid"] is True
     assert list(tmp_path.glob("*.tmp")) == []
+
+
+def test_aet70_unified_custom_rules_validation():
+    from aetheris_microbrains.core.layered_decision_engine import PolicyConfig
+
+    for bad_rules in (
+        [{"action": "deny"}],  # missing id
+        [{"id": "r1", "action": "allow_all"}],  # invalid action
+        [{"id": "r2", "action": "deny", "cmd_regex": "[unclosed"}],  # bad regex
+    ):
+        with pytest.raises(ValueError):
+            PolicyConfig(custom_rules=bad_rules)
+        with pytest.raises(ValueError):
+            PolicyConfig.from_dict({"custom_rules": bad_rules})
+
+    with pytest.warns(UserWarning):
+        cfg_direct = PolicyConfig(custom_rules=[{"id": "allow_safe", "tool": "execute_shell", "cmd_regex": r"^echo ok$", "action": "allow"}])
+    with pytest.warns(UserWarning):
+        cfg_dict = PolicyConfig.from_dict({"custom_rules": [{"id": "allow_safe", "tool": "execute_shell", "cmd_regex": r"^echo ok$", "action": "allow"}]})
+    assert cfg_direct.custom_rules == cfg_dict.custom_rules
+
+
+def test_aet72_flight_recorder_returns_defensive_copies(tmp_path):
+    from aetheris_microbrains.core.flight_recorder import FlightDataRecorder, verify_flight_log
+
+    rec = FlightDataRecorder(capacity=16)
+    f = rec.record(
+        tick=1,
+        timestamp_ns=1000,
+        state={"mode": "nominal"},
+        u_nominal={"u": 1.0},
+        u_filtered={"u": 1.0},
+        min_barrier_slack=0.5,
+        aci_q_hat=0.0,
+        token_id=None,
+        status="ok",
+        idempotency_key="k1",
+    )
+    f["state"]["mode"] = "TAMPERED"
+    f["frame_hash"] = "0" * 64
+
+    hit = rec.record(
+        tick=2,
+        timestamp_ns=2000,
+        state={"other": 1},
+        u_nominal={},
+        u_filtered={},
+        min_barrier_slack=0.5,
+        aci_q_hat=0.0,
+        token_id=None,
+        status="ok",
+        idempotency_key="k1",
+    )
+    assert hit["state"]["mode"] == "nominal"
+    hit["state"]["mode"] = "MUTATED_HIT"
+
+    snap = rec.frames
+    assert snap[0]["state"]["mode"] == "nominal"
+    snap[0]["state"]["mode"] = "MUTATED_FRAMES"
+    assert rec.frames[0]["state"]["mode"] == "nominal"
+
+    dump = tmp_path / "clean.jsonl"
+    rec.trigger_dump(dump)
+    assert verify_flight_log(dump)["verified"] is True
+
+
+def test_aet73_per_shell_cli_formatting(tmp_path):
+    from aetheris_microbrains.core.project_scanner import format_cli_cmd, scan_project
+
+    spaced = tmp_path / "dir with $quote's"
+    spaced.mkdir()
+    (spaced / "app.py").write_text("x = 1\n", encoding="utf-8")
+
+    rep = scan_project(spaced, criticality="low")
+    cmds = rep["recommended_install_cmds"]
+    assert set(cmds.keys()) == {"posix", "powershell", "cmd"}
+    assert "'" in cmds["posix"]
+    assert "''" in cmds["powershell"]
+    assert f'"{spaced.resolve()}"' in cmds["cmd"]
+    with pytest.raises(ValueError):
+        format_cli_cmd(["python"], shell="unknown_shell")

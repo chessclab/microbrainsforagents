@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
+import subprocess
 from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -52,16 +54,36 @@ _EXTRA_EXECUTABLE_EXTS = frozenset({
 })
 
 
-def _quote_cli_arg(tok: str) -> str:
-    """Double-quote a CLI token when it is empty or contains whitespace/shell metacharacters."""
+def _quote_powershell_arg(tok: str) -> str:
     s = str(tok)
-    if not s or any(ch.isspace() or ch in ('"', "'", "&", "|", ";", "<", ">", "(", ")", "$", "`") for ch in s):
-        return '"' + s.replace('"', '\\"') + '"'
+    if not s or any(ch.isspace() or ch in ("'", '"', "&", "|", ";", "<", ">", "(", ")", "$", "`", "#") for ch in s):
+        return "'" + s.replace("'", "''") + "'"
     return s
 
 
-def _format_cli_cmd(argv: Sequence[str]) -> str:
-    return " ".join(_quote_cli_arg(arg) for arg in argv)
+def format_cli_cmd(argv: Sequence[str], *, shell: str = "auto") -> str:
+    """Format an argv sequence safely for a specific target shell ('posix', 'powershell', 'cmd', or 'auto')."""
+    target = str(shell or "auto").strip().lower()
+    if target == "auto":
+        target = "cmd" if os.name == "nt" else "posix"
+    args = [str(a) for a in argv]
+    if target in {"posix", "bash", "sh"}:
+        return " ".join(shlex.quote(a) for a in args)
+    if target in {"powershell", "pwsh"}:
+        return " ".join(_quote_powershell_arg(a) for a in args)
+    if target == "cmd":
+        return subprocess.list2cmdline(args)
+    raise ValueError(f"Unsupported shell format {shell!r}; expected 'auto', 'posix', 'powershell', or 'cmd'")
+
+
+def _format_cli_cmds_by_shell(argv: Optional[Sequence[str]]) -> Optional[Dict[str, str]]:
+    if argv is None:
+        return None
+    return {
+        "posix": format_cli_cmd(argv, shell="posix"),
+        "powershell": format_cli_cmd(argv, shell="powershell"),
+        "cmd": format_cli_cmd(argv, shell="cmd"),
+    }
 
 
 def _read_source_strict(fpath: Path) -> Tuple[Optional[str], Optional[str]]:
@@ -302,9 +324,9 @@ def scan_project(
         if dev_ergonomics_indicated
         else None
     )
-    install_cmd = _format_cli_cmd(install_argv)
-    shadow_cmd = _format_cli_cmd(shadow_argv)
-    dev_opt_in_cmd = _format_cli_cmd(dev_opt_in_argv) if dev_opt_in_argv is not None else None
+    install_cmd = format_cli_cmd(install_argv, shell="auto")
+    shadow_cmd = format_cli_cmd(shadow_argv, shell="auto")
+    dev_opt_in_cmd = format_cli_cmd(dev_opt_in_argv, shell="auto") if dev_opt_in_argv is not None else None
 
     return {
         "schema": "aetheris-project-scan/v1",
@@ -344,6 +366,9 @@ def scan_project(
         "recommended_install_cmd": install_cmd,
         "recommended_shadow_cmd": shadow_cmd,
         "recommended_dev_cmd": dev_opt_in_cmd,
+        "recommended_install_cmds": _format_cli_cmds_by_shell(install_argv),
+        "recommended_shadow_cmds": _format_cli_cmds_by_shell(shadow_argv),
+        "recommended_dev_cmds": _format_cli_cmds_by_shell(dev_opt_in_argv),
         "starter_policy": starter_policy,
     }
 

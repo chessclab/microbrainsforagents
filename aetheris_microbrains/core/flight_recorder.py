@@ -15,6 +15,7 @@ Provides:
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import math
@@ -102,7 +103,7 @@ class FlightDataRecorder:
     @property
     def frames(self) -> Tuple[Dict[str, Any], ...]:
         with self._lock:
-            return tuple(self._frames)
+            return tuple(copy.deepcopy(f) for f in self._frames)
 
     @property
     def idempotency_horizon(self) -> int:
@@ -126,7 +127,7 @@ class FlightDataRecorder:
         """Append a single 1 kHz frame to the RAM ring buffer with zero disk I/O."""
         with self._lock:
             if idempotency_key is not None and idempotency_key in self._seen_idempotency_keys:
-                return self._seen_idempotency_keys[idempotency_key]
+                return copy.deepcopy(self._seen_idempotency_keys[idempotency_key])
             slack_f = float(min_barrier_slack)
             q_hat_f = float(aci_q_hat)
             if not math.isfinite(slack_f) or not math.isfinite(q_hat_f):
@@ -158,7 +159,7 @@ class FlightDataRecorder:
             self._frame_idempotency_keys.append(idempotency_key)
             if idempotency_key is not None:
                 self._seen_idempotency_keys[idempotency_key] = frame
-            return frame
+            return copy.deepcopy(frame)
 
     def trigger_dump(self, path: Union[str, Path], reason: str = "anomaly") -> Dict[str, Any]:
         """Atomically write the chained ring-buffer frames and summary header as JSONL."""
