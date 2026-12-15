@@ -204,6 +204,13 @@ def test_aet72_flight_recorder_returns_defensive_copies(tmp_path):
     rec.trigger_dump(dump)
     assert verify_flight_log(dump)["verified"] is True
 
+    import copy as _copy
+
+    cloned = _copy.deepcopy(rec)
+    assert cloned._lock is not rec._lock
+    assert cloned.total_recorded == rec.total_recorded == 1
+    assert cloned.frames[0]["state"]["mode"] == "nominal"
+
 
 def test_aet73_per_shell_cli_formatting(tmp_path):
     from aetheris_microbrains.core.project_scanner import format_cli_cmd, scan_project

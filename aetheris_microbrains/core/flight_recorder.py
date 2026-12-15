@@ -86,6 +86,16 @@ class FlightDataRecorder:
         self._total_recorded: int = 0
         self._seen_idempotency_keys: Dict[str, Dict[str, Any]] = {}
 
+    def __getstate__(self) -> Dict[str, Any]:
+        with self._lock:
+            state = self.__dict__.copy()
+        state.pop("_lock", None)
+        return state
+
+    def __setstate__(self, state: Dict[str, Any]) -> None:
+        self.__dict__.update(state)
+        self._lock = threading.RLock()
+
     def __len__(self) -> int:
         with self._lock:
             return len(self._frames)
