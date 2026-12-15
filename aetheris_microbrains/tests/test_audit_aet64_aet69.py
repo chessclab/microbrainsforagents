@@ -64,7 +64,8 @@ def test_aet66_scan_project_strict_encoding_flags_malformed_bytes_without_silent
 
 
 def test_aet67_scan_project_quotes_paths_with_spaces_and_exposes_argv(tmp_path):
-    from aetheris_microbrains.core.project_scanner import scan_project
+    import shlex
+    from aetheris_microbrains.core.project_scanner import format_cli_cmd, scan_project
 
     spaced = tmp_path / "my agent project"
     spaced.mkdir()
@@ -74,8 +75,11 @@ def test_aet67_scan_project_quotes_paths_with_spaces_and_exposes_argv(tmp_path):
     assert isinstance(rep["recommended_install_argv"], list)
     idx = rep["recommended_install_argv"].index("--project-dir")
     assert rep["recommended_install_argv"][idx + 1] == str(spaced.resolve())
-    assert f'"{spaced.resolve()}"' in rep["recommended_install_cmd"]
-    assert f'"{spaced.resolve()}"' in rep["recommended_shadow_cmd"]
+    assert shlex.split(rep["recommended_install_cmds"]["posix"]) == rep["recommended_install_argv"]
+    assert shlex.split(rep["recommended_shadow_cmds"]["posix"]) == rep["recommended_shadow_argv"]
+    assert rep["recommended_install_cmd"] == format_cli_cmd(rep["recommended_install_argv"], shell="auto")
+    assert rep["recommended_shadow_cmd"] == format_cli_cmd(rep["recommended_shadow_argv"], shell="auto")
+    assert "%%" in format_cli_cmd(["python", r"C:\100% safe\dir"], shell="cmd")
 
 
 def test_aet68_aet69_flight_recorder_thread_safe_and_concurrent_unique_temp_exports(tmp_path):
@@ -151,6 +155,10 @@ def test_aet70_unified_custom_rules_validation():
     with pytest.warns(UserWarning):
         cfg_dict = PolicyConfig.from_dict({"custom_rules": [{"id": "allow_safe", "tool": "execute_shell", "cmd_regex": r"^echo ok$", "action": "allow"}]})
     assert cfg_direct.custom_rules == cfg_dict.custom_rules
+
+    norm_cfg = PolicyConfig(custom_rules=[{"id": "  my_rule  ", "action": "  DENY  ", "tool": "execute_shell"}])
+    assert norm_cfg.custom_rules[0]["id"] == "my_rule"
+    assert norm_cfg.custom_rules[0]["action"] == "deny"
 
 
 def test_aet72_flight_recorder_returns_defensive_copies(tmp_path):

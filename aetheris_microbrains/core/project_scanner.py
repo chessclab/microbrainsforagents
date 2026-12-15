@@ -62,7 +62,11 @@ def _quote_powershell_arg(tok: str) -> str:
 
 
 def format_cli_cmd(argv: Sequence[str], *, shell: str = "auto") -> str:
-    """Format an argv sequence safely for a specific target shell ('posix', 'powershell', 'cmd', or 'auto')."""
+    """Format an argv sequence as a display string for interactive shells.
+
+    Structured ``argv`` lists (``recommended_*_argv``) are the canonical programmatic
+    interface; formatted command strings are convenience helpers for copy/paste.
+    """
     target = str(shell or "auto").strip().lower()
     if target == "auto":
         target = "cmd" if os.name == "nt" else "posix"
@@ -72,7 +76,7 @@ def format_cli_cmd(argv: Sequence[str], *, shell: str = "auto") -> str:
     if target in {"powershell", "pwsh"}:
         return " ".join(_quote_powershell_arg(a) for a in args)
     if target == "cmd":
-        return subprocess.list2cmdline(args)
+        return subprocess.list2cmdline([a.replace("%", "%%") for a in args])
     raise ValueError(f"Unsupported shell format {shell!r}; expected 'auto', 'posix', 'powershell', or 'cmd'")
 
 

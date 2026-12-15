@@ -344,7 +344,10 @@ def _validate_custom_rules(raw_rules: Any) -> Tuple[Dict[str, Any], ...]:
                     re.compile(str(rv))
                 except re.error as exc:
                     raise ValueError(f"PolicyConfig.custom_rules[{idx}].{rk} invalid regex: {exc}") from exc
-        validated_rules.append(dict(item))
+        norm_item = dict(item)
+        norm_item["id"] = rule_id
+        norm_item["action"] = action
+        validated_rules.append(norm_item)
     already_verifying = getattr(_CUSTOM_RULES_TLS, "verifying", False)
     if (
         not already_verifying

@@ -103,7 +103,8 @@ class FlightDataRecorder:
     @property
     def frames(self) -> Tuple[Dict[str, Any], ...]:
         with self._lock:
-            return tuple(copy.deepcopy(f) for f in self._frames)
+            snap = list(self._frames)
+        return tuple(copy.deepcopy(f) for f in snap)
 
     @property
     def idempotency_horizon(self) -> int:
@@ -127,39 +128,41 @@ class FlightDataRecorder:
         """Append a single 1 kHz frame to the RAM ring buffer with zero disk I/O."""
         with self._lock:
             if idempotency_key is not None and idempotency_key in self._seen_idempotency_keys:
-                return copy.deepcopy(self._seen_idempotency_keys[idempotency_key])
-            slack_f = float(min_barrier_slack)
-            q_hat_f = float(aci_q_hat)
-            if not math.isfinite(slack_f) or not math.isfinite(q_hat_f):
-                raise ValueError("min_barrier_slack and aci_q_hat must be finite")
+                result_frame = self._seen_idempotency_keys[idempotency_key]
+            else:
+                slack_f = float(min_barrier_slack)
+                q_hat_f = float(aci_q_hat)
+                if not math.isfinite(slack_f) or not math.isfinite(q_hat_f):
+                    raise ValueError("min_barrier_slack and aci_q_hat must be finite")
 
-            body: Dict[str, Any] = {
-                "tick": int(tick),
-                "timestamp_ns": int(timestamp_ns),
-                "state": _normalize_json_value(state),
-                "u_nominal": _normalize_json_value(u_nominal),
-                "u_filtered": _normalize_json_value(u_filtered),
-                "min_barrier_slack": slack_f,
-                "aci_q_hat": q_hat_f,
-                "token_id": str(token_id) if token_id is not None else None,
-                "status": str(status),
-                "prev_hash": self._prev_hash,
-            }
-            frame_hash = _compute_frame_hash(body)
-            frame = dict(body)
-            frame["frame_hash"] = frame_hash
-            self._prev_hash = frame_hash
-            self._total_recorded += 1
-            if len(self._frames) == self.capacity and self._frame_idempotency_keys:
-                evicted_frame = self._frames[0]
-                evicted_key = self._frame_idempotency_keys.popleft()
-                if evicted_key is not None and self._seen_idempotency_keys.get(evicted_key) is evicted_frame:
-                    self._seen_idempotency_keys.pop(evicted_key, None)
-            self._frames.append(frame)
-            self._frame_idempotency_keys.append(idempotency_key)
-            if idempotency_key is not None:
-                self._seen_idempotency_keys[idempotency_key] = frame
-            return copy.deepcopy(frame)
+                body: Dict[str, Any] = {
+                    "tick": int(tick),
+                    "timestamp_ns": int(timestamp_ns),
+                    "state": _normalize_json_value(state),
+                    "u_nominal": _normalize_json_value(u_nominal),
+                    "u_filtered": _normalize_json_value(u_filtered),
+                    "min_barrier_slack": slack_f,
+                    "aci_q_hat": q_hat_f,
+                    "token_id": str(token_id) if token_id is not None else None,
+                    "status": str(status),
+                    "prev_hash": self._prev_hash,
+                }
+                frame_hash = _compute_frame_hash(body)
+                frame = dict(body)
+                frame["frame_hash"] = frame_hash
+                self._prev_hash = frame_hash
+                self._total_recorded += 1
+                if len(self._frames) == self.capacity and self._frame_idempotency_keys:
+                    evicted_frame = self._frames[0]
+                    evicted_key = self._frame_idempotency_keys.popleft()
+                    if evicted_key is not None and self._seen_idempotency_keys.get(evicted_key) is evicted_frame:
+                        self._seen_idempotency_keys.pop(evicted_key, None)
+                self._frames.append(frame)
+                self._frame_idempotency_keys.append(idempotency_key)
+                if idempotency_key is not None:
+                    self._seen_idempotency_keys[idempotency_key] = frame
+                result_frame = frame
+        return copy.deepcopy(result_frame)
 
     def trigger_dump(self, path: Union[str, Path], reason: str = "anomaly") -> Dict[str, Any]:
         """Atomically write the chained ring-buffer frames and summary header as JSONL."""
