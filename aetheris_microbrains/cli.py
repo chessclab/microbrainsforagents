@@ -1313,17 +1313,21 @@ def main(argv: Optional[List[str]] = None) -> int:
     if known.command == "init":
         from .core.project_scanner import format_scan_report, scan_project
 
-        rep = scan_project(
-            known.project_dir,
-            max_files=max(1, int(known.max_files)),
-            criticality=str(known.criticality),
-            uncovered_policy=str(known.uncovered_policy),
-        )
-        if known.write_policy:
-            wp = Path(known.write_policy)
-            wp.parent.mkdir(parents=True, exist_ok=True)
-            wp.write_text(json.dumps(rep["starter_policy"], indent=2) + "\n", encoding="utf-8")
-            rep["policy_written"] = str(wp)
+        try:
+            rep = scan_project(
+                known.project_dir,
+                max_files=max(1, int(known.max_files)),
+                criticality=str(known.criticality),
+                uncovered_policy=str(known.uncovered_policy),
+            )
+            if known.write_policy:
+                wp = Path(known.write_policy)
+                wp.parent.mkdir(parents=True, exist_ok=True)
+                wp.write_text(json.dumps(rep["starter_policy"], indent=2) + "\n", encoding="utf-8")
+                rep["policy_written"] = str(wp)
+        except (OSError, ValueError) as exc:
+            print(f"ERROR: failed to scan project {known.project_dir!r}: {exc}", file=sys.stderr)
+            return 1
         if known.json:
             print(json.dumps(rep, indent=2))
         else:

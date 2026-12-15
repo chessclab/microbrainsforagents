@@ -11,7 +11,7 @@ import json
 import os
 from collections import Counter
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .layered_decision_engine import PolicyConfig, analyze_code_diff
 from .mcp_tiers import load_mcp_config, load_mcp_pins, server_pin_fingerprint
@@ -52,6 +52,33 @@ _EXTRA_EXECUTABLE_EXTS = frozenset({
 })
 
 
+def _quote_cli_arg(tok: str) -> str:
+    """Double-quote a CLI token when it is empty or contains whitespace/shell metacharacters."""
+    s = str(tok)
+    if not s or any(ch.isspace() or ch in ('"', "'", "&", "|", ";", "<", ">", "(", ")", "$", "`") for ch in s):
+        return '"' + s.replace('"', '\\"') + '"'
+    return s
+
+
+def _format_cli_cmd(argv: Sequence[str]) -> str:
+    return " ".join(_quote_cli_arg(arg) for arg in argv)
+
+
+def _read_source_strict(fpath: Path) -> Tuple[Optional[str], Optional[str]]:
+    """Decode source bytes strictly without silently dropping malformed sequences."""
+    raw = fpath.read_bytes()
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        enc = "utf-16"
+    elif raw.startswith(b"\xef\xbb\xbf"):
+        enc = "utf-8-sig"
+    else:
+        enc = "utf-8"
+    try:
+        return raw.decode(enc, errors="strict"), None
+    except UnicodeDecodeError:
+        return None, "unsupported_encoding"
+
+
 def _collect_mcp_servers(root: Path) -> Dict[str, Any]:
     """Collect configured MCP servers from `.mcp.json` and `.claude/settings*.json`."""
     servers: Dict[str, Any] = dict(load_mcp_config(root))
@@ -82,6 +109,12 @@ def scan_project(
 ) -> Dict[str, Any]:
     """Scan a project tree with exact coverage accounting and conservative unknown-criticality defaults."""
     root = Path(project_dir).resolve()
+    if not root.exists():
+        raise FileNotFoundError(f"Project directory not found: {root}")
+    if not root.is_dir():
+        raise NotADirectoryError(f"Project path is not a directory: {root}")
+    with os.scandir(root):
+        pass
     crit = str(criticality or "unknown").strip().lower()
     if crit not in _VALID_CRITICALITY:
         raise ValueError(f"Unsupported criticality {criticality!r}; expected one of {sorted(_VALID_CRITICALITY)}")
@@ -100,7 +133,10 @@ def scan_project(
     scanned_code_files = 0
     skipped_oversize_files = 0
     skipped_unreadable_files = 0
+    skipped_encoding_files = 0
     not_scanned_due_to_limit = 0
+    unreadable_dirs = 0
+    unreadable_dir_sample: List[str] = []
     walk_truncated = False
     strict_blocked_files: List[str] = []
     dev_blocked_files: List[str] = []
@@ -117,7 +153,18 @@ def scan_project(
         if len(uncovered_executables) < 25:
             uncovered_executables.append({"path": rel_path, "reason": reason})
 
-    for dirpath, dirnames, filenames in os.walk(root):
+    def _on_walk_error(exc: OSError) -> None:
+        nonlocal unreadable_dirs
+        unreadable_dirs += 1
+        bad = getattr(exc, "filename", None) or str(root)
+        try:
+            rel_dir = str(Path(bad).resolve().relative_to(root)).replace("\\", "/")
+        except ValueError:
+            rel_dir = str(bad).replace("\\", "/")
+        if len(unreadable_dir_sample) < 25:
+            unreadable_dir_sample.append(rel_dir)
+
+    for dirpath, dirnames, filenames in os.walk(root, onerror=_on_walk_error):
         dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIRS)
         for fname in sorted(filenames):
             if total_files_walked >= walk_cap:
@@ -142,10 +189,14 @@ def scan_project(
                     not_scanned_due_to_limit += 1
                     _record_uncovered(rel_str, "code_cap")
                     continue
-                content = fpath.read_text(encoding="utf-8", errors="ignore")
+                content, enc_err = _read_source_strict(fpath)
             except OSError:
                 skipped_unreadable_files += 1
                 _record_uncovered(rel_str, "unreadable")
+                continue
+            if enc_err is not None or content is None:
+                skipped_encoding_files += 1
+                _record_uncovered(rel_str, enc_err or "unsupported_encoding")
                 continue
             scanned_code_files += 1
 
@@ -221,7 +272,11 @@ def scan_project(
         )
     if uncovered_executable_count > 0:
         assumptions.append(
-            f"{uncovered_executable_count} executable/script file(s) were not content-analyzed (oversized, unreadable, limit-skipped, or unsupported extension); positive findings reflect only the analyzed subset (uncovered_policy={unc_pol})."
+            f"{uncovered_executable_count} executable/script file(s) were not content-analyzed (oversized, unreadable, unsupported_encoding, limit-skipped, or unsupported extension); positive findings reflect only the analyzed subset (uncovered_policy={unc_pol})."
+        )
+    if unreadable_dirs > 0:
+        assumptions.append(
+            f"{unreadable_dirs} directory(ies) could not be traversed due to OS permissions ({', '.join(unreadable_dir_sample[:5])})."
         )
     if crit == "unknown":
         msg = "Project criticality was not specified (--criticality unknown); conservatively keeping profile='strict'."
@@ -240,13 +295,16 @@ def scan_project(
         "trusted_mcp_servers": sorted(pinned_mcp),
     }
 
-    install_cmd = f"python .claude/skills/microbrains/install_hook.py --project-dir {root} --profile {recommended_profile}"
-    shadow_cmd = f"python .claude/skills/microbrains/install_hook.py --project-dir {root} --shadow --profile {recommended_profile}"
-    dev_opt_in_cmd = (
-        f"python .claude/skills/microbrains/install_hook.py --project-dir {root} --profile dev"
+    install_argv = ["python", ".claude/skills/microbrains/install_hook.py", "--project-dir", str(root), "--profile", recommended_profile]
+    shadow_argv = ["python", ".claude/skills/microbrains/install_hook.py", "--project-dir", str(root), "--shadow", "--profile", recommended_profile]
+    dev_opt_in_argv = (
+        ["python", ".claude/skills/microbrains/install_hook.py", "--project-dir", str(root), "--profile", "dev"]
         if dev_ergonomics_indicated
         else None
     )
+    install_cmd = _format_cli_cmd(install_argv)
+    shadow_cmd = _format_cli_cmd(shadow_argv)
+    dev_opt_in_cmd = _format_cli_cmd(dev_opt_in_argv) if dev_opt_in_argv is not None else None
 
     return {
         "schema": "aetheris-project-scan/v1",
@@ -257,6 +315,9 @@ def scan_project(
         "scanned_code_files": scanned_code_files,
         "skipped_oversize_files": skipped_oversize_files,
         "skipped_unreadable_files": skipped_unreadable_files,
+        "skipped_encoding_files": skipped_encoding_files,
+        "unreadable_dirs": unreadable_dirs,
+        "unreadable_dir_sample": unreadable_dir_sample,
         "not_scanned_due_to_limit": not_scanned_due_to_limit,
         "uncovered_executable_count": uncovered_executable_count,
         "uncovered_executable_sample": uncovered_executables,
@@ -277,6 +338,9 @@ def scan_project(
         "mcp_pinned": pinned_mcp,
         "mcp_unpinned": unpinned_mcp,
         "recommended_profile": recommended_profile,
+        "recommended_install_argv": install_argv,
+        "recommended_shadow_argv": shadow_argv,
+        "recommended_dev_argv": dev_opt_in_argv,
         "recommended_install_cmd": install_cmd,
         "recommended_shadow_cmd": shadow_cmd,
         "recommended_dev_cmd": dev_opt_in_cmd,
@@ -291,6 +355,7 @@ def format_scan_report(report: Dict[str, Any]) -> str:
         (
             f"  Files walked: {report['total_files_walked']} | eligible: {report['eligible_code_files']} "
             f"| scanned: {report['scanned_code_files']} | oversize: {report['skipped_oversize_files']} "
+            f"| encoding-err: {report.get('skipped_encoding_files', 0)} "
             f"| unreadable: {report['skipped_unreadable_files']} | limit-skipped: {report['not_scanned_due_to_limit']} "
             f"| truncated={report['truncated']} ({report['recommendation_confidence']})"
         ),

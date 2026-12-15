@@ -20,6 +20,8 @@ import json
 import math
 import os
 import struct
+import tempfile
+import threading
 import time
 import zlib
 from collections import deque
@@ -76,6 +78,7 @@ class FlightDataRecorder:
         if isinstance(capacity, bool) or not isinstance(capacity, int) or capacity < 1:
             raise ValueError("capacity must be a positive integer")
         self.capacity = capacity
+        self._lock = threading.RLock()
         self._frames: Deque[Dict[str, Any]] = deque(maxlen=capacity)
         self._frame_idempotency_keys: Deque[Optional[str]] = deque()
         self._prev_hash: str = _GENESIS_HASH
@@ -83,19 +86,23 @@ class FlightDataRecorder:
         self._seen_idempotency_keys: Dict[str, Dict[str, Any]] = {}
 
     def __len__(self) -> int:
-        return len(self._frames)
+        with self._lock:
+            return len(self._frames)
 
     @property
     def total_recorded(self) -> int:
-        return self._total_recorded
+        with self._lock:
+            return self._total_recorded
 
     @property
     def last_hash(self) -> str:
-        return self._prev_hash
+        with self._lock:
+            return self._prev_hash
 
     @property
     def frames(self) -> Tuple[Dict[str, Any], ...]:
-        return tuple(self._frames)
+        with self._lock:
+            return tuple(self._frames)
 
     @property
     def idempotency_horizon(self) -> int:
@@ -117,48 +124,50 @@ class FlightDataRecorder:
         idempotency_key: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Append a single 1 kHz frame to the RAM ring buffer with zero disk I/O."""
-        if idempotency_key is not None and idempotency_key in self._seen_idempotency_keys:
-            return self._seen_idempotency_keys[idempotency_key]
-        slack_f = float(min_barrier_slack)
-        q_hat_f = float(aci_q_hat)
-        if not math.isfinite(slack_f) or not math.isfinite(q_hat_f):
-            raise ValueError("min_barrier_slack and aci_q_hat must be finite")
+        with self._lock:
+            if idempotency_key is not None and idempotency_key in self._seen_idempotency_keys:
+                return self._seen_idempotency_keys[idempotency_key]
+            slack_f = float(min_barrier_slack)
+            q_hat_f = float(aci_q_hat)
+            if not math.isfinite(slack_f) or not math.isfinite(q_hat_f):
+                raise ValueError("min_barrier_slack and aci_q_hat must be finite")
 
-        body: Dict[str, Any] = {
-            "tick": int(tick),
-            "timestamp_ns": int(timestamp_ns),
-            "state": _normalize_json_value(state),
-            "u_nominal": _normalize_json_value(u_nominal),
-            "u_filtered": _normalize_json_value(u_filtered),
-            "min_barrier_slack": slack_f,
-            "aci_q_hat": q_hat_f,
-            "token_id": str(token_id) if token_id is not None else None,
-            "status": str(status),
-            "prev_hash": self._prev_hash,
-        }
-        frame_hash = _compute_frame_hash(body)
-        frame = dict(body)
-        frame["frame_hash"] = frame_hash
-        self._prev_hash = frame_hash
-        self._total_recorded += 1
-        if len(self._frames) == self.capacity and self._frame_idempotency_keys:
-            evicted_frame = self._frames[0]
-            evicted_key = self._frame_idempotency_keys.popleft()
-            if evicted_key is not None and self._seen_idempotency_keys.get(evicted_key) is evicted_frame:
-                self._seen_idempotency_keys.pop(evicted_key, None)
-        self._frames.append(frame)
-        self._frame_idempotency_keys.append(idempotency_key)
-        if idempotency_key is not None:
-            self._seen_idempotency_keys[idempotency_key] = frame
-        return frame
+            body: Dict[str, Any] = {
+                "tick": int(tick),
+                "timestamp_ns": int(timestamp_ns),
+                "state": _normalize_json_value(state),
+                "u_nominal": _normalize_json_value(u_nominal),
+                "u_filtered": _normalize_json_value(u_filtered),
+                "min_barrier_slack": slack_f,
+                "aci_q_hat": q_hat_f,
+                "token_id": str(token_id) if token_id is not None else None,
+                "status": str(status),
+                "prev_hash": self._prev_hash,
+            }
+            frame_hash = _compute_frame_hash(body)
+            frame = dict(body)
+            frame["frame_hash"] = frame_hash
+            self._prev_hash = frame_hash
+            self._total_recorded += 1
+            if len(self._frames) == self.capacity and self._frame_idempotency_keys:
+                evicted_frame = self._frames[0]
+                evicted_key = self._frame_idempotency_keys.popleft()
+                if evicted_key is not None and self._seen_idempotency_keys.get(evicted_key) is evicted_frame:
+                    self._seen_idempotency_keys.pop(evicted_key, None)
+            self._frames.append(frame)
+            self._frame_idempotency_keys.append(idempotency_key)
+            if idempotency_key is not None:
+                self._seen_idempotency_keys[idempotency_key] = frame
+            return frame
 
     def trigger_dump(self, path: Union[str, Path], reason: str = "anomaly") -> Dict[str, Any]:
         """Atomically write the chained ring-buffer frames and summary header as JSONL."""
         target = Path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
-        tmp = target.with_suffix(target.suffix + ".tmp")
 
-        snapshot = list(self._frames)
+        with self._lock:
+            snapshot = list(self._frames)
+            total_recorded = self._total_recorded
         first_tick = snapshot[0]["tick"] if snapshot else None
         last_tick = snapshot[-1]["tick"] if snapshot else None
         anchor_prev_hash = snapshot[0]["prev_hash"] if snapshot else _GENESIS_HASH
@@ -170,7 +179,7 @@ class FlightDataRecorder:
             "reason": str(reason),
             "dumped_at_ns": time.time_ns(),
             "capacity": self.capacity,
-            "total_recorded": self._total_recorded,
+            "total_recorded": total_recorded,
             "frame_count": len(snapshot),
             "first_tick": first_tick,
             "last_tick": last_tick,
@@ -178,13 +187,24 @@ class FlightDataRecorder:
             "head_hash": head_hash,
         }
 
-        with open(tmp, "w", encoding="utf-8") as fh:
-            fh.write(json.dumps(header, sort_keys=True, separators=(",", ":"), ensure_ascii=True) + "\n")
-            for frame in snapshot:
-                fh.write(json.dumps(frame, sort_keys=True, separators=(",", ":"), ensure_ascii=True) + "\n")
-            fh.flush()
-            os.fsync(fh.fileno())
-        atomic_replace(str(tmp), str(target))
+        fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps(header, sort_keys=True, separators=(",", ":"), ensure_ascii=True) + "\n")
+                for frame in snapshot:
+                    fh.write(json.dumps(frame, sort_keys=True, separators=(",", ":"), ensure_ascii=True) + "\n")
+                fh.flush()
+                try:
+                    os.fsync(fh.fileno())
+                except OSError:
+                    pass
+            atomic_replace(tmp_name, str(target))
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
 
         return {
             "path": str(target),
@@ -206,7 +226,6 @@ class FlightDataRecorder:
         """Export buffered hash-chained frames in valid binary MCAP v0 container format (stdlib-only)."""
         target = Path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
-        tmp = target.with_suffix(target.suffix + ".tmp")
 
         _MAGIC = b"\x89MCAP0\r\n"
 
@@ -231,7 +250,8 @@ class FlightDataRecorder:
         header_rec = _record(0x01, _pack_str(str(profile)) + _pack_str("aetheris-microbrains"))
 
         chunks: List[bytes] = [_MAGIC, header_rec, schema_rec, chan_rec]
-        snapshot = list(self._frames)
+        with self._lock:
+            snapshot = list(self._frames)
         min_ts = 0
         max_ts = 0
         for idx, frame in enumerate(snapshot):
@@ -291,11 +311,22 @@ class FlightDataRecorder:
         chunks.append(_MAGIC)
 
         raw = b"".join(chunks)
-        with open(tmp, "wb") as fh:
-            fh.write(raw)
-            fh.flush()
-            os.fsync(fh.fileno())
-        atomic_replace(str(tmp), str(target))
+        fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(raw)
+                fh.flush()
+                try:
+                    os.fsync(fh.fileno())
+                except OSError:
+                    pass
+            atomic_replace(tmp_name, str(target))
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
         return {
             "path": str(target),
             "format": "mcap0",

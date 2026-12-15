@@ -353,11 +353,79 @@ class PolicyConfig:
     profile: str = "strict"  # "strict" (default), "dev", "guardrails", "prod", or "embodied"
 
     def __post_init__(self) -> None:
-        is_critical = str(self.profile or "").strip().lower() in {"prod", "embodied"}
+        if not isinstance(self.profile, str) or self.profile not in {"strict", "dev", "guardrails", "prod", "embodied"}:
+            raise ValueError(
+                f"Invalid PolicyConfig.profile: {self.profile!r} (expected 'strict', 'dev', 'guardrails', 'prod', or 'embodied')"
+            )
+        is_critical = self.profile in {"prod", "embodied"}
         if self.require_replay_guard is None:
             self.require_replay_guard = is_critical
         if self.forbid_python_ed25519_sign is None:
             self.forbid_python_ed25519_sign = is_critical
+
+        for bool_field in (
+            "require_approval_for_external",
+            "require_approval_for_irreversible",
+            "require_full_source_for_allow",
+            "strict_ast_allowlist",
+            "allow_inline_suppression",
+            "import_taint_enabled",
+            "require_replay_guard",
+            "forbid_python_ed25519_sign",
+        ):
+            val = getattr(self, bool_field)
+            if not isinstance(val, bool):
+                raise ValueError(f"PolicyConfig.{bool_field} must be a bool, got {type(val).__name__}")
+
+        for int_field in (
+            "escalation_timeout_sec",
+            "max_diff_lines",
+            "max_cmd_bytes",
+            "max_payload_bytes",
+        ):
+            val = getattr(self, int_field)
+            if isinstance(val, bool) or not isinstance(val, int) or val <= 0:
+                raise ValueError(f"PolicyConfig.{int_field} must be a positive int, got {val!r}")
+
+        if not isinstance(self.default_on_escalation_timeout, str) or self.default_on_escalation_timeout not in {
+            "deny",
+            "escalate",
+        }:
+            raise ValueError(
+                f"Invalid PolicyConfig.default_on_escalation_timeout: {self.default_on_escalation_timeout!r}"
+            )
+
+        for str_seq_field in (
+            "protected_patterns",
+            "extra_protected_patterns",
+            "allowed_ast_imports",
+            "allowed_web_domains",
+            "trusted_mcp_servers",
+        ):
+            raw_seq = getattr(self, str_seq_field)
+            if not isinstance(raw_seq, (tuple, list, set)):
+                raise ValueError(
+                    f"PolicyConfig.{str_seq_field} must be a tuple/list of strings, got {type(raw_seq).__name__}"
+                )
+            norm_items: List[str] = []
+            for idx, item in enumerate(raw_seq):
+                if not isinstance(item, str):
+                    raise ValueError(
+                        f"PolicyConfig.{str_seq_field}[{idx}] must be a str, got {type(item).__name__}"
+                    )
+                norm_items.append(item)
+            setattr(self, str_seq_field, tuple(norm_items))
+
+        if not isinstance(self.custom_rules, (tuple, list)):
+            raise ValueError(
+                f"PolicyConfig.custom_rules must be a tuple/list of dicts, got {type(self.custom_rules).__name__}"
+            )
+        norm_rules: List[Dict[str, Any]] = []
+        for idx, rule_item in enumerate(self.custom_rules):
+            if not isinstance(rule_item, dict):
+                raise ValueError(f"PolicyConfig.custom_rules[{idx}] must be a dict")
+            norm_rules.append(dict(rule_item))
+        self.custom_rules = tuple(norm_rules)
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> PolicyConfig:
@@ -379,7 +447,14 @@ class PolicyConfig:
             ):
                 if not isinstance(v, (list, tuple, set)):
                     raise ValueError(f"PolicyConfig field {k!r} must be a list/tuple, got {type(v).__name__}")
-                kwargs[k] = tuple(str(x) for x in v)
+                str_items: List[str] = []
+                for idx, x in enumerate(v):
+                    if not isinstance(x, str):
+                        raise ValueError(
+                            f"PolicyConfig field {k!r}[{idx}] must be a str, got {type(x).__name__}"
+                        )
+                    str_items.append(x)
+                kwargs[k] = tuple(str_items)
             elif k == "custom_rules":
                 if not isinstance(v, (list, tuple)):
                     raise ValueError(f"PolicyConfig field 'custom_rules' must be a list/tuple, got {type(v).__name__}")
@@ -428,26 +503,7 @@ class PolicyConfig:
         if str(kwargs.get("profile") or "").strip().lower() in {"prod", "embodied"}:
             kwargs.setdefault("require_replay_guard", True)
             kwargs.setdefault("forbid_python_ed25519_sign", True)
-        cfg = cls(**kwargs)
-        if cfg.profile not in {"strict", "dev", "guardrails", "prod", "embodied"}:
-            raise ValueError(
-                f"Invalid PolicyConfig.profile: {cfg.profile!r} (expected 'strict', 'dev', 'guardrails', 'prod', or 'embodied')"
-            )
-        if cfg.default_on_escalation_timeout not in {"deny", "escalate"}:
-            raise ValueError(
-                f"Invalid PolicyConfig.default_on_escalation_timeout: {cfg.default_on_escalation_timeout!r}"
-            )
-        if isinstance(cfg.max_diff_lines, bool) or not isinstance(cfg.max_diff_lines, int) or cfg.max_diff_lines <= 0:
-            raise ValueError(f"PolicyConfig.max_diff_lines must be a positive int, got {cfg.max_diff_lines!r}")
-        if (
-            isinstance(cfg.escalation_timeout_sec, bool)
-            or not isinstance(cfg.escalation_timeout_sec, int)
-            or cfg.escalation_timeout_sec <= 0
-        ):
-            raise ValueError(
-                f"PolicyConfig.escalation_timeout_sec must be a positive int, got {cfg.escalation_timeout_sec!r}"
-            )
-        return cfg
+        return cls(**kwargs)
 
     @classmethod
     def from_file(cls, path: str | Path) -> PolicyConfig:
