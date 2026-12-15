@@ -457,6 +457,7 @@ class DomainEnvelopeGateway:
                     "state_version": int(eng._state_version),
                     "tick": int(eng._tick),
                     "fsm_state": eng.fsm.state if eng.fsm is not None else None,
+                    "fsm_entered_at_s": float(eng.fsm.entered_at_s) if eng.fsm is not None else None,
                 }
         return {
             "snapshot_version": 2,
@@ -470,51 +471,103 @@ class DomainEnvelopeGateway:
         }
 
     def load_state(self, state: Optional[Mapping[str, Any]]) -> None:
-        """Restore persisted drift-monitor quantiles and UniversalDomainEngine states."""
+        """Two-phase atomic restore of drift-monitor quantiles and UniversalDomainEngine states."""
         if not isinstance(state, Mapping):
             return
         if "snapshot_version" in state:
             ver = state["snapshot_version"]
             if ver not in (1, 2):
                 raise ValueError(f"Unsupported gateway state snapshot_version: {ver!r}")
-        q_mon = self.envelopes["quant"].vol_monitor
-        if "quant_vol_q_hat" in state:
-            q_mon.q_hat = float(state["quant_vol_q_hat"])
-        if "quant_vol_steps" in state:
-            q_mon.steps = int(state["quant_vol_steps"])
-        if "quant_vol_aborts" in state:
-            q_mon.aborts = int(state["quant_vol_aborts"])
-        g_mon = self.envelopes["gpu"].loss_monitor
-        if "gpu_loss_q_hat" in state:
-            g_mon.q_hat = float(state["gpu_loss_q_hat"])
-        if "gpu_loss_steps" in state:
-            g_mon.steps = int(state["gpu_loss_steps"])
-        if "gpu_loss_aborts" in state:
-            g_mon.aborts = int(state["gpu_loss_aborts"])
 
-        univ_raw = state.get("universal_domains")
-        if isinstance(univ_raw, Mapping):
+        def _parse_finite_float(val: Any, field_name: str) -> float:
+            if isinstance(val, bool) or not isinstance(val, (int, float)):
+                raise ValueError(f"Expected numeric {field_name}, got {val!r}")
+            fval = float(val)
+            if not math.isfinite(fval):
+                raise ValueError(f"Expected finite {field_name}, got {val!r}")
+            return fval
+
+        def _parse_nonneg_int(val: Any, field_name: str) -> int:
+            if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+                raise ValueError(f"Expected non-negative integer {field_name}, got {val!r}")
+            return int(val)
+
+        # Phase 1: parse & validate everything before mutating any domain or monitor.
+        staged_q: Dict[str, Any] = {}
+        if "quant_vol_q_hat" in state:
+            staged_q["q_hat"] = _parse_finite_float(state["quant_vol_q_hat"], "quant_vol_q_hat")
+        if "quant_vol_steps" in state:
+            staged_q["steps"] = _parse_nonneg_int(state["quant_vol_steps"], "quant_vol_steps")
+        if "quant_vol_aborts" in state:
+            staged_q["aborts"] = _parse_nonneg_int(state["quant_vol_aborts"], "quant_vol_aborts")
+
+        staged_g: Dict[str, Any] = {}
+        if "gpu_loss_q_hat" in state:
+            staged_g["q_hat"] = _parse_finite_float(state["gpu_loss_q_hat"], "gpu_loss_q_hat")
+        if "gpu_loss_steps" in state:
+            staged_g["steps"] = _parse_nonneg_int(state["gpu_loss_steps"], "gpu_loss_steps")
+        if "gpu_loss_aborts" in state:
+            staged_g["aborts"] = _parse_nonneg_int(state["gpu_loss_aborts"], "gpu_loss_aborts")
+
+        staged_univ: List[Tuple[Any, Dict[str, Any]]] = []
+        if "universal_domains" in state:
+            univ_raw = state["universal_domains"]
+            if not isinstance(univ_raw, Mapping):
+                raise ValueError("universal_domains must be a mapping")
             from .universal_runtime import UniversalDomainEngine
 
             for dom, dom_state in univ_raw.items():
                 if not isinstance(dom_state, Mapping):
-                    continue
+                    raise ValueError(f"Persisted state for domain {dom!r} must be a mapping")
                 with self._registry_lock:
                     eng = self.envelopes.get(str(dom).strip().lower())
                 if not isinstance(eng, UniversalDomainEngine):
                     continue
-                with eng._lock:
-                    if isinstance(dom_state.get("state_store"), Mapping):
-                        eng.state_store = dict(dom_state["state_store"])
-                    if "state_version" in dom_state:
-                        eng._state_version = int(dom_state["state_version"])
-                    if "tick" in dom_state:
-                        eng._tick = int(dom_state["tick"])
-                    if eng.fsm is not None and dom_state.get("fsm_state") is not None:
+                parsed_dom: Dict[str, Any] = {}
+                if "state_store" in dom_state:
+                    ss = dom_state["state_store"]
+                    if not isinstance(ss, Mapping):
+                        raise ValueError(f"state_store for domain {dom!r} must be a mapping")
+                    parsed_dom["state_store"] = dict(ss)
+                if "state_version" in dom_state:
+                    parsed_dom["state_version"] = _parse_nonneg_int(
+                        dom_state["state_version"], f"{dom}.state_version"
+                    )
+                if "tick" in dom_state:
+                    parsed_dom["tick"] = _parse_nonneg_int(dom_state["tick"], f"{dom}.tick")
+                if eng.fsm is not None:
+                    if dom_state.get("fsm_state") is not None:
                         target_fsm = str(dom_state["fsm_state"])
                         if target_fsm not in eng.fsm.spec.states:
                             raise ValueError(f"Invalid persisted fsm_state {target_fsm!r} for domain {dom!r}")
-                        eng.fsm.state = target_fsm
+                        parsed_dom["fsm_state"] = target_fsm
+                    if dom_state.get("fsm_entered_at_s") is not None:
+                        parsed_dom["fsm_entered_at_s"] = _parse_finite_float(
+                            dom_state["fsm_entered_at_s"], f"{dom}.fsm_entered_at_s"
+                        )
+                staged_univ.append((eng, parsed_dom))
+
+        # Phase 2: apply validated updates.
+        q_mon = self.envelopes["quant"].vol_monitor
+        for attr, val in staged_q.items():
+            setattr(q_mon, attr, val)
+        g_mon = self.envelopes["gpu"].loss_monitor
+        for attr, val in staged_g.items():
+            setattr(g_mon, attr, val)
+
+        for eng, parsed_dom in staged_univ:
+            with eng._lock:
+                if "state_store" in parsed_dom:
+                    eng.state_store = parsed_dom["state_store"]
+                if "state_version" in parsed_dom:
+                    eng._state_version = parsed_dom["state_version"]
+                if "tick" in parsed_dom:
+                    eng._tick = parsed_dom["tick"]
+                if eng.fsm is not None:
+                    if "fsm_state" in parsed_dom:
+                        eng.fsm.state = parsed_dom["fsm_state"]
+                    if "fsm_entered_at_s" in parsed_dom:
+                        eng.fsm.entered_at_s = parsed_dom["fsm_entered_at_s"]
 
     def evaluate_tool_call(
         self,

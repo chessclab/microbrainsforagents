@@ -419,7 +419,7 @@ def test_aet01_to_aet11_atomicity_audit_and_integrations(tmp_path):
     assert ok_frames[-2]["state"]["decision_id"] == ok_frames[-1]["state"]["decision_id"]
 
     class _FailingRegistry(PersistentLeaseRegistry):
-        def record_nonce(self, nonce, *, issued_at_s=0.0, expires_at_s=None, now_s=None, owner_tx_id=None):
+        def claim_nonce(self, nonce, *, issued_at_s=0.0, expires_at_s=None, now_s=None, owner_tx_id=None):
             raise OSError("disk full")
 
     eng_fail = UniversalDomainEngine(atomic_spec, lease_root_secret="lease-sec", lease_registry=_FailingRegistry(tmp_path / "lease_fail.json"))
@@ -739,10 +739,10 @@ def test_aet17_to_aet22_ownership_durable_outbox_profiles_and_oracle(tmp_path):
     class _FailingNonceReg(PersistentLeaseRegistry):
         fail_now = True
 
-        def record_nonce(self, nonce, *, issued_at_s=0.0, expires_at_s=None, now_s=None, owner_tx_id=None):
+        def claim_nonce(self, nonce, *, issued_at_s=0.0, expires_at_s=None, now_s=None, owner_tx_id=None):
             if self.fail_now:
                 raise OSError("transient disk error")
-            return super().record_nonce(nonce, issued_at_s=issued_at_s, expires_at_s=expires_at_s, now_s=now_s, owner_tx_id=owner_tx_id)
+            return super().claim_nonce(nonce, issued_at_s=issued_at_s, expires_at_s=expires_at_s, now_s=now_s, owner_tx_id=owner_tx_id)
 
     fail_lreg = _FailingNonceReg(tmp_path / "gw_lease_retry.json")
     gw_tx = DomainEnvelopeGateway(domain_mode="auto", require_replay_guard=True)

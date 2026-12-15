@@ -77,10 +77,10 @@ class FlightDataRecorder:
             raise ValueError("capacity must be a positive integer")
         self.capacity = capacity
         self._frames: Deque[Dict[str, Any]] = deque(maxlen=capacity)
+        self._frame_idempotency_keys: Deque[Optional[str]] = deque()
         self._prev_hash: str = _GENESIS_HASH
         self._total_recorded: int = 0
         self._seen_idempotency_keys: Dict[str, Dict[str, Any]] = {}
-        self._idempotency_limit: int = max(capacity, 4096)
 
     def __len__(self) -> int:
         return len(self._frames)
@@ -96,6 +96,11 @@ class FlightDataRecorder:
     @property
     def frames(self) -> Tuple[Dict[str, Any], ...]:
         return tuple(self._frames)
+
+    @property
+    def idempotency_horizon(self) -> int:
+        """Maximum number of active frames retained for in-memory sink deduplication."""
+        return self.capacity
 
     def record(
         self,
@@ -136,12 +141,15 @@ class FlightDataRecorder:
         frame["frame_hash"] = frame_hash
         self._prev_hash = frame_hash
         self._total_recorded += 1
+        if len(self._frames) == self.capacity and self._frame_idempotency_keys:
+            evicted_frame = self._frames[0]
+            evicted_key = self._frame_idempotency_keys.popleft()
+            if evicted_key is not None and self._seen_idempotency_keys.get(evicted_key) is evicted_frame:
+                self._seen_idempotency_keys.pop(evicted_key, None)
         self._frames.append(frame)
+        self._frame_idempotency_keys.append(idempotency_key)
         if idempotency_key is not None:
             self._seen_idempotency_keys[idempotency_key] = frame
-            if len(self._seen_idempotency_keys) > self._idempotency_limit:
-                oldest = next(iter(self._seen_idempotency_keys))
-                self._seen_idempotency_keys.pop(oldest, None)
         return frame
 
     def trigger_dump(self, path: Union[str, Path], reason: str = "anomaly") -> Dict[str, Any]:

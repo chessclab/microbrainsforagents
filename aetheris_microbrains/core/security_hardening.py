@@ -245,7 +245,7 @@ class ReplayWindowGuard:
         cur = state.get(sid)
         mask_limit = (1 << self.window_size) - 1
         if cur is None:
-            return {"ok": True, "reason": "ok", "max_seq": seq_no}, {"max_seq": seq_no, "bitmap": 1}
+            return {"ok": True, "reason": "ok", "max_seq": seq_no, "bitmap": 1}, {"max_seq": seq_no, "bitmap": 1}
 
         max_seq = int(cur["max_seq"])
         bitmap = int(cur["bitmap"])
@@ -255,7 +255,7 @@ class ReplayWindowGuard:
                 bitmap = 1
             else:
                 bitmap = ((bitmap << shift) | 1) & mask_limit
-            return {"ok": True, "reason": "ok", "max_seq": seq_no}, {"max_seq": seq_no, "bitmap": bitmap}
+            return {"ok": True, "reason": "ok", "max_seq": seq_no, "bitmap": bitmap}, {"max_seq": seq_no, "bitmap": bitmap}
 
         diff = max_seq - seq_no
         if diff >= self.window_size:
@@ -263,7 +263,8 @@ class ReplayWindowGuard:
         bit = 1 << diff
         if (bitmap & bit) != 0:
             return {"ok": False, "reason": f"replayed_sequence_number:{seq_no}"}, None
-        return {"ok": True, "reason": "ok", "max_seq": max_seq}, {"max_seq": max_seq, "bitmap": bitmap | bit}
+        new_bitmap = bitmap | bit
+        return {"ok": True, "reason": "ok", "max_seq": max_seq, "bitmap": new_bitmap}, {"max_seq": max_seq, "bitmap": new_bitmap}
 
     def peek(self, session_id: str, seq_no: int) -> Dict[str, Any]:
         """Verify sequence number against sliding window without mutating or persisting state."""
@@ -329,8 +330,9 @@ class ReplayWindowGuard:
         prev_entry: Optional[Mapping[str, int]],
         *,
         expected_max_seq: Optional[int] = None,
+        expected_bitmap: Optional[int] = None,
     ) -> bool:
-        """Conditionally restore ``session_id`` back to ``prev_entry`` if uncontended."""
+        """Conditionally restore ``session_id`` back to ``prev_entry`` if full state matches."""
         sid = str(session_id).strip()
         if not sid:
             return False
@@ -338,6 +340,8 @@ class ReplayWindowGuard:
         def _do_restore(state: Dict[str, Dict[str, int]]) -> bool:
             cur = state.get(sid)
             if expected_max_seq is not None and (cur is None or int(cur["max_seq"]) != int(expected_max_seq)):
+                return False
+            if expected_bitmap is not None and (cur is None or int(cur["bitmap"]) != int(expected_bitmap)):
                 return False
             if prev_entry is None:
                 state.pop(sid, None)

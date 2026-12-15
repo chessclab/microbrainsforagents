@@ -1134,6 +1134,7 @@ class UniversalDomainEngine:
             replay_persisted = False
             prev_replay_entry: Optional[Dict[str, int]] = None
             recorded_replay_max_seq: Optional[int] = None
+            recorded_replay_bitmap: Optional[int] = None
 
             def _rollback_lease() -> None:
                 if not (lease_persisted and pending_lease_nonce and self._lease_registry is not None):
@@ -1158,6 +1159,7 @@ class UniversalDomainEngine:
                         pending_replay_session,
                         prev_replay_entry,
                         expected_max_seq=recorded_replay_max_seq,
+                        expected_bitmap=recorded_replay_bitmap,
                     )
                 except Exception as rb_exc:
                     _log.warning("Replay compensation failed for %s: %s", pending_replay_session, rb_exc)
@@ -1167,30 +1169,17 @@ class UniversalDomainEngine:
             if pending_lease_nonce and self._lease_registry is not None:
                 if hasattr(self._lease_registry, "snapshot"):
                     prev_lease_snapshot = self._lease_registry.snapshot()
-                reg_cls = type(self._lease_registry)
-                legacy_record_override = (
-                    isinstance(self._lease_registry, PersistentLeaseRegistry)
-                    and reg_cls.record_nonce is not PersistentLeaseRegistry.record_nonce
-                    and reg_cls.claim_nonce is PersistentLeaseRegistry.claim_nonce
+                if not hasattr(self._lease_registry, "claim_nonce"):
+                    raise RuntimeError("lease_registry_missing_atomic_claim_nonce")
+                claimed, recorded_reg_ver = self._lease_registry.claim_nonce(
+                    pending_lease_nonce,
+                    issued_at_s=pending_lease_issued_at,
+                    expires_at_s=pending_lease_expires_at,
+                    now_s=now_val,
+                    owner_tx_id=decision_id,
                 )
-                if not legacy_record_override and hasattr(self._lease_registry, "claim_nonce"):
-                    claimed, recorded_reg_ver = self._lease_registry.claim_nonce(
-                        pending_lease_nonce,
-                        issued_at_s=pending_lease_issued_at,
-                        expires_at_s=pending_lease_expires_at,
-                        now_s=now_val,
-                        owner_tx_id=decision_id,
-                    )
-                    if not claimed:
-                        raise RuntimeError(f"lease_nonce_already_claimed:{pending_lease_nonce}")
-                else:
-                    recorded_reg_ver = self._lease_registry.record_nonce(
-                        pending_lease_nonce,
-                        issued_at_s=pending_lease_issued_at,
-                        expires_at_s=pending_lease_expires_at,
-                        now_s=now_val,
-                        owner_tx_id=decision_id,
-                    )
+                if not claimed:
+                    raise RuntimeError(f"lease_nonce_already_claimed:{pending_lease_nonce}")
                 lease_persisted = True
             if pending_replay_seq is not None and pending_replay_session:
                 if hasattr(self._replay_guard, "snapshot_session"):
@@ -1210,6 +1199,8 @@ class UniversalDomainEngine:
                         int(prev_replay_entry["max_seq"]) if prev_replay_entry is not None else 0,
                     )
                 )
+                if rep_res.get("bitmap") is not None:
+                    recorded_replay_bitmap = int(rep_res["bitmap"])
 
             # Publish in-memory state atomically with snapshot + external registry rollback on failure
             prev_state = self.state_store
