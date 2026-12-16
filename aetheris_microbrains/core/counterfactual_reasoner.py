@@ -1,8 +1,8 @@
-"""Counterfactual Reasoner: "What-If" lookahead simulation for Ouroboros.
+"""Counterfactual Reasoner: rule-based "What-If" risk & hazard estimator.
 
 Evaluates proposed actions, code edits, and tool invocations before execution
-to predict cascading failure modes, downstream breaking changes, and error classes (Suki).
-Powered by Aetheris Microbrain 'counterfactual_reasoner' + AST dependency analysis.
+using deterministic AST, shell, protected-path, and fixed-weight checklist scoring
+(plus optional error-class neuro-brain lookup) rather than dynamical simulation.
 """
 
 from __future__ import annotations

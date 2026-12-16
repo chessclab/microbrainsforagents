@@ -63,8 +63,8 @@ For a typical 10-step agent loop:
 
 ## Key Findings
 
-1. **Sub-10ms latency** for intent classification and code validation
-2. **77-176x speedup** on core tasks vs LLM-based routing
+1. **Sub-10ms localhost HTTP latency** for intent classification (`6.66ms` mean) and code validation (`7.62ms` mean)
+2. **77-176x speedup vs simulated baseline** (compared against a simulated 500ms `asyncio.sleep(0.5)` + hardcoded 2,000ms manual-review allowance, not live LLM API calls)
 3. **47.7% token reduction** on tool schemas
 4. **Minimal server overhead** (4.44ms health checks)
 5. **40+ specialized brains** available for domain-specific tasks
@@ -75,7 +75,7 @@ The microbrains provide:
 - **Pre-flight safety**: AST analysis + secret scrubbing
 - **Deterministic routing**: SHA-256 MoE tool selection
 - **Conformal abstention**: Calibrated confidence with escalation
-- **Sub-ms inference**: CPU/GPU microbrains at <2ms p95
+- **Sub-ms in-process core**: <2ms p95 warm in-process CPU/GPU evaluation (`6.66ms` mean over localhost HTTP)
 
 ## Usage
 

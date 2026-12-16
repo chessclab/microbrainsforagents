@@ -454,6 +454,7 @@ class HealthEscalationSupervisor:
         return {"subsystem": sub, "state": state, "recent_failures": n_fail, "hb_stale": hb_stale}
 
     def to_perception_attestation(self, subsystem: str, *, now_s: Optional[float] = None) -> PerceptionAttestation:
+        """Map discrete supervisor state to symbolic confidence/tightening policy constants (not empirical distributions)."""
         ts = float(time.time() if now_s is None else now_s)
         st = self.evaluate_state(subsystem, now_s=ts)
         s_name = st["state"]

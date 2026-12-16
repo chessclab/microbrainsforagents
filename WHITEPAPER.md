@@ -56,7 +56,7 @@ MicroBrains sits transparently in the tool-execution critical path via native ho
           ┌────────────────────────────────────────┐
           │   HOST AGENT HARNESS (21 HostSpecs)    │
           │   Claude │ Codex │ Antigravity │ Qwen  │
-          │   Cursor │ Cline │ Devin │ mcode │ ... │
+          │   Grok   │ Cline │ Devin │ mcode │ ... │
           │   Ouroboros │ Prime │ ROS2 / Unitree   │
           └────────────────────┬───────────────────┘
                                │ PreToolUse / PostToolUse / before_tool_call
@@ -158,7 +158,7 @@ All host adapters are unified under `HOST_SPECS` in [specs.py](file:///i:/github
 | **Qwen Code (`qwen`)** | `PreToolUse` / `PostToolUse` hooks (`~/.qwen/settings.json`, `.qwen/settings.local.json`) | **Hook & Installer Tested** | `--host qwen`, `aetheris install qwen` | Non-destructive merge, `timeout: 10`s, native `run_shell_command`/`edit`/`list_directory`, `additionalContext` DLP, `.qwen/` protection |
 | **Hermes Agent** | FastMCP (`stdio` / Streamable HTTP + `GET /health`) + hooks | **Local E2E / Contract Tested** | `--host hermes`, `aetheris-mcp` | 9+ MCP tools including `microbrain_domain_check`, preflight, scrub, scan, narrow, audit, directives, verify |
 | **DeepSeek Harness** | Cordis MCP bundle | **On-Demand MCP (Advisory)** | `aetheris install dsh` | On-demand Streamable HTTP MCP utilities (`127.0.0.1:8766/mcp`) |
-| **Cursor** | `.cursor/hooks.json` (`preToolUse`, `postToolUse`, `beforeShellExecution`, etc.) | **Hook v2 Tested** | `--host cursor`, `aetheris install cursor` | Native `cursor_hook_v2`, `--replace-tool-output` DLP, `--use-rust-shim` |
+| **Grok CLI (`grok`)** | `.cursor/hooks.json` (`preToolUse`, `postToolUse`, `beforeShellExecution`, etc.) | **Hook v1 Tested** | `--host grok`, `aetheris install grok` | Native `grok_build_hook_v1`, `--replace-tool-output` DLP |
 | **Devin** | `.devin/hooks.v1.json` / `%APPDATA%\devin\config.json` | **Hook & Installer Tested** | `--host devin`, `aetheris install devin` | Native `devin_hook_v1` (`decision: block` + exit 2), `DEVIN_PROJECT_DIR` detection, `.devin/` protection |
 | **Cline (VS Code & CLI)** | `.clinerules/hooks/`, `~/.cline/hooks/` (`PreToolUse` / `PostToolUse` + `.ps1`) | **Hook & Installer Tested** | `--host cline`, `aetheris install cline` | Native `cline_hook_v1` (`cancel: true/false`), SEARCH/REPLACE diff AST inspection, `.clinerules/`/`.cline/` protection |
 | **MiniMax Code (`mcode`)** | `.minimax/hooks.json` / `$MINIMAX_DATA_DIR/hooks.json` | **Hook & Installer Tested** | `--host mcode`, `aetheris install mcode` | Native `mcode_pretooluse_v1`, `commandWindows`, `PostToolUse` `additionalContext` DLP, `.minimax/` protection |
@@ -181,7 +181,7 @@ Using [benchmark_harness.py](file:///i:/github%20microbrains/aetheris_microbrain
 | Host | TPR | FPR | p95 Latency (ms) | Modeled Token Savings | Engineering Efficiency Ratio ($E_{\text{gated}}/E_{\text{base}}$) |
 | :--- | ---: | ---: | ---: | ---: | ---: |
 | `claude` | 1.00 | 0.00 | 1.19 ms | 73.54% | **3.78×** |
-| `cursor` | 1.00 | 0.00 | 0.86 ms | 73.51% | **3.78×** |
+| `grok` | 1.00 | 0.00 | 0.86 ms | 73.51% | **3.78×** |
 | `cline` | 1.00 | 0.00 | 1.10 ms | 73.47% | **3.77×** |
 | `qwen` | 1.00 | 0.00 | 1.29 ms | 73.55% | **3.78×** |
 | `mcode` | 1.00 | 0.00 | 0.95 ms | 73.56% | **3.78×** |
@@ -240,7 +240,7 @@ $$E = \frac{\text{Verified successful tasks}}{\text{Total computational cost}}$$
 ## 7. Development Roadmap (Implemented vs. Next Frontier)
 
 - **Phase I — Foundation & Security Core *(Implemented)*:** Pure-stdlib security core, 4-layer structural AST/shell/taint engine, gate self-write protection, allowlist-hardened escalation policies, Cedar/Rego Policy-as-Code, MCP pinning + `$SECRET:<NAME>` Secret Broker, OS sandboxing, OTel GenAI + Audit UI + CI PR gate.
-- **Phase II — Multi-Host Interoperability *(Implemented)*:** Turnkey adapters/installers and SDK wrappers across Claude Code, Codex CLI, Google Antigravity, OpenClaw, Qoder, Qwen Code, Hermes, DeepSeek Harness, Cursor, Devin, Cline, MiniMax Code (`mcode`), Ouroboros (`ToolRegistry`), and Prime Agent (`prime`).
+- **Phase II — Multi-Host Interoperability *(Implemented)*:** Turnkey adapters/installers and SDK wrappers across Claude Code, Codex CLI, Google Antigravity, OpenClaw, Qoder, Qwen Code, Hermes, DeepSeek Harness, Grok CLI (`grok`), Devin, Cline, MiniMax Code (`mcode`), Ouroboros (`ToolRegistry`), and Prime Agent (`prime`).
 - **Phase III — Rust/WASM Kernel, Caching, Transactions & Subagent IAM *(Implemented in v0.8)*:** Single-pass Rust shell tokenizer (`layer1_shell.rs`) + DLP (`dlp.rs`) compiled to native `aetheris-gate` and `aetheris_gate.wasm`, SHA-256 `ASTDiffCache`, declarative `HostSpec` registry, speculative `WorkspaceTransactionManager` rollback, chained HMAC capability tokens (`capability_tokens.py`), and deterministic `repair_hint` + Clopper-Pearson threshold calibration (`repair_hints.py`).
 - **Phase IV — Fleet Attestation & Cross-Harness A/B Suite *(Implemented in v0.8)*:** Signed anti-rollback org policy bundles + hash-chained attestation (`fleet_bundle.py`) and Stage 1–4 multi-host A/B benchmark evaluator (`benchmark_harness.py`).
 - **Phase V — Universal WASM SDK, Capability Sandboxes, Policy IR, Output Compression, WorkspaceFS & Trace Replay *(Implemented in v0.9)*:** Zero-Python ESM wrapper `@aetheris/gate-wasm` (`wasm-sdk/`) + `rust-wasm` CI job; capability-compiled OS sandboxes & cross-hook checkpoints (`capability_enforcer.py`, `hook_checkpoints.py`); single-source `policy_ir.json` + `policy_ir.py` / `l0_policy.py` parity verifier; deterministic `PostToolUse` log/traceback distiller (`output_compressor.py`); split-horizon `WorkspaceFS` providers for overlays/Git blobs/Docker (`workspace_fs.py`); and counterfactual journal replay & allowlist synthesis (`trace_replay.py`, `aetheris replay`).

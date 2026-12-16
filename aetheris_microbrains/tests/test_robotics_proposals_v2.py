@@ -249,3 +249,16 @@ def test_factory_resolves_optional_cbf_protocol_and_rl_extensions():
 
     with pytest.raises(ValueError, match="unknown robotics extension"):
         resolve_robotics_extension("nonexistent_cbf")
+
+
+def test_factory_all_transports_assemble_cleanly():
+    from aetheris_microbrains.core.robotics_runtime_factory import build_hardened_stack
+
+    for transport_name in ("canopen", "ethercat", "ros2", "unitree"):
+        stack = build_hardened_stack(transport=transport_name, enable_reachability=False)
+        assert stack.transport_adapter is not None
+        assert stack.describe()["transport_adapter_installed"] is True
+
+    ros2_stack = build_hardened_stack(transport="ros2", enable_reachability=False)
+    assert ros2_stack.transport_adapter["protocol"] == "ros2"
+    assert callable(ros2_stack.transport_adapter["evaluator"])

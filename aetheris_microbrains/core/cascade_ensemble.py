@@ -144,6 +144,8 @@ class CascadeEnsembleRouter:
             }
 
         moe_decision = get_tool_routing_moe().route(task_prompt, context_tags=context_tags)
+        # Heuristic fallback confidence floors below apply only when the neural
+        # intent classifier is absent/abstains (policy thresholds, not calibrated empirical probs).
         if known_prompt_tokens and not inf1.get("abstained") and inf1.get("predicted_token") not in ("<abstain>", "<unk>", "<eos>"):
             intent_decision = str(inf1["predicted_token"])
             intent_conf = float(inf1.get("confidence", 0.90))

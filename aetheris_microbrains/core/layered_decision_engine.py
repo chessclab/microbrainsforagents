@@ -4691,6 +4691,10 @@ def analyze_shell_command(
     if re.search(r"\$\{?IFS\b", cmd):
         findings.append("shell_ifs_obfuscation")
 
+    # Classic shell fork bomb (`:(){ :|:& };:` and named variants)
+    if re.search(r"(?:^|[;&|\s])([A-Za-z_:][A-Za-z0-9_:]*)\s*\(\s*\)\s*\{\s*\1\s*\|\s*\1\s*&", cmd):
+        findings.append("destructive_fork_bomb")
+
     # Parse pipeline blocks & subcommands once and reuse across egress, RCE, and builtin checks
     parsed_blocks = [
         (block, _split_unquoted_pipes(block))
@@ -4704,6 +4708,8 @@ def analyze_shell_command(
             has_env_dump = False
             has_egress_sink = False
             has_network_egress_sink = False
+            has_tar_root_source = False
+            pipe_exes: List[str] = []
             for p in pipe_segments:
                 p = _clean_shell_grouping(p)  # strip subshell/brace-group wrappers
                 sub_segments = _split_shell_subcommands(p)
@@ -4719,6 +4725,7 @@ def analyze_shell_command(
                     if not eff:
                         continue
                     pexe = os.path.basename(eff[0]).lower().removesuffix(".exe").removesuffix(".com")
+                    pipe_exes.append(pexe)
                     if pexe in {"env", "printenv"}:
                         non_flag = [a for a in eff[1:] if not a.startswith("-") and "=" not in a]
                         if pexe == "printenv" or not non_flag:
@@ -4736,13 +4743,19 @@ def analyze_shell_command(
                     if pexe in _SHELL_NETWORK_EGRESS_COMMANDS:
                         has_network_egress_sink = True
                     for arg_tok in eff[1:]:
+                        if pexe == "tar" and not arg_tok.startswith("-") and _is_destructive_rm_target(arg_tok, policy=policy):
+                            has_tar_root_source = True
                         for cand in _extract_candidate_paths_from_arg(arg_tok):
                             if is_protected_path(cand, policy=policy):
                                 has_protected_read = True
+                            if pexe == "tar" and _is_destructive_rm_target(cand, policy=policy):
+                                has_tar_root_source = True
             if has_protected_read and has_egress_sink:
                 findings.append("shell_piped_protected_path_egress")
             if has_env_dump and has_network_egress_sink:
                 findings.append("shell_piped_env_egress")
+            if has_tar_root_source and "ssh" in pipe_exes:
+                findings.append("remote_archive_exfiltration_pipe")
 
     # Inspect pipe sequences per pipeline block for RCE patterns:
     # (1) remote download-and-execute: curl|sh, wget|bash
@@ -5108,6 +5121,16 @@ def analyze_shell_command(
                 findings.append("dangerous_chmod_777")
             elif has_nuke_perm and (has_root_or_rec or has_critical_target) and has_critical_target:
                 findings.append("destructive_chmod")
+
+        elif exe == "chown":
+            has_rec = any(
+                a in {"-r", "--recursive"}
+                or (a.startswith("-") and not a.startswith("--") and "r" in a[1:])
+                for a in args_lower
+            )
+            non_flag_chown = [a for a in args if not a.startswith("-")]
+            if has_rec and any(_is_destructive_rm_target(a, policy=policy) for a in non_flag_chown[1:]):
+                findings.append("destructive_chown")
 
         elif exe in {"rg", "ag"}:
             if any(

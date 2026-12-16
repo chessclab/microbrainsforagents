@@ -155,8 +155,8 @@ def broken_function(x):
     }
     print(f"Simulated LLM routing: {statistics.mean(simulated_llm_times):.2f}ms avg")
     
-    # === REAL TOKEN MEASUREMENT ===
-    print("\n=== REAL TOKEN MEASUREMENT ===")
+    # === ESTIMATED TOKEN COUNTS ===
+    print("\n=== ESTIMATED TOKEN COUNTS (illustrative schema sizes) ===")
     
     # Measure actual tool schema tokens (approximate)
     # This is based on real tool schema sizes from OpenAI function calling

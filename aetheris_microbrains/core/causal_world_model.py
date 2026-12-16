@@ -1,13 +1,10 @@
-"""Causal World Model: Structural Causal Model (SCM) & Do-Calculus for Ouroboros.
+"""Causal World Model: rule-based structural risk estimator organized as a causal DAG.
 
-Implements SOTA causal reasoning for autonomous agent actions based on Judea Pearl's
-Causal Hierarchy:
-  - Level 1: Associational / Observational: P(outcome | action)
-  - Level 2: Interventional: P(outcome | do(action)) via graph surgery
-  - Level 3: Counterfactual: P(outcome_{do(action')} | evidence) via Abduction-Action-Prediction
-
-Grounds code edits, tool calls, and git operations in a Directed Acyclic Graph (DAG)
-of mechanisms, replacing blind Monte Carlo simulations with causal inference.
+Models code edits, tool calls, and git operations as a small dictionary DAG of
+mechanisms (`parents`, `do(X=x)` edge surgery, boolean abduction) paired with
+hand-tuned additive risk weights. Note: this is a heuristic rule-based risk
+estimator inspired by Pearl's structural hierarchy rather than statistical
+causal inference or stochastic Monte Carlo simulation.
 """
 
 from __future__ import annotations

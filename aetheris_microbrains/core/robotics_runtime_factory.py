@@ -355,13 +355,20 @@ def build_hardened_stack(
 
             transport_adapter = EthercatTransport(lambda _frame: None, slave_address=1)
         elif t_key == "ros2":
-            from ..hosts.ros2_adapter import normalize_embodied_action
+            from ..hosts.ros2_adapter import EmbodiedActionFirewall, evaluate_embodied_action
 
-            transport_adapter = {"protocol": "ros2", "normalizer": normalize_embodied_action}
+            transport_adapter = {
+                "protocol": "ros2",
+                "firewall": EmbodiedActionFirewall(),
+                "evaluator": evaluate_embodied_action,
+            }
         elif t_key == "unitree":
-            from .unitree_safety_bridge import UnitreeRobotSpec
+            from .unitree_safety_bridge import UNITREE_ROBOT_SPECS
 
-            transport_adapter = UnitreeRobotSpec.for_robot(robot)
+            r_key = str(robot).strip().lower()
+            if r_key not in UNITREE_ROBOT_SPECS:
+                raise ValueError(f"unknown unitree robot {robot!r}")
+            transport_adapter = UNITREE_ROBOT_SPECS[r_key]
         else:
             raise ValueError(f"unknown transport {transport!r}; expected canopen/ethercat/ros2/unitree")
         notes["transport_adapter"] = f"enabled ({t_key})"

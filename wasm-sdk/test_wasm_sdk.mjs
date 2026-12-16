@@ -1,9 +1,20 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 import { loadAetherisWasm } from "./index.mjs";
 import { createWebXRTeleopShield } from "./teleop_shield.mjs";
 
-describe("@aetheris/gate-wasm SDK", () => {
+const DEFAULT_WASM_PATH = fileURLToPath(
+  new URL("../rust/aetheris-gate/target/wasm32-unknown-unknown/release/aetheris_gate.wasm", import.meta.url),
+);
+const WASM_PATH = process.env.AETHERIS_WASM_PATH || DEFAULT_WASM_PATH;
+const WASM_MISSING_SKIP =
+  process.env.AETHERIS_REQUIRE_WASM === "1" || fs.existsSync(WASM_PATH)
+    ? false
+    : "wasm32 artifact not built; run cargo build --target wasm32-unknown-unknown --release (set AETHERIS_REQUIRE_WASM=1 to fail)";
+
+describe("@aetheris/gate-wasm SDK", { skip: WASM_MISSING_SKIP }, () => {
   it("loadAetherisWasm evaluates pretool vetoes and scrubs secrets", async () => {
     const gate = await loadAetherisWasm();
 

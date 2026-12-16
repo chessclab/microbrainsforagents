@@ -70,7 +70,7 @@ _SECRET_PATTERNS: Tuple[Tuple[str, re.Pattern[str], str], ...] = (
         "db_connection_uri",
         re.compile(
             r"\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqp|amqps)://"
-            r"[^/\s:@\"']+:(?!pass(?:word)?@|changeme@|example@|your_)[^/\s@\"']{4,}@[^\s\"']+"
+            r"[^/\s:@\"']+:(?!pass(?:word)?@|changeme@|example@|your_)[^/\s\"']{4,}@[^\s@\"']+"
         ),
         "[REDACTED_DB_URI]",
     ),
@@ -78,7 +78,7 @@ _SECRET_PATTERNS: Tuple[Tuple[str, re.Pattern[str], str], ...] = (
         "url_basic_auth",
         re.compile(
             r"\bhttps?://"
-            r"[^/\s:@\"']+:(?!pass(?:word)?@|changeme@|example@|your_)[^/\s@\"']{4,}@[^\s\"']+"
+            r"[^/\s:@\"']+:(?!pass(?:word)?@|changeme@|example@|your_)[^/\s\"']{4,}@[^\s@\"']+"
         ),
         "[REDACTED_URL_CREDENTIALS]",
     ),
