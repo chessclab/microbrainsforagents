@@ -197,22 +197,36 @@ def test_m14_bearer_auth_non_ascii_returns_401():
 
 
 def test_m15_embodied_firewall_rejects_caller_secrets():
-    fastapi = pytest.importorskip("fastapi")
-    _ = fastapi
+    pytest.importorskip("fastapi")
     from fastapi.testclient import TestClient
     from aetheris_microbrains.core.microbrain_server import app
 
-    client = TestClient(app)
-    resp = client.post(
-        "/v1/robotics/embodied-firewall",
-        json={
-            "protocol": "ros2",
-            "payload": {"joint_positions": [0.0, 0.0]},
-            "root_secret": "attacker-forged-secret",
-        },
-    )
-    assert resp.status_code == 400
-    assert "forbidden" in resp.text.lower()
+    payload = {
+        "protocol": "ros2",
+        "payload": {"joint_positions": [0.0, 0.0]},
+        "root_secret": "attacker-forged-secret",
+    }
+    try:
+        client = TestClient(app)
+        resp = client.post("/v1/robotics/embodied-firewall", json=payload)
+        status_code, body = resp.status_code, resp.text
+    except TypeError:
+        # Stock httpx>=0.28 + older starlette raises TypeError("unexpected keyword argument 'app'").
+        import asyncio
+        import httpx
+
+        if not hasattr(httpx, "ASGITransport"):
+            pytest.skip("incompatible starlette/httpx versions without ASGITransport")
+
+        async def _call():
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as ac:
+                return await ac.post("/v1/robotics/embodied-firewall", json=payload)
+
+        resp = asyncio.run(_call())
+        status_code, body = resp.status_code, resp.text
+    assert status_code == 400
+    assert "forbidden" in body.lower()
 
 
 def test_l3_l4_l5_and_cpp_audit_fixes():

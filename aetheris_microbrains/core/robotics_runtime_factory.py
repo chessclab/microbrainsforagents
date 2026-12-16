@@ -35,6 +35,7 @@ class HardenedRoboticsStack:
     conformal_filter: Optional[Any] = None
     flight_recorder: Optional[Any] = None
     transport_adapter: Optional[Any] = None
+    extensions: Dict[str, Any] = field(default_factory=dict)
     notes: Dict[str, str] = field(default_factory=dict)
     contracts: Dict[str, Any] = field(default_factory=dict)
     _step_tick: int = 0
@@ -51,6 +52,7 @@ class HardenedRoboticsStack:
             "conformal_filter_installed": self.conformal_filter is not None,
             "flight_recorder_installed": self.flight_recorder is not None,
             "transport_adapter_installed": self.transport_adapter is not None,
+            "extensions": sorted(self.extensions),
             "contracts_ok": bool(self.contracts.get("ok", False)),
             "notes": dict(self.notes),
         }
@@ -139,6 +141,78 @@ class HardenedRoboticsStack:
         }
 
 
+ROBOTICS_EXTENSION_NAMES: tuple[str, ...] = (
+    "cvar_multimodal_cbf",
+    "dexterous_hand_cbf",
+    "differentiable_clf_cbf",
+    "hierarchical_task_cbf_ik",
+    "kan_neural_cbf_verifier",
+    "loco_manipulation_foothold_cbf",
+    "neural_cbf_verification",
+    "se3_belief_occlusion_cbf",
+    "compliant_yield_and_momentum",
+    "safety_protocols",
+    "shielded_rl",
+)
+
+
+def list_robotics_extensions() -> tuple[str, ...]:
+    """Return optional robotics CBF, verification, protocol, and RL extension names."""
+    return ROBOTICS_EXTENSION_NAMES
+
+
+def resolve_robotics_extension(name: str) -> Any:
+    """Resolve an optional robotics extension class lazily by canonical name."""
+    key = str(name).strip().lower()
+    if key == "cvar_multimodal_cbf":
+        from .cvar_multimodal_cbf import MultimodalCVaRCBF
+
+        return MultimodalCVaRCBF
+    if key == "dexterous_hand_cbf":
+        from .dexterous_hand_cbf import DexterousTactileCBF
+
+        return DexterousTactileCBF
+    if key == "differentiable_clf_cbf":
+        from .differentiable_clf_cbf import CLFCBFSafetyFilter
+
+        return CLFCBFSafetyFilter
+    if key == "hierarchical_task_cbf_ik":
+        from .hierarchical_task_cbf_ik import HierarchicalTaskCBFIK
+
+        return HierarchicalTaskCBFIK
+    if key == "kan_neural_cbf_verifier":
+        from .kan_neural_cbf_verifier import FormalCBFVerifier
+
+        return FormalCBFVerifier
+    if key == "loco_manipulation_foothold_cbf":
+        from .loco_manipulation_foothold_cbf import LocoManipulationBalanceCBF
+
+        return LocoManipulationBalanceCBF
+    if key == "neural_cbf_verification":
+        from .neural_cbf_verification import BranchAndBoundVerifier
+
+        return BranchAndBoundVerifier
+    if key == "se3_belief_occlusion_cbf":
+        from .se3_belief_occlusion_cbf import RightInvariantSE3Filter
+
+        return RightInvariantSE3Filter
+    if key == "compliant_yield_and_momentum":
+        from .compliant_yield_and_momentum import SelectiveCompliantYieldController
+
+        return SelectiveCompliantYieldController
+    if key == "safety_protocols":
+        from .safety_protocols import FsoeConnection
+
+        return FsoeConnection
+    if key == "shielded_rl":
+        from .shielded_rl import ShieldedPolicyImprovement
+
+        return ShieldedPolicyImprovement
+    raise ValueError(
+        f"unknown robotics extension {name!r}; expected one of {ROBOTICS_EXTENSION_NAMES}"
+    )
+
+
 def build_hardened_stack(
     robot: str = "go2",
     *,
@@ -150,6 +224,7 @@ def build_hardened_stack(
     enable_conformal_margin: bool = False,
     enable_flight_recorder: bool = True,
     transport: Optional[str] = None,
+    extensions: Sequence[str] = (),
     predictive_model: Optional[Any] = None,
     predictive_constraints: Optional[Sequence[Any]] = None,
     max_state_age_ms: float = 20.0,
@@ -327,6 +402,13 @@ def build_hardened_stack(
                            guarantees=frozenset({"arbitrated_action"})))
     book.require_composed()
 
+    extensions_map: Dict[str, Any] = {}
+    for ext_name in extensions:
+        ext_key = str(ext_name).strip().lower()
+        extensions_map[ext_key] = resolve_robotics_extension(ext_key)
+    if extensions_map:
+        notes["extensions"] = f"resolved {', '.join(sorted(extensions_map))}"
+
     return HardenedRoboticsStack(
         pipeline=pipeline,
         vla_gate=vla_gate,
@@ -337,6 +419,7 @@ def build_hardened_stack(
         conformal_filter=conformal_filter,
         flight_recorder=flight_recorder,
         transport_adapter=transport_adapter,
+        extensions=extensions_map,
         notes=notes,
         contracts=book.to_dict(),
     )

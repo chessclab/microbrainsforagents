@@ -74,4 +74,6 @@ def test_dead_modules_lint_repo_surfaces_transitively_dead_cluster():
         in rep["transitively_dead"]
     )
     assert "aetheris_microbrains.cli" in rep["live"]
-    assert rep["counts"]["demo_only"] >= 1
+    assert "aetheris_microbrains.core.safety_protocols" in rep["live"]
+    assert "aetheris_microbrains.core.shielded_rl" in rep["live"]
+    assert rep["counts"]["demo_only"] == 0

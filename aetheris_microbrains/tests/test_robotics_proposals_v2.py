@@ -224,3 +224,28 @@ def test_proposal8_fleet_gate_cli_plans_and_checks_separation(capsys):
     assert rep["ok"] is True
     assert rep["plan"]["assignments"]["t1"] in {"r1", "r2"}
     assert "r1" in rep["controls"] and "r2" in rep["controls"]
+
+
+def test_factory_resolves_optional_cbf_protocol_and_rl_extensions():
+    from aetheris_microbrains.core.robotics_runtime_factory import (
+        ROBOTICS_EXTENSION_NAMES,
+        build_hardened_stack,
+        list_robotics_extensions,
+        resolve_robotics_extension,
+    )
+
+    assert list_robotics_extensions() == ROBOTICS_EXTENSION_NAMES
+    assert len(ROBOTICS_EXTENSION_NAMES) == 11
+    for ext_name in ROBOTICS_EXTENSION_NAMES:
+        cls = resolve_robotics_extension(ext_name)
+        assert callable(cls)
+
+    stack = build_hardened_stack(
+        extensions=("safety_protocols", "shielded_rl", "cvar_multimodal_cbf")
+    )
+    desc = stack.describe()
+    assert desc["extensions"] == ["cvar_multimodal_cbf", "safety_protocols", "shielded_rl"]
+    assert "resolved cvar_multimodal_cbf" in desc["notes"]["extensions"]
+
+    with pytest.raises(ValueError, match="unknown robotics extension"):
+        resolve_robotics_extension("nonexistent_cbf")
