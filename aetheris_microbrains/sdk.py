@@ -19,22 +19,31 @@ class MicroBrain(Protocol):
 
     def predict(self, context: str) -> tuple[str | None, float]: ...
 
+    def predict_with_revision(self, context: str) -> tuple[str | None, float, str]:
+        label, confidence = self.predict(context)
+        return label, confidence, self.revision
+
     def evaluate(self, examples, workspace=None):
         return evaluate(self, examples, workspace)
 
     def capabilities(self):
+        score_type = getattr(self, "score_type", "probability")
         return dict(
             model=self.name,
             revision=self.revision,
             advisory_only=True,
             label_space=getattr(self, "label_space", None),
+            score_type=score_type,
+            calibrated=(score_type == "probability"),
         )
 
     def explain(self, context):
-        label, confidence = self.predict(context)
-        return dict(
-            **self.capabilities(), prediction=label, confidence=confidence, abstained=label is None
-        )
+        label, confidence, used_revision = self.predict_with_revision(context)
+        caps = self.capabilities()
+        caps["revision"] = used_revision
+        caps["configured_revision"] = self.revision
+        caps.update(prediction=label, confidence=confidence, abstained=label is None)
+        return caps
 
 
 @dataclass
@@ -45,6 +54,7 @@ class Adapter(MicroBrain):
     revision: str
     predictor: Callable
     label_space: str
+    score_type: str = "probability"
 
     def predict(self, context):
         return self.predictor(context)
@@ -55,6 +65,7 @@ class Specialist(MicroBrain):
     name: str
     revision: str = ""
     label_space: str = ""
+    score_type: str = "probability"
 
     def __post_init__(self):
         from . import model_registry as registry
@@ -69,15 +80,23 @@ class Specialist(MicroBrain):
             self.revision = data.get("revision_id") or data.get("weights_sha256") or ""
             self.label_space = self.label_space or data.get("label_space") or name
 
-    def predict(self, context):
+    def predict_with_revision(self, context):
         from .tools.microbrain import microbrain_consult
 
         result = microbrain_consult(text=context, domain=self.name)
         if not result.get("success"):
             raise ValueError(result.get("error") or "Consultation failed")
-        self.revision = result.get("revision") or "unversioned"
+        used_revision = result.get("revision") or "unversioned"
         expert = result["expert_prediction"]
-        return (None if result["abstained"] else expert["predicted_token"], expert["confidence"])
+        return (
+            None if result["abstained"] else expert["predicted_token"],
+            expert["confidence"],
+            used_revision,
+        )
+
+    def predict(self, context):
+        label, confidence, _ = self.predict_with_revision(context)
+        return label, confidence
 
 
 def ledger(workspace=None):
@@ -104,11 +123,21 @@ def runs(workspace=None):
         db.close()
 
 
+def _predict_step(brain: MicroBrain, text: str) -> tuple[str | None, float, str]:
+    fn = getattr(brain, "predict_with_revision", None)
+    if callable(fn):
+        return fn(text)
+    label, confidence = brain.predict(text)
+    return label, confidence, brain.revision
+
+
 def _measure(brain: MicroBrain, examples):
     """Measure exact match, treating abstentions as missed examples."""
     if not examples:
         raise ValueError("Empty evaluation set")
     dataset = sha256(json.dumps(examples, sort_keys=True).encode()).hexdigest()
+    score_type = getattr(brain, "score_type", "probability")
+    calibrated = score_type == "probability"
     correct = abstentions = 0
     elapsed = []
     errors = Counter()
@@ -121,12 +150,12 @@ def _measure(brain: MicroBrain, examples):
         if not isinstance(text, str) or not isinstance(label, str):
             raise ValueError(f"Expected text and label strings at example {index}")
         start = perf_counter_ns()
-        value, confidence = brain.predict(text)
+        value, confidence, step_revision = _predict_step(brain, text)
         actual[label] += 1
         elapsed.append((perf_counter_ns() - start) / 1e6)
-        if revision is not None and revision != brain.revision:
+        if revision is not None and revision != step_revision:
             raise ValueError("Model changed during evaluation")
-        revision = brain.revision
+        revision = step_revision
         if not 0 <= confidence <= 1:
             raise ValueError("Invalid confidence")
         if value is None:
@@ -147,9 +176,11 @@ def _measure(brain: MicroBrain, examples):
         accuracy=correct / n,
         abstention=abstentions / n,
         baseline=Counter(r["label"] for r in examples).most_common(1)[0][1] / n,
-        calibration_error=sum(map(abs, errors.values())) / (n - abstentions)
-        if n > abstentions
+        calibration_error=(sum(map(abs, errors.values())) / (n - abstentions))
+        if (calibrated and n > abstentions)
         else None,
+        score_type=score_type,
+        calibrated=calibrated,
         p95_ms=sorted(elapsed)[math.ceil(0.95 * n) - 1],
     )
     # Wilson interval, including abstentions as misses. Hash class names in the ledger.
@@ -253,19 +284,19 @@ def council(
             break
         if brain.name in used:
             continue
-        label, confidence = brain.predict(text)
+        label, confidence, used_revision = _predict_step(brain, text)
         used.append(brain.name)
         if label is None or not 0 < confidence <= 1:
             continue
         prior = next(
-            (r for r in history if r["model"] == brain.name and r["revision"] == brain.revision),
+            (r for r in history if r["model"] == brain.name and r["revision"] == used_revision),
             None,
         )
         reliability = (
             ((prior["accuracy"] * prior["samples"] + 1) / (prior["samples"] + 2)) if prior else 0.5
         )
         if not shadow:
-            reliability = evidence.get((brain.name, brain.revision), {}).get(
+            reliability = evidence.get((brain.name, used_revision), {}).get(
                 "reliability", reliability
             )
         votes[label] += confidence * reliability

@@ -154,6 +154,8 @@ def load_data(domain, path=None):
 class TextBrain(sdk.MicroBrain):
     """Cosine nearest example with IDF weighting, margin rejection and split tuning."""
 
+    score_type = "cosine_similarity"
+
     def __init__(self, domain, data):
         self.name = DOMAINS[domain]
         self.label_space = domain
@@ -219,13 +221,13 @@ class TextBrain(sdk.MicroBrain):
         return dict(
             **super().explain(context),
             threshold=self.threshold,
-            score_type="cosine_similarity",
-            calibrated=False,
         )
 
 
 class FeatureTransformer(sdk.MicroBrain):
     """Fit bounded, label-exclusive n-gram associations in a transient AMT revision."""
+
+    score_type = "weighted_vote"
 
     def __init__(self, domain, data):
         from .core.analytical_micro_transformer import AnalyticalMicroTransformer
@@ -291,8 +293,6 @@ class FeatureTransformer(sdk.MicroBrain):
             matched_features=len(
                 self.keys.intersection(specialist_features(self.label_space, context))
             ),
-            score_type="weighted_vote",
-            calibrated=False,
         )
 
 
@@ -367,10 +367,8 @@ def experiment(domain, path=None, workspace=None, expected=None):
     if expected is not None and identity != expected:
         raise ValueError("Dataset, features or weights have changed")
     reports = [sdk._measure(m, data["test"]) for m in models]
-    # Similarities are not probabilities. They must not be used for promotion.
-    reports[-1].update(calibration_error=None, score_type="cosine_similarity")
-    reports[2].update(calibration_error=None, score_type="weighted_vote")
-    sdk._record(workspace, *reports)
+    if [r["revision"] for r in reports] != identity["revisions"]:
+        raise ValueError("Measured model revisions do not match experiment identity")
     report = dict(
         id=uuid.uuid4().hex,
         identity=identity,
@@ -383,6 +381,7 @@ def experiment(domain, path=None, workspace=None, expected=None):
         promotion_allowed=False,
     )
     with database(workspace) as db:
+        sdk._insert(db, *reports)
         db.execute(
             "INSERT INTO experiments VALUES(?,?,?)", (report["id"], time.time(), json.dumps(report))
         )
@@ -420,10 +419,13 @@ def field_check(domain, rows, workspace=None, path=None, mode="text"):
     """
     from .experience import record
 
+    if mode not in ("fitted", "text"):
+        raise ValueError(f"Unsupported mode: {mode!r}; expected 'fitted' or 'text'")
     data = load_data(domain, path)
     model = (FeatureTransformer if mode == "fitted" else TextBrain)(domain, data)
     if model_registry.retired(model.name):
         raise ValueError("Model retired")
+    allowed_labels = {r["label"] for r in data["train"]}
     used = {
         tuple(normalize(r["text"]))
         for split in ("train", "calibration", "test")
@@ -443,6 +445,8 @@ def field_check(domain, rows, workspace=None, path=None, mode="text"):
         used.add(key)
         if not row["label"] or not isinstance(row["label"], str):
             raise ValueError("Expected a text label")
+        if row["label"] not in allowed_labels:
+            raise ValueError(f"Unknown label for {domain!r}: {row['label']!r}")
     baseline = transformer(domain)
     records = []
 
@@ -452,12 +456,10 @@ def field_check(domain, rows, workspace=None, path=None, mode="text"):
         records.append((label, (time.perf_counter_ns() - start) / 1e6))
         return label, confidence
 
-    measured = sdk.Adapter(model.name, model.revision, observe, domain)
-    raw, text = [sdk._measure(m, rows) for m in (baseline, measured)]
-    text.update(
-        calibration_error=None,
-        score_type="weighted_vote" if mode == "fitted" else "cosine_similarity",
+    measured = sdk.Adapter(
+        model.name, model.revision, observe, domain, score_type=model.score_type
     )
+    raw, text = [sdk._measure(m, rows) for m in (baseline, measured)]
     split = len(rows) // 2
     windows = []
     if split:

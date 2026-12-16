@@ -280,3 +280,113 @@ def test_bundled_identity_and_dynamic_store(monkeypatch, tmp_path):
 
     monkeypatch.setenv("AETHERIS_STATE_DIR", str(tmp_path / "second"))
     assert ContinualLearningPipeline().store_dir == model_registry.store()
+
+
+def test_aet84_specialist_revision_attribution_is_immutable(monkeypatch):
+    spec = sdk.Specialist("neuro_tool_routing_v2")
+    init_rev = spec.revision
+    assert init_rev
+
+    revisions = iter(["rev_runtime_2", "rev_runtime_2", "rev_runtime_3"])
+
+    def _fake_consult(text="", domain=""):
+        return {
+            "success": True,
+            "abstained": False,
+            "revision": next(revisions),
+            "expert_prediction": {"predicted_token": "tool_repo_read", "confidence": 0.9},
+        }
+
+    monkeypatch.setattr(microbrain, "microbrain_consult", _fake_consult)
+    explained = spec.explain("show file")
+    assert explained["revision"] == "rev_runtime_2"
+    assert explained["configured_revision"] == init_rev
+    assert spec.revision == init_rev
+
+    with pytest.raises(ValueError, match="Model changed during evaluation"):
+        sdk._measure(
+            spec,
+            [
+                {"text": "first", "label": "tool_repo_read"},
+                {"text": "second", "label": "tool_repo_read"},
+            ],
+        )
+    assert spec.revision == init_rev
+
+
+def test_aet85_experiment_rejects_revision_mismatch_against_identity(monkeypatch, tmp_path):
+    orig_measure = sdk._measure
+
+    def _tampered_measure(brain, examples):
+        report = orig_measure(brain, examples)
+        if report["model"] == text_lab.DOMAINS["tool_routing"]:
+            report["revision"] = "tampered_revision_xyz"
+        return report
+
+    monkeypatch.setattr(sdk, "_measure", _tampered_measure)
+    with pytest.raises(ValueError, match="do not match experiment identity"):
+        text_lab.experiment("tool_routing", workspace=tmp_path)
+    assert sdk.runs(tmp_path) == []
+
+
+def test_aet86_experiment_records_runs_and_experiment_atomically(monkeypatch, tmp_path):
+    from contextlib import contextmanager
+
+    orig_database = text_lab.database
+
+    class _FailingExpConn:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def execute(self, sql, params=()):
+            if "INSERT INTO experiments" in sql:
+                raise RuntimeError("injected_experiments_failure")
+            return self._inner.execute(sql, params)
+
+        def executemany(self, sql, seq):
+            return self._inner.executemany(sql, seq)
+
+    @contextmanager
+    def _wrapped_database(workspace):
+        with orig_database(workspace) as db:
+            yield _FailingExpConn(db)
+
+    monkeypatch.setattr(text_lab, "database", _wrapped_database)
+    with pytest.raises(RuntimeError, match="injected_experiments_failure"):
+        text_lab.experiment("tool_routing", workspace=tmp_path)
+    assert sdk.runs(tmp_path) == []
+
+
+def test_aet87_field_check_validates_mode_and_labels(tmp_path):
+    now = time.time() - 10
+    valid_row = {"timestamp": now, "text": "please show client.py", "label": "tool_repo_read"}
+    with pytest.raises(ValueError, match="Unsupported mode"):
+        text_lab.field_check("tool_routing", [valid_row], tmp_path, mode="bogus")
+
+    bad_label_row = {
+        "timestamp": now,
+        "text": "please show server.py",
+        "label": "invented_class",
+    }
+    with pytest.raises(ValueError, match="Unknown label"):
+        text_lab.field_check("tool_routing", [bad_label_row], tmp_path)
+
+
+def test_aet88_adapter_score_type_controls_calibration_error(tmp_path):
+    rows = [{"text": "x", "label": "a"}, {"text": "y", "label": "b"}]
+    sim = sdk.Adapter("sim", "r1", lambda _: ("a", 0.7), "letters", score_type="cosine_similarity")
+    prob = sdk.Adapter("prob", "r1", lambda _: ("a", 0.7), "letters", score_type="probability")
+
+    sim_exp = sim.explain("x")
+    assert sim_exp["score_type"] == "cosine_similarity"
+    assert sim_exp["calibrated"] is False
+
+    sim_eval = sdk.evaluate(sim, rows, workspace=tmp_path)
+    assert sim_eval["score_type"] == "cosine_similarity"
+    assert sim_eval["calibrated"] is False
+    assert sim_eval["calibration_error"] is None
+
+    prob_eval = sdk.evaluate(prob, rows, workspace=tmp_path)
+    assert prob_eval["score_type"] == "probability"
+    assert prob_eval["calibrated"] is True
+    assert isinstance(prob_eval["calibration_error"], float)
