@@ -47,8 +47,9 @@ class AutonomousBrainNursery:
 
     def _load_existing_brains(self):
         try:
-            for meta_file in self.store_dir.glob("*_meta.json"):
-                name = meta_file.name.replace("_meta.json", "")
+            from ..model_registry import BUNDLED, discover
+            roots = [self.store_dir] if self._custom_store_dir is not None else [self.store_dir, BUNDLED]
+            for name in discover(roots):
                 if "_bitnet" in name:
                     continue
                 brain = AnalyticalMicroTransformer.load(name, self.store_dir, strict_directory=(self._custom_store_dir is not None))
@@ -129,8 +130,9 @@ class AutonomousBrainNursery:
 
     def list_grown_brains(self) -> List[Dict[str, Any]]:
         try:
-            for meta_file in self.store_dir.glob("*_meta.json"):
-                name = meta_file.name.replace("_meta.json", "")
+            from ..model_registry import BUNDLED, discover
+            roots = [self.store_dir] if self._custom_store_dir is not None else [self.store_dir, BUNDLED]
+            for name in discover(roots):
                 if "_bitnet" in name or name in self.active_brains:
                     continue
                 loaded = AnalyticalMicroTransformer.load(name, self.store_dir, strict_directory=(self._custom_store_dir is not None))

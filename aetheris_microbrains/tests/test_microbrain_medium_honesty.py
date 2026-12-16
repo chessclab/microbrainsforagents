@@ -284,13 +284,15 @@ class TestPipelineFixedSurfacesStayHonest:
         else:
             from aetheris_microbrains.tools.microbrain import microbrain_status
 
-            src = (ROOT / "tools/microbrain.py").read_text(encoding="utf-8")
-            assert 'BRAINS_DIR.glob("*_meta.json")' in src
+            from aetheris_microbrains.model_registry import discover
             status = microbrain_status()
             assert status["success"] is True
-            expected_count = len(list((ROOT / "memory/store/neuro_brains").glob("*_meta.json")))
-            assert expected_count >= 40
-            assert len(status["brains"]) == status["count"] == expected_count
+            bundled = {p.name.removesuffix("_meta.json")
+                       for p in (ROOT / "memory/store/neuro_brains").glob("*_meta.json")}
+            models = {brain["model"] for brain in status["brains"]}
+            assert len(bundled) >= 40
+            assert bundled <= models == set(discover())
+            assert len(status["brains"]) == status["count"] == len(models)
 
     def test_autotelic_scans_npz_not_only_npy(self):
         src = (ROOT / "core/autotelic_void_explorer.py").read_text(encoding="utf-8")

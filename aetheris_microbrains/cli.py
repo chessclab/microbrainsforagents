@@ -307,63 +307,9 @@ def _install_host(args: argparse.Namespace, host: str) -> int:
     else:
         host = raw_host
     ws = Path(args.workspace).expanduser().resolve() if args.workspace else None
-    if host == "antigravity":
-        from .install_antigravity import install as ag_install, self_test as ag_self_test
-
-        pd = Path(args.plugin_dir) if getattr(args, "plugin_dir", None) else None
-        if args.self_test:
-            return ag_self_test(workspace=ws, plugin_dir=pd)
-        return ag_install(
-            shadow=bool(args.shadow),
-            auto_allow=bool(args.auto_allow),
-            auto_approve_escalations=bool(args.auto_approve_escalations),
-            use_rust_shim=bool(args.use_rust_shim),
-            profile=args.profile,
-            workspace=ws,
-            plugin_dir=pd,
-            dry_run=bool(args.dry_run),
-        )
-    if host == "openclaw":
-        from .install_openclaw import install_config as oc_install, self_test as oc_self_test
-
-        if args.self_test:
-            return oc_self_test()
-        return oc_install(
-            profile=str(args.profile or "dev"),
-            shadow=bool(args.shadow),
-            auto_approve_escalations=bool(args.auto_approve_escalations),
-            dry_run=bool(args.dry_run),
-        )
-    if host == "dsh":
-        from .install_dsh import _print_setup, self_test as dsh_self_test
-
-        if args.self_test:
-            return dsh_self_test()
-        return _print_setup()
-    if host == "zcode":
-        from .install_zcode import install as zcode_install, self_test as zcode_self_test
-
-        if args.self_test:
-            return zcode_self_test()
-        return zcode_install(
-            workspace=ws,
-            profile=str(args.profile or "strict"),
-            shadow=bool(args.shadow),
-            use_rust_shim=bool(args.use_rust_shim),
-            dry_run=bool(args.dry_run),
-        )
-    if host == "openhands":
-        from .install_openhands import install as oh_install, self_test as oh_self_test
-
-        if args.self_test:
-            return oh_self_test()
-        return oh_install(
-            workspace=ws,
-            profile=str(args.profile or "dev"),
-            shadow=bool(args.shadow),
-            use_rust_shim=bool(args.use_rust_shim),
-            dry_run=bool(args.dry_run),
-        )
+    from .hosts.installers import INSTALLERS
+    if host in INSTALLERS:
+        return INSTALLERS[host](args, ws)
 
     if host == "grok" and args.self_test:
         from .hook import evaluate_hook_payload
@@ -1023,6 +969,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     sub = parser.add_subparsers(dest="command")
 
+    from . import fleet_cli
+    fleet_cli.register(sub)
+
     p_inst = sub.add_parser("install", help="Install or verify hooks/bundles for an AI host")
     p_inst.add_argument("host", choices=[*SUPPORTED_HOSTS, "grok-build", "grokbuild"], help="Target AI host or 'auto'")
     p_inst.add_argument("--profile", choices=["strict", "dev", "guardrails"], default="dev", help="Policy profile")
@@ -1274,6 +1223,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         sub.add_parser(passthrough, add_help=False, help=f"Forward arguments to {passthrough}")
 
     known, unknown = parser.parse_known_args(argv)
+    if known.command in {"models", "studio", "council", "capabilities"}:
+        if unknown:
+            parser.error(f"unexpected arguments: {unknown}")
+        try:
+            print(json.dumps(fleet_cli.run(known), indent=2))
+            return 0
+        except (KeyError, OSError, ValueError, TypeError) as exc:
+            parser.error(str(exc))
     if known.command == "export-ebpf":
         from .core.ebpf_policy_compiler import BpfPolicyError, compile_capability_policy
 

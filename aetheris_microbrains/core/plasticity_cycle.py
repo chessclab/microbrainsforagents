@@ -53,8 +53,10 @@ class PlasticityCycleScheduler:
         stale: List[str] = []
         try:
             now_ts = _dt.datetime.now(tz=_dt.timezone.utc).timestamp()
-            for meta_file in STORE_DIR.glob("*_meta.json"):
+            from ..model_registry import BUNDLED, artifacts, discover
+            for model, folder in discover([STORE_DIR, BUNDLED]).items():
                 try:
+                    meta_file, _ = artifacts(folder, model)
                     data = json.loads(meta_file.read_text(encoding="utf-8"))
                     name = data.get("name", meta_file.stem.replace("_meta", ""))
                     mtime = meta_file.stat().st_mtime
@@ -62,8 +64,8 @@ class PlasticityCycleScheduler:
                     if age_days >= min_age_days:
                         domain = name.replace("neuro_", "")
                         stale.append(domain)
-                except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
-                    log.debug("Skipping unreadable brain metadata %s: %s", meta_file, exc)
+                except (OSError, KeyError, ValueError, TypeError) as exc:
+                    log.debug("Skipping unreadable brain metadata %s: %s", model, exc)
                     continue
         except Exception as exc:
             log.debug("Auto-discovery of stale brains fallback: %s", exc)

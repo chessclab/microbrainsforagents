@@ -40,7 +40,10 @@ CANONICAL_STORE_DIRS: List[Path] = [
     _PKG_STORE_DIR,
     _CWD_STORE_DIR,
 ]
-STORE_DIR = _PKG_STORE_DIR
+from ..model_registry import store as model_store
+
+# Compatibility snapshot for callers importing STORE_DIR. Resolve I/O paths per call.
+STORE_DIR = model_store()
 
 
 class AnalyticalMicroTransformer:
@@ -801,7 +804,7 @@ class AnalyticalMicroTransformer:
         tmp_compat.replace(dst_file)
 
     def save(self, directory: Optional[Path] = None):
-        target_dir = directory or STORE_DIR
+        target_dir = directory or model_store()
         target_dir.mkdir(parents=True, exist_ok=True)
         weights_file = target_dir / f"{self.name}_weights.npz"
         meta_file = target_dir / f"{self.name}_meta.json"
@@ -905,26 +908,6 @@ class AnalyticalMicroTransformer:
         self._atomic_publish_compat(ver_weights, weights_file)
         self._atomic_publish_compat(ver_meta, meta_file)
 
-        # Mirror only to other canonical roots that ALREADY exist on disk (never mkdir inside arbitrary CWD)
-        if directory is None:
-            import shutil
-            for alt_dir in CANONICAL_STORE_DIRS:
-                if alt_dir.exists() and alt_dir.resolve() != target_dir.resolve():
-                    try:
-                        alt_ver_dir = alt_dir / "_versions" / self.name / rev_id
-                        alt_ver_dir.mkdir(parents=True, exist_ok=True)
-                        alt_vw = alt_ver_dir / f"{self.name}_weights.npz"
-                        alt_vm = alt_ver_dir / f"{self.name}_meta.json"
-                        shutil.copy2(ver_weights, alt_vw)
-                        shutil.copy2(ver_meta, alt_vm)
-                        alt_tmp_man = alt_dir / f"tmp_{self.name}.manifest.json"
-                        shutil.copy2(manifest_file, alt_tmp_man)
-                        alt_tmp_man.replace(alt_dir / manifest_file.name)
-                        self._atomic_publish_compat(alt_vw, alt_dir / weights_file.name)
-                        self._atomic_publish_compat(alt_vm, alt_dir / meta_file.name)
-                    except (OSError, ValueError) as exc:
-                        log.warning("Compat weight alias publish failed for %s: %s", alt_dir, exc)
-
     @classmethod
     def load(
         cls,
@@ -939,7 +922,7 @@ class AnalyticalMicroTransformer:
             search_dirs = [directory]
         else:
             search_dirs = [directory] if directory else []
-            search_dirs.extend([STORE_DIR] + CANONICAL_STORE_DIRS)
+            search_dirs.extend([model_store()] + CANONICAL_STORE_DIRS)
 
         weights_file = None
         meta_file = None

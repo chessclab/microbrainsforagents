@@ -21,6 +21,7 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "mcp_proxy",
     "pr_gate",
     "cli",
+    "hosts/installers",
     "manus_auth",
     "install_antigravity",
     "install_dsh",
@@ -157,6 +158,9 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
 )
 
 LAB_RESEARCH_MODULES: Tuple[str, ...] = (
+    "fleet_cli",
+    "model_registry",
+    "sdk",
     "core/active_inference",
     "core/analytical_micro_transformer",
     "core/autotelic_void_explorer",

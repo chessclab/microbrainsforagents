@@ -56,6 +56,7 @@ class ContinualLearningPipeline:
         audit_log_path: Optional[Path] = None,
         ewc_lambda: float = 0.5,
     ):
+        self._use_bundled = store_dir is None
         self.store_dir = Path(store_dir) if store_dir else STORE_DIR
         self.candidates_dir = self.store_dir / "_candidates"
         self.rollback_dir = self.store_dir / "_rollback"
@@ -134,6 +135,14 @@ class ContinualLearningPipeline:
         strict: bool = False,
     ) -> Optional[AnalyticalMicroTransformer]:
         target_dir = search_dir or self.store_dir
+        if self._use_bundled and target_dir == self.store_dir:
+            from ..model_registry import BUNDLED, discover
+
+            sources = discover([self.store_dir, BUNDLED])
+            for name in (f"neuro_{domain}", domain):
+                if name in sources:
+                    return AnalyticalMicroTransformer.load(name, sources[name], strict_directory=True)
+            return None
         brain = AnalyticalMicroTransformer.load(f"neuro_{domain}", target_dir, strict_directory=strict)
         if brain is None:
             brain = AnalyticalMicroTransformer.load(domain, target_dir, strict_directory=strict)

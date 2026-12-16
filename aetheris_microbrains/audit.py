@@ -25,6 +25,39 @@ _INITIAL_JOURNAL_PATH = get_default_journal_path()
 _DEFAULT_JOURNAL_PATH = _INITIAL_JOURNAL_PATH
 
 
+def _recent_lines(path: Path, limit: int):
+    """Read backwards in blocks, preserving UTF-8 characters split across blocks."""
+    lines = []
+    with path.open("rb") as stream:
+        pos = stream.seek(0, 2)
+        carry = b""
+        while pos:
+            size = min(pos, 65536)
+            pos -= size
+            stream.seek(pos)
+            parts = (stream.read(size) + carry).split(b"\n")
+            carry = parts.pop(0)
+            for raw in reversed(parts):
+                if raw.strip():
+                    lines.append(raw.decode("utf-8", errors="ignore"))
+                    if len(lines) == limit:
+                        return reversed(lines)
+        if carry.strip():
+            lines.append(carry.decode("utf-8", errors="ignore"))
+    return reversed(lines)
+
+
+def _parse_entries(lines, path):
+    for line in lines:
+        if line.strip():
+            try:
+                entry = json.loads(line)
+                if isinstance(entry, dict):
+                    yield entry
+            except ValueError as exc:
+                _LOG.warning("Skipping malformed journal entry in %s: %s", path, exc)
+
+
 def get_journal_entries(
     journal_path: Optional[Path | str] = None, limit: Optional[int] = 50
 ) -> List[Dict[str, Any]]:
@@ -39,17 +72,12 @@ def get_journal_entries(
     if not p.is_file():
         return []
     try:
-        with open(p, "r", encoding="utf-8", errors="ignore") as f:
-            lines = [ln.strip() for ln in f if ln.strip()]
-        selected = lines if (limit is None or limit <= 0) else lines[-limit:]
-        out: List[Dict[str, Any]] = []
-        for line in selected:
-            try:
-                out.append(json.loads(line))
-            except (json.JSONDecodeError, ValueError) as exc:
-                _LOG.warning("Skipping malformed journal entry in %s: %s", p, exc)
-                continue
-        return out
+        if limit and limit > 0:
+            selected = _recent_lines(p, limit)
+        else:
+            with p.open(encoding="utf-8", errors="ignore") as stream:
+                return list(_parse_entries(stream, p))
+        return list(_parse_entries(selected, p))
     except (OSError, ValueError) as exc:
         _LOG.warning("Failed to read journal %s: %s", p, exc)
         return []

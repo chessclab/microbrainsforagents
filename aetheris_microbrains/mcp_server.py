@@ -85,6 +85,11 @@ def build_mcp_server(
                 "(FastMCP with Streamable HTTP). Install with: pip install 'aetheris-microbrains[mcp]'"
             ) from (fallback_exc or fastmcp_exc)
 
+    from . import __version__
+    inner = getattr(server, "_mcp_server", None)
+    if inner is not None:
+        inner.version = __version__
+
     @server.tool()
     def microbrain_health() -> str:
         """Check Aetheris Microbrains health, profile, and server version."""
@@ -221,7 +226,7 @@ def build_mcp_server(
             """Inspect recent decision journal events and explain why an action was blocked or escalated."""
             from .audit import explain_entry, get_journal_entries
 
-            entries = get_journal_entries(limit=max(1, int(limit)))
+            entries = get_journal_entries(limit=None if sha_prefix.strip() else max(1, int(limit)))
             if not entries:
                 return _json_dumps({"entries": [], "explanation": "No decision journal entries found."})
             prefix = str(sha_prefix or "").strip()

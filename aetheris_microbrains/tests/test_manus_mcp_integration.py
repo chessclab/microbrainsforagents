@@ -48,7 +48,8 @@ def test_bearer_auth_middleware_validation_and_rejection():
         # /health is public by default
         h = client.get("/health")
         assert h.status_code == 200
-        assert h.json()["profile"] == "manus"
+        # Public liveness must not disclose profile, version or tool inventory.
+        assert h.json() == {"status": "ok"}
 
         # /mcp and /mcp/subpath fail closed without valid Bearer token
         for target in ("/mcp", "/mcp/subpath"):

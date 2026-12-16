@@ -32,9 +32,13 @@ _CWD_BRAINS_DIR = Path("memory/store/neuro_brains")
 BRAINS_DIR = _PKG_BRAINS_DIR if _PKG_BRAINS_DIR.exists() else _CWD_BRAINS_DIR
 NAME_PREFIX = "neuro_"
 
-# (name, meta-mtime) -> parsed meta dict.  Brains are retrained by the
-# nursery lane (weights rewritten e.g. 2026-11-14 16:07), so the cache key
-# includes the meta mtime and reloads when the file changes on disk.
+from ..model_registry import artifacts, discover
+
+
+def _sources():
+    return discover(None if BRAINS_DIR == _PKG_BRAINS_DIR else [BRAINS_DIR])
+
+
 _META_CACHE: Dict[str, Any] = {}
 _LOADED: Dict[str, Any] = {}  # name -> (mtime, brain instance)
 
@@ -51,17 +55,12 @@ def _list_brain_metas() -> List[Dict[str, Any]]:
     quantized copy of the same brain, not an additional domain.
     """
     out: List[Dict[str, Any]] = []
-    try:
-        files = sorted(BRAINS_DIR.glob("*_meta.json"))
-    except OSError:
-        return out
-    for f in files:
-        stem = f.stem
-        if not stem.endswith("_meta"):
-            continue  # _meta_bitnet158 etc.
+    for name, folder in _sources().items():
         try:
-            mt = f.stat().st_mtime
-        except OSError:
+            f, _ = artifacts(folder, name)
+            stem = f.stem
+            mt = (str(f), f.stat().st_mtime_ns)
+        except (OSError, ValueError, KeyError, TypeError):
             continue
         cached = _META_CACHE.get(str(f))
         if cached and cached.get("_mtime") == mt:
@@ -88,17 +87,18 @@ def _brain_vocab(meta: Dict[str, Any]) -> Dict[str, int]:
 
 def _load_brain(name: str):
     """Load one brain's weights (cached; reloads when the npz changes)."""
-    weights = BRAINS_DIR / f"{name}_weights.npz"
     try:
-        mt = weights.stat().st_mtime
-    except OSError:
+        folder = _sources()[name]
+        meta, weights = artifacts(folder, name)
+        mt = (str(weights), weights.stat().st_mtime_ns, meta.stat().st_mtime_ns)
+    except (OSError, ValueError, KeyError, TypeError):
         return None
     hit = _LOADED.get(name)
     if hit and hit[0] == mt:
         return hit[1]
     try:
         from ..core.analytical_micro_transformer import AnalyticalMicroTransformer
-        brain = AnalyticalMicroTransformer.load(name, directory=BRAINS_DIR)
+        brain = AnalyticalMicroTransformer.load(name, directory=folder, strict_directory=True)
     except Exception as e:
         log.warning("microbrain load failed for %s: %s", name, e)
         return None
@@ -344,6 +344,7 @@ def microbrain_consult(text: str = "", tokens: Optional[List[str]] = None,
         "router_abstained": False,
         "domain": short_domain,
         "selected_brain": name,
+        "revision": getattr(brain, "revision_id", None) or getattr(brain, "weights_sha256", None),
         "expert_selection": expert_selection,
         "expert_prediction": expert_prediction,
         "calibrated_confidence": calibrated_conf,
@@ -391,12 +392,13 @@ def microbrain_status(**kwargs) -> Dict[str, Any]:
                 "(AETHERIS_MICROBRAIN_TOOLS)"}
     now = time.time()
     fleet = []
+    sources = _sources()
     for meta in _list_brain_metas():
         name = str(meta.get("_name") or meta.get("name") or "?")
         try:
-            age_days = round((now - (BRAINS_DIR / f"{name}_weights.npz")
+            age_days = round((now - artifacts(sources[name], name)[1]
                               .stat().st_mtime) / 86400.0, 2)
-        except OSError:
+        except (OSError, KeyError, ValueError, TypeError):
             age_days = None
         fleet.append({
             "domain": name[len(NAME_PREFIX):] if name.startswith(NAME_PREFIX) else name,
