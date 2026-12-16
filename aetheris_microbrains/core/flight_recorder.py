@@ -556,6 +556,198 @@ def verify_flight_log(path: Union[str, Path]) -> Dict[str, Any]:
     }
 
 
+def load_mcap_flight_log(path: Union[str, Path]) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+    """Read and decode JSON telemetry frames from a binary MCAP v0 file (pure stdlib)."""
+    target = Path(path)
+    if not target.is_file():
+        return [], "file_not_found"
+    try:
+        raw = target.read_bytes()
+    except OSError as exc:
+        return [], f"read_error:{exc}"
+    magic = b"\x89MCAP0\r\n"
+    if len(raw) < len(magic) * 2 or not raw.startswith(magic) or not raw.endswith(magic):
+        return [], "invalid_mcap_magic"
+
+    pos = len(magic)
+    end = len(raw) - len(magic)
+    frames: List[Dict[str, Any]] = []
+    # Data section ends cleanly before optional footer (0x02) or DataEnd (0x0F).
+    while pos < end:
+        if end - pos < 9:
+            return frames, "truncated_record_header"
+        opcode, rec_len = struct.unpack_from("<BQ", raw, pos)
+        pos += 9
+        if pos + rec_len > len(raw) - len(magic):
+            return frames, "truncated_record_payload"
+        payload = raw[pos : pos + rec_len]
+        pos += rec_len
+        if opcode == 0x05:
+            if len(payload) < 22:
+                return frames, "truncated_message_record"
+            msg_bytes = payload[22:]
+            try:
+                obj = json.loads(msg_bytes.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                return frames, "invalid_message_json"
+            if not isinstance(obj, Mapping):
+                return frames, "invalid_message_type"
+            frames.append(dict(obj))
+        elif opcode == 0x0F:
+            # DataEnd marks completion of active message stream (summary section follows if present).
+            break
+    return frames, None
+
+
+def verify_mcap_flight_log(path: Union[str, Path]) -> Dict[str, Any]:
+    """Verify hash-chain integrity of frames extracted from an MCAP v0 container."""
+    frames, parse_err = load_mcap_flight_log(path)
+    if parse_err is not None:
+        return {
+            "verified": False,
+            "valid": False,
+            "reason": parse_err,
+            "frame_count": len(frames),
+            "first_tick": None,
+            "last_tick": None,
+            "head_hash": None,
+        }
+    if not frames:
+        return {
+            "verified": True,
+            "valid": True,
+            "reason": "verified_empty",
+            "frame_count": 0,
+            "first_tick": None,
+            "last_tick": None,
+            "head_hash": _GENESIS_HASH,
+        }
+
+    prev_hash = str(frames[0].get("prev_hash") or _GENESIS_HASH)
+    prev_tick: Optional[int] = None
+    for idx, frame in enumerate(frames):
+        missing = [k for k in _REQUIRED_FRAME_KEYS if k not in frame]
+        if missing:
+            return {
+                "verified": False,
+                "valid": False,
+                "reason": f"missing_keys_at_{idx}:{','.join(missing)}",
+                "frame_count": len(frames),
+                "first_tick": frames[0].get("tick"),
+                "last_tick": frames[-1].get("tick"),
+                "head_hash": frames[-1].get("frame_hash"),
+            }
+        if frame.get("prev_hash") != prev_hash:
+            return {
+                "verified": False,
+                "valid": False,
+                "reason": f"prev_hash_mismatch_at_{idx}",
+                "frame_count": len(frames),
+                "first_tick": frames[0].get("tick"),
+                "last_tick": frames[-1].get("tick"),
+                "head_hash": frames[-1].get("frame_hash"),
+            }
+        if prev_tick is not None and int(frame["tick"]) <= prev_tick:
+            return {
+                "verified": False,
+                "valid": False,
+                "reason": f"non_monotonic_tick_at_{idx}",
+                "frame_count": len(frames),
+                "first_tick": frames[0].get("tick"),
+                "last_tick": frames[-1].get("tick"),
+                "head_hash": frames[-1].get("frame_hash"),
+            }
+        body = {k: frame[k] for k in frame if k != "frame_hash"}
+        try:
+            expected_hash = _compute_frame_hash(body)
+        except (TypeError, ValueError):
+            return {
+                "verified": False,
+                "valid": False,
+                "reason": f"non_canonical_frame_at_{idx}",
+                "frame_count": len(frames),
+                "first_tick": frames[0].get("tick"),
+                "last_tick": frames[-1].get("tick"),
+                "head_hash": frames[-1].get("frame_hash"),
+            }
+        if frame.get("frame_hash") != expected_hash:
+            return {
+                "verified": False,
+                "valid": False,
+                "reason": f"frame_hash_tampered_at_{idx}",
+                "frame_count": len(frames),
+                "first_tick": frames[0].get("tick"),
+                "last_tick": frames[-1].get("tick"),
+                "head_hash": frames[-1].get("frame_hash"),
+            }
+        prev_hash = str(frame["frame_hash"])
+        prev_tick = int(frame["tick"])
+
+    return {
+        "verified": True,
+        "valid": True,
+        "reason": "verified",
+        "frame_count": len(frames),
+        "first_tick": frames[0]["tick"],
+        "last_tick": frames[-1]["tick"],
+        "head_hash": prev_hash,
+    }
+
+
+def replay_mcap_flight_log(
+    path: Union[str, Path],
+    *,
+    slack_warning_threshold: float = 0.05,
+    hard_limits: Optional[Mapping[str, float]] = None,
+) -> Dict[str, Any]:
+    """Forensic verification and counterfactual slack/effort audit over an MCAP flight log."""
+    verdict = verify_mcap_flight_log(path)
+    if not verdict["verified"]:
+        return {
+            **verdict,
+            "near_miss_count": 0,
+            "near_miss_ticks": [],
+            "min_observed_slack": None,
+            "hard_limit_violations": [],
+        }
+
+    frames, _ = load_mcap_flight_log(path)
+    near_miss_ticks: List[int] = []
+    min_slack: Optional[float] = None
+    violations: List[Dict[str, Any]] = []
+    max_effort = float(hard_limits["max_effort"]) if hard_limits and "max_effort" in hard_limits else None
+
+    for frame in frames:
+        slack = float(frame["min_barrier_slack"])
+        if min_slack is None or slack < min_slack:
+            min_slack = slack
+        if slack < float(slack_warning_threshold):
+            near_miss_ticks.append(int(frame["tick"]))
+        if max_effort is not None:
+            u_f = frame.get("u_filtered")
+            vals: List[float] = []
+            if isinstance(u_f, Mapping):
+                for v in u_f.values():
+                    if isinstance(v, (int, float)) and not isinstance(v, bool):
+                        vals.append(abs(float(v)))
+                    elif isinstance(v, list):
+                        vals.extend(abs(float(x)) for x in v if isinstance(x, (int, float)) and not isinstance(x, bool))
+            elif isinstance(u_f, list):
+                vals.extend(abs(float(x)) for x in u_f if isinstance(x, (int, float)) and not isinstance(x, bool))
+            peak = max(vals) if vals else 0.0
+            if peak > max_effort:
+                violations.append({"tick": int(frame["tick"]), "peak_effort": peak, "max_effort": max_effort})
+
+    return {
+        **verdict,
+        "near_miss_count": len(near_miss_ticks),
+        "near_miss_ticks": near_miss_ticks[:50],
+        "min_observed_slack": min_slack,
+        "hard_limit_violations": violations[:50],
+        "policy_passed": len(violations) == 0,
+    }
+
+
 def _signed_distance_to_obstacle(point: Sequence[float], obstacle: Mapping[str, Any]) -> float:
     """Compute Euclidean signed distance (>0 outside, <=0 inside/touching) for sphere/box."""
     obs_type = str(obstacle.get("type") or obstacle.get("shape") or "").strip().lower()

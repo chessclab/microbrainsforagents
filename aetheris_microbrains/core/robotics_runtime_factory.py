@@ -19,6 +19,7 @@ replaced by a stub.
 from __future__ import annotations
 
 import math
+import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, Optional, Sequence
 
@@ -29,8 +30,14 @@ class HardenedRoboticsStack:
     vla_gate: Any
     reachability: Optional[Any] = None
     predictive_reviewer: Optional[Any] = None
+    power_cbf: Optional[Any] = None
+    rta_simplex: Optional[Any] = None
+    conformal_filter: Optional[Any] = None
+    flight_recorder: Optional[Any] = None
+    transport_adapter: Optional[Any] = None
     notes: Dict[str, str] = field(default_factory=dict)
     contracts: Dict[str, Any] = field(default_factory=dict)
+    _step_tick: int = 0
 
     def describe(self) -> Dict[str, Any]:
         return {
@@ -39,8 +46,96 @@ class HardenedRoboticsStack:
             "dcm_planner_installed": getattr(self.pipeline, "dcm_planner", None) is not None,
             "reachability_installed": self.reachability is not None,
             "predictive_reviewer_installed": self.predictive_reviewer is not None,
+            "power_cbf_installed": self.power_cbf is not None,
+            "rta_simplex_installed": self.rta_simplex is not None,
+            "conformal_filter_installed": self.conformal_filter is not None,
+            "flight_recorder_installed": self.flight_recorder is not None,
+            "transport_adapter_installed": self.transport_adapter is not None,
             "contracts_ok": bool(self.contracts.get("ok", False)),
             "notes": dict(self.notes),
+        }
+
+    def step(
+        self,
+        obs: Sequence[float],
+        action_chunk: Sequence[Sequence[float]],
+        *,
+        dt: float = 0.02,
+        latency_s: float = 0.0,
+        chunk_variance: Optional[Sequence[float]] = None,
+        prev_action: Optional[Sequence[float]] = None,
+        joint_velocities: Optional[Sequence[float]] = None,
+        safety_score: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Run unified VLA chunk verification, optional conformal/power/RTA safety stages, and MCAP telemetry."""
+        self._step_tick += 1
+        chunk_res = self.vla_gate.verify_action_chunk(
+            obs,
+            action_chunk,
+            dt=dt,
+            inference_latency_s=latency_s,
+            prev_action=prev_action,
+            chunk_variance=chunk_variance,
+        )
+        allowed = bool(chunk_res.get("verified_safe"))
+        if allowed and chunk_res.get("verified_chunk"):
+            act = list(chunk_res["verified_chunk"][0])
+        elif chunk_res.get("fallback_engaged") and chunk_res.get("fallback_action") is not None:
+            act = list(chunk_res["fallback_action"])
+        else:
+            dim = len(action_chunk[0]) if action_chunk else 0
+            act = [0.0] * dim
+
+        conformal_mode: Optional[str] = None
+        if self.conformal_filter is not None and safety_score is not None:
+            dec = self.conformal_filter.decide(float(safety_score), float(safety_score), safe_action_available=True)
+            conformal_mode = str(dec.action)
+            if dec.action != "nominal":
+                allowed = False
+                act = [0.0 for _ in act]
+
+        power_limited = False
+        if allowed and self.power_cbf is not None and len(act) == len(self.power_cbf.joint_params):
+            dq = list(joint_velocities) if joint_velocities is not None else [0.0] * len(act)
+            pwr = self.power_cbf.filter_torques(act, dq, prefer_native=True)
+            if not pwr.get("ok"):
+                allowed = False
+                act = [0.0] * len(act)
+            else:
+                act = [float(v) for v in pwr["tau_safe"]]
+                power_limited = bool(pwr.get("intervened", False))
+
+        rta_mode: Optional[str] = None
+        if self.rta_simplex is not None:
+            rta_out = self.rta_simplex.step(obs, act)
+            rta_mode = str(rta_out.mode)
+            act = [float(v) for v in rta_out.action]
+            if rta_out.mode in {"recovery", "hold"}:
+                allowed = False
+
+        frame_hash: Optional[str] = None
+        if self.flight_recorder is not None:
+            rec_frame = self.flight_recorder.record(
+                tick=self._step_tick,
+                timestamp_ns=time.time_ns(),
+                state={"obs": [float(v) for v in obs]},
+                u_nominal={"u": [float(v) for v in (action_chunk[0] if action_chunk else [])]},
+                u_filtered={"u": act},
+                min_barrier_slack=1.0 if allowed else 0.0,
+                aci_q_hat=float(getattr(getattr(self.conformal_filter, "aci", None), "q", 0.0) or 0.0),
+                token_id=None,
+                status=f"stack:{'allow' if allowed else 'safe_halt'}:{chunk_res.get('reason')}",
+            )
+            frame_hash = str(rec_frame["frame_hash"])
+
+        return {
+            "allowed": allowed,
+            "action": act,
+            "chunk_result": chunk_res,
+            "conformal_mode": conformal_mode,
+            "rta_mode": rta_mode,
+            "power_limited": power_limited,
+            "frame_hash": frame_hash,
         }
 
 
@@ -50,6 +145,11 @@ def build_hardened_stack(
     morphology: str = "quadruped",
     enable_mpc: bool = True,
     enable_reachability: bool = True,
+    enable_power_cbf: bool = False,
+    enable_rta_simplex: bool = False,
+    enable_conformal_margin: bool = False,
+    enable_flight_recorder: bool = True,
+    transport: Optional[str] = None,
     predictive_model: Optional[Any] = None,
     predictive_constraints: Optional[Sequence[Any]] = None,
     max_state_age_ms: float = 20.0,
@@ -114,6 +214,83 @@ def build_hardened_stack(
     else:
         notes["predictive_reviewer"] = "not installed: supply predictive_model and predictive_constraints"
 
+    power_cbf = None
+    if enable_power_cbf:
+        from .actuator_bus_power_cbf import ActuatorBusPowerCBF, ActuatorCurrentParams
+
+        n_joints = 12 if key in {"quadruped", "humanoid"} else 7
+        default_joint = ActuatorCurrentParams("default", a=0.02, n=2.0, eta=0.85)
+        power_cbf = ActuatorBusPowerCBF(
+            [default_joint] * n_joints,
+            bus_id_per_joint=[i % 2 for i in range(n_joints)],
+            bus_limits_a=[20.0, 20.0],
+            max_total_current_a=35.0,
+        )
+        notes["power_cbf"] = f"enabled ({n_joints} joints across 2 bus branches)"
+
+    rta_simplex = None
+    if enable_rta_simplex:
+        from .runtime_assurance import RecoveryFunction, RuntimeAssuranceArchitecture, SafetyMonitor
+
+        def _finite_obs_margin(state: Any) -> float:
+            vals = [float(v) for v in (state if isinstance(state, (list, tuple)) else [0.0])]
+            return 1.0 if all(math.isfinite(v) for v in vals) else -1.0
+
+        rta_simplex = RuntimeAssuranceArchitecture(
+            [SafetyMonitor("finite_obs", _finite_obs_margin)],
+            RecoveryFunction(
+                lambda s: [0.0] * (len(s) if isinstance(s, (list, tuple)) else 1),
+                within_authority=lambda _s, a: all(math.isfinite(float(v)) for v in a),
+            ),
+        )
+        notes["rta_simplex"] = "enabled (ASTM F3269-21 Simplex recovery wrapper)"
+
+    conformal_filter = None
+    if enable_conformal_margin:
+        from .conformal_safety import (
+            AdaptiveConformalSafetyFilter,
+            AdaptiveConformalThreshold,
+            PageHinkleyDriftDetector,
+        )
+
+        conformal_filter = AdaptiveConformalSafetyFilter(
+            AdaptiveConformalThreshold(alpha=0.05, gamma=0.02, drift_detector=PageHinkleyDriftDetector())
+        )
+        notes["conformal_filter"] = "enabled (ACI + Page-Hinkley drift detector)"
+
+    flight_recorder = None
+    if enable_flight_recorder:
+        from .flight_recorder import FlightDataRecorder
+
+        flight_recorder = FlightDataRecorder(capacity=2048)
+        notes["flight_recorder"] = "enabled (2048-frame SHA-256 MCAP ring buffer)"
+
+    transport_adapter = None
+    if transport is not None:
+        t_key = str(transport).strip().lower()
+        if t_key == "canopen":
+            from .canopen_transport import CanopenDrive
+            from .fieldbus_transport import CanopenTransport
+
+            drive = CanopenDrive(node_id=1)
+            drive.apply_statusword(0x27)
+            transport_adapter = CanopenTransport(drive, lambda _frame: None)
+        elif t_key == "ethercat":
+            from .fieldbus_transport import EthercatTransport
+
+            transport_adapter = EthercatTransport(lambda _frame: None, slave_address=1)
+        elif t_key == "ros2":
+            from ..hosts.ros2_adapter import normalize_embodied_action
+
+            transport_adapter = {"protocol": "ros2", "normalizer": normalize_embodied_action}
+        elif t_key == "unitree":
+            from .unitree_safety_bridge import UnitreeRobotSpec
+
+            transport_adapter = UnitreeRobotSpec.for_robot(robot)
+        else:
+            raise ValueError(f"unknown transport {transport!r}; expected canopen/ethercat/ros2/unitree")
+        notes["transport_adapter"] = f"enabled ({t_key})"
+
     # Assume/guarantee composition: refuse to assemble a stack whose
     # contracts do not discharge each other's assumptions.
     book = ContractBook(environment={"sensor_state", "task_plan", "guard_verdicts", "bounded_state_2d"})
@@ -124,6 +301,10 @@ def build_hardened_stack(
         book.register(Contract("reachability", assumptions=frozenset({"bounded_state_2d"}),
                                guarantees=frozenset({"reachability_margin"})))
         gate_assumptions.add("reachability_margin")
+    if conformal_filter is not None:
+        book.register(Contract("conformal_safety", assumptions=frozenset({"bounded_state_2d"}),
+                               guarantees=frozenset({"conformal_margin"})))
+        gate_assumptions.add("conformal_margin")
     book.register(Contract("vla_gate", assumptions=frozenset(gate_assumptions),
                            guarantees=frozenset({"gate_decision"})))
     balance_assumptions = set()
@@ -133,7 +314,16 @@ def build_hardened_stack(
         balance_assumptions.add("zmp_horizon")
     book.register(Contract("balance_cbf", assumptions=frozenset(balance_assumptions),
                            guarantees=frozenset({"safe_zmp"})))
-    book.register(Contract("arbiter", assumptions=frozenset({"gate_decision", "safe_zmp", "guard_verdicts"}),
+    arbiter_assumptions = {"gate_decision", "safe_zmp", "guard_verdicts"}
+    if power_cbf is not None:
+        book.register(Contract("power_cbf", assumptions=frozenset({"gate_decision"}),
+                               guarantees=frozenset({"bus_power_safe"})))
+        arbiter_assumptions.add("bus_power_safe")
+    if rta_simplex is not None:
+        book.register(Contract("rta_simplex", assumptions=frozenset({"sensor_state", "gate_decision"}),
+                               guarantees=frozenset({"simplex_verified"})))
+        arbiter_assumptions.add("simplex_verified")
+    book.register(Contract("arbiter", assumptions=frozenset(arbiter_assumptions),
                            guarantees=frozenset({"arbitrated_action"})))
     book.require_composed()
 
@@ -142,6 +332,11 @@ def build_hardened_stack(
         vla_gate=vla_gate,
         reachability=reachability,
         predictive_reviewer=reviewer,
+        power_cbf=power_cbf,
+        rta_simplex=rta_simplex,
+        conformal_filter=conformal_filter,
+        flight_recorder=flight_recorder,
+        transport_adapter=transport_adapter,
         notes=notes,
         contracts=book.to_dict(),
     )

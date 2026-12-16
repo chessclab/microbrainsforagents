@@ -612,6 +612,36 @@ def _configure_cdll_signatures(lib: ctypes.CDLL) -> ctypes.CDLL:
     except AttributeError:
         pass
 
+    try:
+        lib.aetheris_rt_iso15066_ssm_speed.argtypes = [
+            ctypes.c_double,
+            ctypes.c_double,
+            ctypes.c_double,
+            ctypes.c_double,
+            ctypes.c_double,
+            ctypes.c_double,
+            ctypes.c_double,
+        ]
+        lib.aetheris_rt_iso15066_ssm_speed.restype = ctypes.c_double
+    except AttributeError:
+        pass
+
+    try:
+        lib.aetheris_rt_iso15066_pfl_speed.argtypes = [
+            ctypes.c_double,
+            ctypes.c_double,
+            ctypes.c_double,
+        ]
+        lib.aetheris_rt_iso15066_pfl_speed.restype = ctypes.c_double
+    except AttributeError:
+        pass
+
+    try:
+        lib.aetheris_rt_raised_cosine_blend.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
+        lib.aetheris_rt_raised_cosine_blend.restype = ctypes.c_double
+    except AttributeError:
+        pass
+
     return lib
 
 
@@ -1671,6 +1701,59 @@ class NativeRTGateLib:
                 ctypes.c_double(float(n)),
                 ctypes.c_double(float(eta)),
                 ctypes.c_double(float(v_bus)),
+            )
+        )
+
+    def iso15066_ssm_speed(
+        self,
+        sep_dist_m: float,
+        v_human_mps: float,
+        t_reaction_s: float,
+        t_stop_s: float,
+        a_max_brake_mps2: float,
+        c_intrusion_m: float = 0.0,
+        z_sensor_err_m: float = 0.0,
+    ) -> float:
+        """Invoke ``aetheris_rt_iso15066_ssm_speed`` C-ABI symbol."""
+        if not hasattr(self._lib, "aetheris_rt_iso15066_ssm_speed"):
+            raise AttributeError("cdylib missing aetheris_rt_iso15066_ssm_speed; rebuild release cdylib")
+        return float(
+            self._lib.aetheris_rt_iso15066_ssm_speed(
+                ctypes.c_double(float(sep_dist_m)),
+                ctypes.c_double(float(v_human_mps)),
+                ctypes.c_double(float(t_reaction_s)),
+                ctypes.c_double(float(t_stop_s)),
+                ctypes.c_double(float(a_max_brake_mps2)),
+                ctypes.c_double(float(c_intrusion_m)),
+                ctypes.c_double(float(z_sensor_err_m)),
+            )
+        )
+
+    def iso15066_pfl_speed(
+        self,
+        robot_eff_mass_kg: float,
+        human_eff_mass_kg: float,
+        max_energy_j: float,
+    ) -> float:
+        """Invoke ``aetheris_rt_iso15066_pfl_speed`` C-ABI symbol."""
+        if not hasattr(self._lib, "aetheris_rt_iso15066_pfl_speed"):
+            raise AttributeError("cdylib missing aetheris_rt_iso15066_pfl_speed; rebuild release cdylib")
+        return float(
+            self._lib.aetheris_rt_iso15066_pfl_speed(
+                ctypes.c_double(float(robot_eff_mass_kg)),
+                ctypes.c_double(float(human_eff_mass_kg)),
+                ctypes.c_double(float(max_energy_j)),
+            )
+        )
+
+    def raised_cosine_blend(self, step: int, total_steps: int) -> float:
+        """Invoke ``aetheris_rt_raised_cosine_blend`` C-ABI symbol."""
+        if not hasattr(self._lib, "aetheris_rt_raised_cosine_blend"):
+            raise AttributeError("cdylib missing aetheris_rt_raised_cosine_blend; rebuild release cdylib")
+        return float(
+            self._lib.aetheris_rt_raised_cosine_blend(
+                ctypes.c_uint32(max(0, int(step))),
+                ctypes.c_uint32(max(0, int(total_steps))),
             )
         )
 

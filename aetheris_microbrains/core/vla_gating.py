@@ -651,6 +651,295 @@ class VLActionGate:
             "receipts": receipts,
         }
 
+    def verify_action_chunk(
+        self,
+        x0: Sequence[float],
+        action_chunk: Sequence[Sequence[float]],
+        *,
+        dt: float = 0.02,
+        inference_latency_s: float = 0.0,
+        prev_action: Optional[Sequence[float]] = None,
+        chunk_variance: Optional[Sequence[float]] = None,
+        dynamics: Optional[Any] = None,
+        backup_controller: Optional[Any] = None,
+        verifier: Optional[ActionChunkVerifier] = None,
+    ) -> Dict[str, Any]:
+        """Verify, latency-compensate, smooth, and CBF-project an incoming VLA action chunk."""
+        chk = verifier or ActionChunkVerifier()
+        eff_dyn = dynamics if dynamics is not None else getattr(self.safety, "dynamics", None)
+        return chk.verify_chunk(
+            x0,
+            action_chunk,
+            dt=dt,
+            inference_latency_s=inference_latency_s,
+            prev_action=prev_action,
+            chunk_variance=chunk_variance,
+            dynamics=eff_dyn,
+            safety_filter=self.safety,
+            backup_controller=backup_controller,
+        )
+
+
+class ActionChunkVerifier:
+    """Latency-compensated, continuity-checked, variance-scaled verifier for chunked VLAs."""
+
+    def __init__(
+        self,
+        *,
+        max_step_delta: float = 0.5,
+        max_accel_delta: float = 1.0,
+        crossfade_steps: int = 4,
+        variance_scale_threshold: float = 0.25,
+        max_variance_abort: float = 1.0,
+    ) -> None:
+        if not (math.isfinite(max_step_delta) and max_step_delta > 0.0):
+            raise ValueError("max_step_delta must be finite and positive")
+        if not (math.isfinite(max_accel_delta) and max_accel_delta > 0.0):
+            raise ValueError("max_accel_delta must be finite and positive")
+        if int(crossfade_steps) < 0:
+            raise ValueError("crossfade_steps must be >= 0")
+        if not (math.isfinite(variance_scale_threshold) and variance_scale_threshold >= 0.0):
+            raise ValueError("variance_scale_threshold must be finite and non-negative")
+        if not (math.isfinite(max_variance_abort) and max_variance_abort >= variance_scale_threshold):
+            raise ValueError("max_variance_abort must be >= variance_scale_threshold")
+        self.max_step_delta = float(max_step_delta)
+        self.max_accel_delta = float(max_accel_delta)
+        self.crossfade_steps = int(crossfade_steps)
+        self.variance_scale_threshold = float(variance_scale_threshold)
+        self.max_variance_abort = float(max_variance_abort)
+
+    def verify_chunk(
+        self,
+        x0: Sequence[float],
+        action_chunk: Sequence[Sequence[float]],
+        *,
+        dt: float = 0.02,
+        inference_latency_s: float = 0.0,
+        prev_action: Optional[Sequence[float]] = None,
+        chunk_variance: Optional[Sequence[float]] = None,
+        dynamics: Optional[Any] = None,
+        safety_filter: Optional[Any] = None,
+        backup_controller: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        dt_val = float(dt)
+        lat_val = float(inference_latency_s)
+        if not (math.isfinite(dt_val) and dt_val > 0.0 and math.isfinite(lat_val) and lat_val >= 0.0):
+            raise ValueError("dt must be positive and inference_latency_s non-negative")
+
+        x_init = np.asarray(x0, dtype=np.float64).flatten()
+        if x_init.size == 0 or not np.all(np.isfinite(x_init)):
+            return {
+                "verified_safe": False,
+                "aborted": True,
+                "reason": "nonfinite_state",
+                "compensated_x0": [],
+                "speed_scale": 0.0,
+                "clamped_steps": 0,
+                "crossfade_applied": False,
+                "verified_chunk": [],
+                "fallback_engaged": False,
+                "fallback_action": None,
+            }
+
+        raw_chunk = [np.asarray(step, dtype=np.float64).flatten() for step in action_chunk]
+        if not raw_chunk or any(s.size == 0 or s.shape != raw_chunk[0].shape or not np.all(np.isfinite(s)) for s in raw_chunk):
+            return {
+                "verified_safe": False,
+                "aborted": True,
+                "reason": "invalid_or_nonfinite_action_chunk",
+                "compensated_x0": [float(v) for v in x_init],
+                "speed_scale": 0.0,
+                "clamped_steps": 0,
+                "crossfade_applied": False,
+                "verified_chunk": [],
+                "fallback_engaged": False,
+                "fallback_action": None,
+            }
+
+        dim = raw_chunk[0].shape[0]
+        if prev_action is not None:
+            u_prev = np.asarray(prev_action, dtype=np.float64).flatten()
+            if u_prev.shape != (dim,) or not np.all(np.isfinite(u_prev)):
+                return {
+                    "verified_safe": False,
+                    "aborted": True,
+                    "reason": "invalid_prev_action",
+                    "compensated_x0": [float(v) for v in x_init],
+                    "speed_scale": 0.0,
+                    "clamped_steps": 0,
+                    "crossfade_applied": False,
+                    "verified_chunk": [],
+                    "fallback_engaged": False,
+                    "fallback_action": None,
+                }
+        else:
+            u_prev = np.zeros(dim, dtype=np.float64)
+
+        # 1. Latency compensation: forward-integrate state over VLA inference delay.
+        x_exec = x_init.copy()
+        if lat_val > 0.0 and dynamics is not None:
+            n_sub = max(1, int(math.ceil(lat_val / dt_val)))
+            sub_dt = lat_val / float(n_sub)
+            for _ in range(n_sub):
+                xdot = np.asarray(dynamics.f(x_exec), dtype=np.float64).flatten() + np.asarray(
+                    dynamics.g(x_exec), dtype=np.float64
+                ) @ u_prev
+                x_exec = x_exec + sub_dt * xdot
+            if not np.all(np.isfinite(x_exec)):
+                return {
+                    "verified_safe": False,
+                    "aborted": True,
+                    "reason": "latency_compensation_nonfinite",
+                    "compensated_x0": [],
+                    "speed_scale": 0.0,
+                    "clamped_steps": 0,
+                    "crossfade_applied": False,
+                    "verified_chunk": [],
+                    "fallback_engaged": False,
+                    "fallback_action": None,
+                }
+
+        # 2. Uncertainty-aware speed scaling / OOD variance abort.
+        speed_scale = 1.0
+        if chunk_variance is not None:
+            var_arr = np.asarray(chunk_variance, dtype=np.float64).flatten()
+            if var_arr.size == 0 or not np.all(np.isfinite(var_arr)) or np.any(var_arr < 0.0):
+                return {
+                    "verified_safe": False,
+                    "aborted": True,
+                    "reason": "nonfinite_chunk_variance",
+                    "compensated_x0": [float(v) for v in x_exec],
+                    "speed_scale": 0.0,
+                    "clamped_steps": 0,
+                    "crossfade_applied": False,
+                    "verified_chunk": [],
+                    "fallback_engaged": False,
+                    "fallback_action": None,
+                }
+            max_var = float(np.max(var_arr))
+            if max_var > self.max_variance_abort:
+                fb_act = None
+                fb_ok = False
+                if backup_controller is not None and hasattr(backup_controller, "compute_safe_action"):
+                    try:
+                        bk = np.asarray(backup_controller.compute_safe_action(x_exec), dtype=np.float64).flatten()
+                        if np.all(np.isfinite(bk)):
+                            fb_act = [float(v) for v in bk]
+                            fb_ok = True
+                    except Exception:
+                        fb_ok = False
+                return {
+                    "verified_safe": False,
+                    "aborted": True,
+                    "reason": "vla_variance_abort",
+                    "compensated_x0": [float(v) for v in x_exec],
+                    "speed_scale": 0.0,
+                    "clamped_steps": 0,
+                    "crossfade_applied": False,
+                    "verified_chunk": [],
+                    "fallback_engaged": fb_ok,
+                    "fallback_action": fb_act,
+                }
+            if max_var > self.variance_scale_threshold and self.max_variance_abort > self.variance_scale_threshold:
+                ratio = (max_var - self.variance_scale_threshold) / (
+                    self.max_variance_abort - self.variance_scale_threshold
+                )
+                speed_scale = max(0.25, min(1.0, 1.0 - 0.75 * ratio))
+
+        anchor = u_prev if prev_action is not None else np.zeros(dim, dtype=np.float64)
+        scaled_chunk = [anchor + speed_scale * (u_k - anchor) for u_k in raw_chunk]
+
+        # 3. Chunk-boundary raised-cosine crossfade.
+        crossfade_applied = False
+        if prev_action is not None and self.crossfade_steps > 0:
+            n_blend = min(self.crossfade_steps, len(scaled_chunk))
+            for k in range(n_blend):
+                w = 0.5 * (1.0 - math.cos(math.pi * (k + 1) / float(n_blend + 1)))
+                scaled_chunk[k] = (1.0 - w) * u_prev + w * scaled_chunk[k]
+            crossfade_applied = n_blend > 0
+
+        # 4. Kinematic continuity: velocity (first-diff) and accel/jerk (second-diff) clamping.
+        clamped_steps = 0
+        cont_chunk: List[np.ndarray] = []
+        prev_u = u_prev if prev_action is not None else scaled_chunk[0]
+        prev_du = np.zeros(dim, dtype=np.float64)
+        for k, u_k in enumerate(scaled_chunk):
+            if k == 0 and prev_action is None:
+                cont_chunk.append(u_k.copy())
+                prev_u = u_k
+                continue
+            du = u_k - prev_u
+            du_norm = float(np.linalg.norm(du))
+            clamped = False
+            if du_norm > self.max_step_delta:
+                du = du * (self.max_step_delta / du_norm)
+                clamped = True
+            if k > 0 or prev_action is not None:
+                ddu = du - prev_du
+                ddu_norm = float(np.linalg.norm(ddu))
+                if ddu_norm > self.max_accel_delta:
+                    du = prev_du + ddu * (self.max_accel_delta / ddu_norm)
+                    clamped = True
+            u_next = prev_u + du
+            if clamped:
+                clamped_steps += 1
+            cont_chunk.append(u_next)
+            prev_du = u_next - prev_u
+            prev_u = u_next
+
+        # 5. Optional per-step CBF safety projection over latency-compensated trajectory.
+        verified_chunk: List[List[float]] = []
+        x_curr = x_exec.copy()
+        dyn = dynamics if dynamics is not None else getattr(safety_filter, "dynamics", None)
+        if safety_filter is not None:
+            for u_k in cont_chunk:
+                res = safety_filter.filter(x_curr, u_k)
+                if not res.get("verified_safe"):
+                    fb_act = None
+                    fb_ok = False
+                    if backup_controller is not None and hasattr(backup_controller, "compute_safe_action"):
+                        try:
+                            bk = np.asarray(backup_controller.compute_safe_action(x_curr), dtype=np.float64).flatten()
+                            if np.all(np.isfinite(bk)):
+                                fb_act = [float(v) for v in bk]
+                                fb_ok = True
+                        except Exception:
+                            fb_ok = False
+                    return {
+                        "verified_safe": False,
+                        "aborted": True,
+                        "reason": str(res.get("status") or "cbf_chunk_infeasible"),
+                        "compensated_x0": [float(v) for v in x_exec],
+                        "speed_scale": speed_scale,
+                        "clamped_steps": clamped_steps,
+                        "crossfade_applied": crossfade_applied,
+                        "verified_chunk": verified_chunk,
+                        "fallback_engaged": fb_ok,
+                        "fallback_action": fb_act,
+                    }
+                u_safe = np.asarray(res["u_filtered"], dtype=np.float64).flatten()
+                verified_chunk.append([float(v) for v in u_safe])
+                if dyn is not None:
+                    xdot = np.asarray(dyn.f(x_curr), dtype=np.float64).flatten() + np.asarray(
+                        dyn.g(x_curr), dtype=np.float64
+                    ) @ u_safe
+                    x_curr = x_curr + dt_val * xdot
+        else:
+            verified_chunk = [[float(v) for v in u_k] for u_k in cont_chunk]
+
+        return {
+            "verified_safe": True,
+            "aborted": False,
+            "reason": "verified",
+            "compensated_x0": [float(v) for v in x_exec],
+            "speed_scale": speed_scale,
+            "clamped_steps": clamped_steps,
+            "crossfade_applied": crossfade_applied,
+            "verified_chunk": verified_chunk,
+            "fallback_engaged": False,
+            "fallback_action": None,
+        }
+
 
 def lse_barrier_gradient(
     x: Sequence[float],

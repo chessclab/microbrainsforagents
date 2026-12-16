@@ -813,6 +813,44 @@ pub extern "C" fn aetheris_rt_cbf_watchdog_scale(age_ms: f64, ttl_ms: f64, ramp_
     rt_cbf::watchdog_authority_scale(age_ms, ttl_ms, ramp_ms)
 }
 
+/// Zero-heap C-ABI ISO/TS 15066 Speed & Separation Monitoring max safe speed (m/s).
+#[no_mangle]
+pub extern "C" fn aetheris_rt_iso15066_ssm_speed(
+    sep_dist_m: f64,
+    v_human_mps: f64,
+    t_reaction_s: f64,
+    t_stop_s: f64,
+    a_max_brake_mps2: f64,
+    c_intrusion_m: f64,
+    z_sensor_err_m: f64,
+) -> f64 {
+    aetheris_rt_core::iso15066::ssm_max_safe_speed(
+        sep_dist_m,
+        v_human_mps,
+        t_reaction_s,
+        t_stop_s,
+        a_max_brake_mps2,
+        c_intrusion_m,
+        z_sensor_err_m,
+    )
+}
+
+/// Zero-heap C-ABI ISO/TS 15066 Power & Force Limiting max relative impact speed (m/s).
+#[no_mangle]
+pub extern "C" fn aetheris_rt_iso15066_pfl_speed(
+    robot_eff_mass_kg: f64,
+    human_eff_mass_kg: f64,
+    max_energy_j: f64,
+) -> f64 {
+    aetheris_rt_core::iso15066::pfl_max_impact_speed(robot_eff_mass_kg, human_eff_mass_kg, max_energy_j)
+}
+
+/// Zero-heap C-ABI raised-cosine mode crossfade weight in `[0.0, 1.0]`.
+#[no_mangle]
+pub extern "C" fn aetheris_rt_raised_cosine_blend(step: u32, total_steps: u32) -> f64 {
+    aetheris_rt_core::mode_crossfade::crossfade_blend_alpha(step, total_steps)
+}
+
 /// C-ABI zero-alloc Motor-PD CBF clamp for Unitree / RL position-target controllers.
 ///
 /// # Safety

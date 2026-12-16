@@ -1,0 +1,22 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>aetheris_safety_controller</name>
+  <version>0.9.5</version>
+  <description>Zero-heap ros2_control ChainableControllerInterface wrapping Aetheris #![no_std] Rust safety primitives (watchdog, ISO/TS 15066 SSM clamp, raised-cosine mode crossfade).</description>
+  <maintainer email="drtikov@gmail.com">Dmitry Tikov</maintainer>
+  <license>Apache-2.0</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <depend>controller_interface</depend>
+  <depend>hardware_interface</depend>
+  <depend>pluginlib</depend>
+  <depend>rclcpp</depend>
+  <depend>rclcpp_lifecycle</depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+    <controller_interface plugin="${prefix}/aetheris_safety_controller_plugins.xml"/>
+  </export>
+</package>

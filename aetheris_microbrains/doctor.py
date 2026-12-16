@@ -525,6 +525,71 @@ def check_realtime_readiness() -> Dict[str, Any]:
     }
 
 
+def run_realtime_jitter_benchmark(iterations: int = 200, period_ms: float = 1.0) -> Dict[str, Any]:
+    """Measure cyclic sleep wakeup jitter and pure-stdlib safety-filter WCET in microseconds."""
+    from .core.flight_recorder import FlightDataRecorder
+
+    n_iters = max(5, int(iterations))
+    period_s = max(0.0001, float(period_ms) / 1000.0)
+    period_ns = int(period_s * 1_000_000_000)
+    rec = FlightDataRecorder(capacity=max(64, n_iters))
+
+    exec_us: List[float] = []
+    jitter_us: List[float] = []
+
+    next_wake = time.perf_counter_ns() + period_ns
+    for idx in range(n_iters):
+        t0 = time.perf_counter_ns()
+        # Deterministic ISO/TS 15066 SSM speed margin + flight frame hash
+        sep = 1.8
+        vh = 1.6
+        t_r = 0.05
+        t_s = 0.15
+        a_max = 5.0
+        margin = sep - vh * (t_r + t_s)
+        atr = a_max * t_r
+        v_safe = max(0.0, (atr * atr + 2.0 * a_max * margin) ** 0.5 - atr) if margin > 0.0 else 0.0
+        rec.record(
+            tick=idx + 1,
+            timestamp_ns=t0,
+            state={"sep_m": sep},
+            u_nominal={"v": 1.0},
+            u_filtered={"v": min(1.0, v_safe)},
+            min_barrier_slack=margin,
+            aci_q_hat=0.0,
+            token_id=None,
+            status="rt_bench",
+        )
+        t1 = time.perf_counter_ns()
+        exec_us.append((t1 - t0) / 1000.0)
+
+        sleep_ns = next_wake - time.perf_counter_ns()
+        if sleep_ns > 0:
+            time.sleep(sleep_ns / 1_000_000_000.0)
+        woke = time.perf_counter_ns()
+        jitter_us.append(abs(woke - next_wake) / 1000.0)
+        next_wake = woke + period_ns
+
+    def _pct(sorted_vals: List[float], p: float) -> float:
+        idx_p = min(len(sorted_vals) - 1, max(0, int((len(sorted_vals) - 1) * p)))
+        return round(sorted_vals[idx_p], 3)
+
+    s_exec = sorted(exec_us)
+    s_jit = sorted(jitter_us)
+    return {
+        "iterations": n_iters,
+        "period_ms": float(period_ms),
+        "exec_p50_us": _pct(s_exec, 0.50),
+        "exec_p95_us": _pct(s_exec, 0.95),
+        "exec_p99_us": _pct(s_exec, 0.99),
+        "exec_wcet_us": round(s_exec[-1], 3),
+        "jitter_p50_us": _pct(s_jit, 0.50),
+        "jitter_p95_us": _pct(s_jit, 0.95),
+        "jitter_p99_us": _pct(s_jit, 0.99),
+        "jitter_max_us": round(s_jit[-1], 3),
+    }
+
+
 def run_doctor(
     project_dir: Optional[Path] = None,
     policy_path: Optional[str] = None,
@@ -703,6 +768,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--compliance", action="store_true", help="Print the ISO 10218 / IEC 62443 evidence gap analysis (not a certification)")
     parser.add_argument("--stop-cert", default=None, metavar="FILE", help="Verify a sealed T0/T1/T2 stop-latency certificate JSON")
     parser.add_argument("--rt", action="store_true", help="Inspect real-time host readiness (PREEMPT_RT, CPU isolation, mlockall)")
+    parser.add_argument("--bench", action="store_true", help="With --rt, run cyclic jitter & safety-filter WCET benchmark")
+    parser.add_argument("--bench-iters", type=int, default=100, help="Iterations for --rt --bench (default: 100)")
     parser.add_argument("--probe-host", default=None, metavar="HOST", help="Run canary probes verifying host adapter enforcement contract")
     parser.add_argument("--policy-diff", nargs=2, default=None, metavar=("OLD", "NEW"), help="Simulate decision flips between OLD and NEW policy JSON files")
     parser.add_argument("--journal", default=None, help="Decision journal JSONL path used by --policy-diff")
@@ -741,12 +808,21 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.rt:
         rep = check_realtime_readiness()
+        if args.bench:
+            rep["benchmark"] = run_realtime_jitter_benchmark(iterations=max(5, int(args.bench_iters)), period_ms=1.0)
         if args.json:
             print(json.dumps(rep, indent=2))
         else:
             status = "ok" if rep.get("rt_ready") else ("n/a" if not rep.get("applicable") else "warn")
+            bench_txt = ""
+            if "benchmark" in rep:
+                b = rep["benchmark"]
+                bench_txt = (
+                    f" exec_p99_us={b['exec_p99_us']} exec_wcet_us={b['exec_wcet_us']} "
+                    f"jitter_p99_us={b['jitter_p99_us']}"
+                )
             print(f"[{status}] realtime_ready={rep.get('rt_ready')} platform={rep.get('platform')} "
-                  f"reason={rep.get('reason') or '-'} checks={json.dumps(rep.get('checks', {}), sort_keys=True)}")
+                  f"reason={rep.get('reason') or '-'} checks={json.dumps(rep.get('checks', {}), sort_keys=True)}{bench_txt}")
         if not rep.get("applicable"):
             return 0
         return 0 if rep.get("rt_ready") else 1

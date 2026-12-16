@@ -1258,6 +1258,18 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_ebpf.add_argument("--c-header", action="store_true", help="Emit C header (`AETHERIS_BPF_POLICY_H`) instead of JSON map spec")
     p_ebpf.add_argument("--output", default=None, help="Write output to this path instead of stdout")
 
+    p_mcap = sub.add_parser("replay-mcap", help="Verify MCAP v0 hash chain and audit counterfactual slack/effort limits")
+    p_mcap.add_argument("mcap_path", help="Path to MCAP v0 flight telemetry log")
+    p_mcap.add_argument("--slack-threshold", type=float, default=0.05, help="Near-miss barrier slack threshold (default: 0.05)")
+    p_mcap.add_argument("--max-effort", type=float, default=None, help="Optional counterfactual max effort limit")
+    p_mcap.add_argument("--json", action="store_true", help="Emit replay report as JSON")
+
+    p_fleet = sub.add_parser("fleet-gate", help="Run reciprocal fleet separation CBF and Zenoh/RMF plan check")
+    p_fleet.add_argument("--scenario-file", default=None, help="Optional JSON scenario file describing robots and tasks")
+    p_fleet.add_argument("--min-separation", type=float, default=0.5, help="Minimum inter-robot separation in meters")
+    p_fleet.add_argument("--zenoh-prefix", default="aetheris/fleet", help="Zenoh topic prefix")
+    p_fleet.add_argument("--json", action="store_true", help="Emit fleet coordination report as JSON")
+
     for passthrough in ("audit", "doctor", "mcp-proxy", "meta-proxy", "pr-gate"):
         sub.add_parser(passthrough, add_help=False, help=f"Forward arguments to {passthrough}")
 
@@ -1349,6 +1361,85 @@ def main(argv: Optional[List[str]] = None) -> int:
                 f"numpy_violations={rep['numpy_violations']}"
             )
         return 0 if rep["ok"] else 1
+
+    if known.command == "replay-mcap":
+        from .core.flight_recorder import replay_mcap_flight_log
+
+        limits = {"max_effort": float(known.max_effort)} if known.max_effort is not None else None
+        rep = replay_mcap_flight_log(
+            known.mcap_path,
+            slack_warning_threshold=float(known.slack_threshold),
+            hard_limits=limits,
+        )
+        if known.json:
+            print(json.dumps(rep, indent=2))
+        else:
+            print(
+                f"mcap_verified={rep['verified']} frames={rep['frame_count']} "
+                f"near_misses={rep['near_miss_count']} min_slack={rep['min_observed_slack']} "
+                f"violations={len(rep['hard_limit_violations'])} reason={rep['reason']}"
+            )
+        return 0 if (rep["verified"] and rep.get("policy_passed", True)) else 1
+
+    if known.command == "fleet-gate":
+        from .hosts.fleet_coordinator import FleetCoordinator, FleetRobot
+        from .hosts.rmf_fleet_adapter import FleetTask
+
+        try:
+            if known.scenario_file:
+                sc = json.loads(Path(known.scenario_file).read_text(encoding="utf-8"))
+                if not isinstance(sc, dict):
+                    raise ValueError("scenario file root must be a JSON object")
+                robots = [
+                    FleetRobot(
+                        str(r["name"]),
+                        (float(r["pos"][0]), float(r["pos"][1])),
+                        capabilities=set(r.get("capabilities") or ()),
+                    )
+                    for r in (sc.get("robots") or ())
+                ]
+                tasks = [
+                    FleetTask(
+                        str(t["id"]),
+                        (float(t["start"][0]), float(t["start"][1])),
+                        (float(t["goal"][0]), float(t["goal"][1])),
+                        required_capabilities=set(t.get("required_capabilities") or ()),
+                    )
+                    for t in (sc.get("tasks") or ())
+                ]
+            else:
+                robots = [
+                    FleetRobot("r1", (0.0, 0.0), capabilities={"transport"}),
+                    FleetRobot("r2", (1.2, 0.0), capabilities={"transport"}),
+                ]
+                tasks = [FleetTask("t1", (0.2, 0.0), (2.0, 0.0), required_capabilities={"transport"})]
+            coord = FleetCoordinator(
+                robots,
+                min_separation=float(known.min_separation),
+                zenoh_prefix=str(known.zenoh_prefix),
+            )
+            plan = coord.plan(tasks, topics=["odom", "cmd_vel"])
+            controls = {
+                r.name: coord.control(r.name, [0.5, 0.0], velocity=[0.0, 0.0]).to_dict()
+                for r in robots
+            }
+            out = {
+                "ok": True,
+                "min_separation_m": float(known.min_separation),
+                "plan": plan.to_dict(),
+                "controls": controls,
+            }
+        except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+            print(f"ERROR: fleet-gate failed: {exc}", file=sys.stderr)
+            return 1
+        if known.json:
+            print(json.dumps(out, indent=2, default=str))
+        else:
+            print(
+                f"fleet_ok=True robots={len(robots)} assignments={out['plan']['assignments']} "
+                f"routes={len(out['plan']['routes'])}"
+            )
+        return 0
 
     if known.command == "robo-cert":
         from .core.robotics_intelligence_layer import run_robo_cert
