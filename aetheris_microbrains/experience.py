@@ -37,6 +37,8 @@ def database(workspace, *, timeout=5.0):
                 event TEXT PRIMARY KEY, ts REAL, session TEXT, revision TEXT,
                 architecture TEXT, prediction TEXT, reason TEXT, baseline TEXT,
                 latency REAL, truth TEXT)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS shadow_reviews(
+                event TEXT PRIMARY KEY, reviewed_at REAL NOT NULL)""")
             yield db
     finally:
         db.close()
@@ -195,6 +197,10 @@ def prune(workspace, older_than):
         raise ValueError("Retention must be positive")
     with database(workspace) as db:
         return {
+            "shadow_reviews_removed": db.execute(
+                "DELETE FROM shadow_reviews WHERE event IN (SELECT event FROM shadow_observations WHERE ts<?)",
+                (time.time() - seconds,),
+            ).rowcount,
             "shadow_removed": db.execute(
                 "DELETE FROM shadow_observations WHERE ts<?", (time.time() - seconds,)
             ).rowcount,

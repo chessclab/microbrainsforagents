@@ -162,6 +162,8 @@ LAB_RESEARCH_MODULES: Tuple[str, ...] = (
     "text_lab",
     "r30",
     "r30_shadow",
+    "r31",
+    "r31_stats",
     "fleet_cli",
     "model_registry",
     "sdk",

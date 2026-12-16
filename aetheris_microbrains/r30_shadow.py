@@ -7,7 +7,7 @@ import uuid
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from . import experience, model_registry, r30
+from . import experience, model_registry, r30, r31_stats
 from .core.runtime_paths import get_state_dir
 
 DOMAIN = "error_diagnosis"
@@ -26,6 +26,24 @@ def marker(workspace):
     return get_state_dir() / "r30" / (r30.digest(root) + ".json")
 
 
+def load_snapshot(path):
+    model = json.loads(path.read_bytes())
+    trial = model.pop("trial", None)
+    revision = model.pop("revision")
+    if revision != r30.VERSION + "-" + r30.digest(model)[:20]:
+        raise ValueError("Invalid shadow revision")
+    if trial is not None:
+        if not isinstance(trial, dict):
+            raise ValueError("Invalid shadow review window")
+        checksum = trial.pop("digest", None)
+        if checksum != r30.digest([revision, trial]):
+            raise ValueError("Invalid shadow review window")
+        if trial["end"] != trial["start"] + r31_stats.WINDOW:
+            raise ValueError("Invalid shadow review duration")
+    model["revision"] = revision
+    return model, trial
+
+
 def start(workspace):
     if not Path(workspace).is_dir():
         raise ValueError("Expected a workspace directory")
@@ -35,6 +53,19 @@ def start(workspace):
     if report["architectures"][report["selected"]]["selection"]["utility"] <= 0:
         raise ValueError("No candidate beat abstaining on the selection split")
     target = marker(workspace)
+    if target.is_file():
+        previous, trial = load_snapshot(target)
+        if (
+            trial
+            and previous["revision"] == model["revision"]
+            and trial["reference"] == r30.digest(BASELINE)
+        ):
+            return status(workspace)
+    opened = time.time()
+    model["trial"] = dict(
+        start=opened, end=opened + r31_stats.WINDOW, reference=r30.digest(BASELINE)
+    )
+    model["trial"]["digest"] = r30.digest([model["revision"], model["trial"]])
     target.parent.mkdir(parents=True, exist_ok=True)
     temp = target.with_suffix("." + uuid.uuid4().hex)
     try:
@@ -49,8 +80,9 @@ def status(workspace):
     path = marker(workspace)
     if not path.is_file():
         return dict(enabled=False)
-    model = json.loads(path.read_bytes())
+    model, trial = load_snapshot(path)
     return dict(
+        trial=trial,
         enabled=not model_registry.retired(NAME)
         and model["revision"].startswith(r30.VERSION + "-"),
         architecture=model["architecture"],
@@ -103,11 +135,11 @@ def observe(payload, *, failure=False):
 
         baseline = BASELINE.get(OutcomeClassifier.classify({"stderr": text})["category"])
         start_ns = time.perf_counter_ns()
-        model = json.loads(path.read_bytes())
-        revision = model.pop("revision")
-        if revision != r30.VERSION + "-" + r30.digest(model)[:20]:
+        model, trial = load_snapshot(path)
+        revision = model["revision"]
+        if trial and trial["reference"] != r30.digest(BASELINE):
             return
-        prediction = r30.decide(r30.rank(model, text), model["threshold"])
+        prediction = r30.infer(model, text)
         elapsed = (time.perf_counter_ns() - start_ns) / 1e6
         sid = str(payload.get("session_id") or payload.get("sessionId") or "")
         call = payload.get("tool_use_id") or payload.get("call_id") or payload.get("tool_call_id")
@@ -147,6 +179,7 @@ def confirm(workspace, event, label):
         )
         if updated.rowcount != 1:
             raise ValueError("Unknown or previously reviewed event")
+        db.execute("INSERT INTO shadow_reviews VALUES(?,?)", (event, time.time()))
         pred, rev, ms, ts = db.execute(
             "SELECT prediction,revision,latency,ts FROM shadow_observations WHERE event=?", (event,)
         ).fetchone()
@@ -214,10 +247,39 @@ def report(workspace, since="30d", pending=False):
     return dict(observed=len(rows), pending=sum(r[6] is None for r in rows), revisions=summaries)
 
 
+def field_review(workspace, active=None):
+    active = active or status(workspace)
+    trial = active.get("trial")
+    if not trial or not active["enabled"] or trial["reference"] != r30.digest(BASELINE):
+        return dict(
+            status="UNVERIFIED",
+            insufficient_for_promotion=True,
+            failed_checks=["no_matching_trial"],
+        )
+    now = time.time()
+    end = min(now, trial["end"])
+    with experience.database(workspace) as db:
+        records = db.execute(
+            """SELECT session,prediction,baseline,truth,reviewed_at
+            FROM shadow_observations LEFT JOIN shadow_reviews USING(event)
+            WHERE revision=? AND ts>=? AND ts<? ORDER BY event""",
+            (active["revision"], trial["start"], end),
+        ).fetchall()
+    rows = [row[:4] for row in records if row[3] and row[4] and row[4] < end]
+    return dict(
+        r31_stats.gate(rows, now >= trial["end"]),
+        window=trial,
+        observations=len(records),
+        reviewed=len(rows),
+        review_fraction=len(rows) / len(records) if records else None,
+    )
+
+
 def scorecard(workspace):
     """Legacy predictions cannot acquire the evaluation status of a new architecture."""
     reverse = {v: k for k, v in r30.DOMAINS.items()}
     active = status(workspace)
+    field = field_review(workspace, active)
     evidence = report(workspace)["revisions"]
     current = next((r for r in evidence if r["revision"] == active.get("revision")), None)
     reviews = {(r["model"], r["revision"]) for r in experience.retirement_reviews(workspace)}
@@ -240,25 +302,15 @@ def scorecard(workspace):
                 retired=model_registry.retired(name),
             )
         )
-    candidate = None
+    candidate = dict(active, **field)
     if current and active["enabled"]:
-        m = current["model"]
-        verified = (
-            current["sessions"] >= 5
-            and m["supported"] >= 100
-            and m["samples"] - m["supported"] >= 30
-            and m["risk"] is not None
-            and m["risk"] <= 0.1
-            and m["accuracy"] >= 0.7
-            and m["false_answer_rate"] <= 0.05
-            and m["utility"] > current["heuristic_baseline"]["utility"]
-        )
-        candidate = dict(current, status="VERIFIED" if verified else "UNVERIFIED")
+        m = field.get("metrics", current["model"])
+        candidate["rolling_report"] = current
         if m["supported"] >= 30 and (m["accuracy"] < 0.4 or m["missed"] > 0.8 * m["supported"]):
             candidate["status"] = "RETIRE_CANDIDATE"
     return dict(
         bundled=result,
         counts=dict(Counter(row["status"] for row in result)),
-        diagnostic_shadow=candidate or dict(active, status="UNVERIFIED"),
+        diagnostic_shadow=candidate,
         automatic_retirement=False,
     )

@@ -69,14 +69,36 @@ def features(text):
     return result
 
 
+class SplitGuard:
+    def __init__(self):
+        self.seen = set()
+        self.signatures = []
+
+    def check(self, text, part, location):
+        norm = tuple(re.sub(r"\d+", "#", w) for w in words(text))
+        if not norm or norm in self.seen:
+            raise ValueError(f"Empty or repeated input at {location}")
+        self.seen.add(norm)
+        line = " ".join(norm)
+        grams = {line[j : j + 3] for j in range(len(line) - 2)}
+        for previous, other in self.signatures:
+            if previous == part or not grams:
+                continue
+            # Jaccard >= 0.8, with a cheap size bound.
+            if 5 * min(len(grams), len(other)) < 4 * max(len(grams), len(other)):
+                continue
+            if 9 * len(grams & other) >= 4 * (len(grams) + len(other)):
+                raise ValueError(f"Near duplicate across splits at {location}")
+        self.signatures.append((part, grams))
+
+
 def dataset(path=DATA):
     """Each position represents one bilingual family. Keep both sides together."""
     raw = json.loads(Path(path).read_text(encoding="utf8"))
     if not isinstance(raw, dict) or set(raw) != set(DOMAINS):
         raise ValueError("Expected the three R30 domains")
     result = {}
-    seen = set()
-    signatures = []
+    guard = SplitGuard()
     for domain, groups in raw.items():
         if not isinstance(groups, dict) or not set(NEGATIVE) <= groups.keys() or len(groups) < 4:
             raise ValueError("Missing supported or rejection classes")
@@ -90,23 +112,7 @@ def dataset(path=DATA):
                 if not isinstance(pair, str) or pair.count("|") != 1:
                     raise ValueError("Each family must contain English|Russian")
                 for lang, text in zip(("en", "ru"), pair.split("|")):
-                    norm = tuple(re.sub(r"\d+", "#", w) for w in words(text))
-                    if not norm or norm in seen:
-                        raise ValueError(f"Empty or repeated input at {domain}/{label}/{i}/{lang}")
-                    seen.add(norm)
-                    line = " ".join(norm)
-                    grams = {line[j : j + 3] for j in range(len(line) - 2)}
-                    for previous, other in signatures:
-                        if previous == part or not grams:
-                            continue
-                        # Jaccard >= 0.8, with a cheap size bound.
-                        if 5 * min(len(grams), len(other)) < 4 * max(len(grams), len(other)):
-                            continue
-                        if 9 * len(grams & other) >= 4 * (len(grams) + len(other)):
-                            raise ValueError(
-                                f"Near duplicate across splits at {domain}/{label}/{i}/{lang}"
-                            )
-                    signatures.append((part, grams))
+                    guard.check(text, part, f"{domain}/{label}/{i}/{lang}")
                     parts[part].append((text, label, lang))
         result[domain] = dict(parts)
     return result
@@ -205,7 +211,7 @@ def fit(rows, arch):
     return model
 
 
-def rank(model, text):
+def rank(model, text, *, diagnostics=None):
     raw = features(text)
     idf = model["idf"]
     matched = {k: v for k, v in raw.items() if k in idf}
@@ -242,7 +248,20 @@ def rank(model, text):
         if arch == "nb"
         else (top - runner) / (abs(top) + abs(runner) + 1e-12)
     )
+    if diagnostics is not None:
+        diagnostics.extend(
+            (
+                margin,
+                len(matched) / len(raw),
+                math.log1p(min(len(text), 4096)),
+                float("s:traceback" in raw),
+            )
+        )
     return label, min(1.0, math.sqrt(support * margin)), None
+
+
+def infer(model, text):
+    return decide(rank(model, text), model["threshold"])
 
 
 def decide(ranked, threshold):
@@ -306,16 +325,22 @@ def objective(metrics):
     return metrics["utility"], -metrics["false_answers"], metrics["correct"]
 
 
+def tuned_model(domain, parts, arch):
+    model = fit(parts["train"], arch)
+    tune = scored(model, parts["tune"])
+    threshold = max(LEVELS, key=lambda t: objective(evaluate(tune, t)))
+    model.update(threshold=threshold, domain=domain)
+    model["revision"] = VERSION + "-" + digest(model)[:20]
+    return model
+
+
 def tournament(domain, data, *, with_test=True):
     parts = data[domain]
     models = {}
     results = {}
     for arch in ARCHITECTURES:
-        model = fit(parts["train"], arch)
-        tune = scored(model, parts["tune"])
-        threshold = max(LEVELS, key=lambda t: objective(evaluate(tune, t)))
-        model.update(threshold=threshold, domain=domain)
-        model["revision"] = VERSION + "-" + digest(model)[:20]
+        model = tuned_model(domain, parts, arch)
+        threshold = model["threshold"]
         models[arch] = model
         results[arch] = dict(
             threshold=threshold,

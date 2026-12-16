@@ -218,6 +218,14 @@ def register_analysis(sub):
                 choices=["error_diagnosis", "tool_routing", "task_decomposer", "all"],
             )
             actions.add_parser("diagnose").add_argument("text")
+            actions.add_parser("benchmark")
+            actions.add_parser("parity")
+            actions.add_parser("rehearse")
+            actions.add_parser("rejector").add_argument("architecture",choices=["linear","centroid"])
+            external = actions.add_parser("external")
+            external.add_argument("path",type=Path)
+            external.add_argument("--sha256",required=True)
+            external.add_argument("--architecture",choices=["linear","centroid"],required=True)
             for verb in ("run", "predict", "reproduce", "compare", "field", "challenge"):
                 a = actions.add_parser(verb)
                 if verb in ("run", "predict", "field", "challenge"):
@@ -255,19 +263,30 @@ def analysis(args):
         if args.action == "confirm":
             return shadow.confirm(ws, args.event, args.label)
         if args.action in ("pending", "report"):
-            return shadow.report(ws, args.since, pending=args.action == "pending")
+            result = shadow.report(ws, args.since, pending=args.action == "pending")
+            if args.action == "report":
+                result["field_review"] = shadow.field_review(ws)
+            return result
         return {"start": shadow.start, "stop": shadow.stop, "status": shadow.status}[args.action](ws)
     if args.command == "dataset":
         from . import r30
 
         return r30.statistics(r30.dataset(args.path or r30.DATA))
+    if args.command == "lab" and args.action in ("benchmark","parity","rehearse","rejector","external"):
+        from . import r31
+
+        if args.action == "external":
+            return r31.run_challenge(args.path,args.sha256,args.architecture)
+        if args.action == "rejector":
+            return r31.logistic(args.architecture)
+        return {"benchmark":r31.benchmark,"parity":r31.parity,"rehearse":r31.rehearse}[args.action]()
     if args.command == "lab" and args.action in ("tournament", "diagnose"):
         from . import r30
 
         data = r30.dataset()
         if args.action == "diagnose":
             _, model = r30.tournament("error_diagnosis", data, with_test=False)
-            return dict(r30.decide(r30.rank(model, args.text), model["threshold"]),
+            return dict(r30.infer(model, args.text),
                         revision=model["revision"], architecture=model["architecture"])
         if args.domain == "all":
             return [r30.tournament(domain, data)[0] for domain in r30.DOMAINS]
