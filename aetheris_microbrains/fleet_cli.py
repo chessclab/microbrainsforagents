@@ -7,7 +7,7 @@ from . import model_registry as registry
 from . import sdk
 
 
-ANALYSIS = ("economics", "outcomes", "workflow", "lab", "hosts")
+ANALYSIS = ("economics", "outcomes", "workflow", "lab", "hosts", "fleet", "dataset", "shadow")
 
 
 def register(sub):
@@ -172,9 +172,26 @@ def run(args):
 
 
 def register_analysis(sub):
-    for name in ("economics", "outcomes", "workflow", "lab", "hosts"):
+    for name in ANALYSIS:
         p = sub.add_parser(name)
         p.add_argument("--workspace", type=Path)
+        if name == "fleet":
+            p.add_argument("action", choices=["scorecard"])
+        if name == "dataset":
+            p.add_argument("action", choices=["validate", "statistics"])
+            p.add_argument("--path", type=Path)
+        if name == "shadow":
+            import argparse
+
+            actions = p.add_subparsers(dest="action", required=True)
+            for verb in ("start", "stop", "status", "report", "pending", "confirm"):
+                action = actions.add_parser(verb)
+                action.add_argument("--workspace", type=Path, default=argparse.SUPPRESS)
+                if verb in ("report", "pending"):
+                    action.add_argument("--since", default="30d")
+                if verb == "confirm":
+                    action.add_argument("event")
+                    action.add_argument("label")
         if name == "economics":
             p.add_argument("--since", default="7d")
         if name == "workflow":
@@ -196,6 +213,11 @@ def register_analysis(sub):
             actions.add_parser("prune").add_argument("--older-than", required=True)
         if name == "lab":
             actions = p.add_subparsers(dest="action", required=True)
+            actions.add_parser("tournament").add_argument(
+                "domain", nargs="?", default="error_diagnosis",
+                choices=["error_diagnosis", "tool_routing", "task_decomposer", "all"],
+            )
+            actions.add_parser("diagnose").add_argument("text")
             for verb in ("run", "predict", "reproduce", "compare", "field", "challenge"):
                 a = actions.add_parser(verb)
                 if verb in ("run", "predict", "field", "challenge"):
@@ -224,6 +246,32 @@ def analysis(args):
     from . import experience as exp
 
     ws = args.workspace
+    if args.command in ("shadow", "fleet"):
+        from . import r30_shadow as shadow
+
+        ws = ws or Path.cwd()
+        if args.command == "fleet":
+            return shadow.scorecard(ws)
+        if args.action == "confirm":
+            return shadow.confirm(ws, args.event, args.label)
+        if args.action in ("pending", "report"):
+            return shadow.report(ws, args.since, pending=args.action == "pending")
+        return {"start": shadow.start, "stop": shadow.stop, "status": shadow.status}[args.action](ws)
+    if args.command == "dataset":
+        from . import r30
+
+        return r30.statistics(r30.dataset(args.path or r30.DATA))
+    if args.command == "lab" and args.action in ("tournament", "diagnose"):
+        from . import r30
+
+        data = r30.dataset()
+        if args.action == "diagnose":
+            _, model = r30.tournament("error_diagnosis", data, with_test=False)
+            return dict(r30.decide(r30.rank(model, args.text), model["threshold"]),
+                        revision=model["revision"], architecture=model["architecture"])
+        if args.domain == "all":
+            return [r30.tournament(domain, data)[0] for domain in r30.DOMAINS]
+        return r30.tournament(args.domain, data)[0]
     if args.command == "economics":
         return exp.economics(ws, args.since)
     if args.command == "workflow":

@@ -1,0 +1,264 @@
+"""Opt-in post-failure measurement. No prompts, outputs or user paths in observations."""
+
+import json
+import os
+import time
+import uuid
+from collections import Counter, defaultdict
+from pathlib import Path
+
+from . import experience, model_registry, r30
+from .core.runtime_paths import get_state_dir
+
+DOMAIN = "error_diagnosis"
+NAME = r30.DOMAINS[DOMAIN]
+BASELINE = dict(
+    syntax="syntax_error",
+    timeout="timeout",
+    permission="permission",
+    not_found="missing_file",
+    test_failure="assertion",
+)
+
+
+def marker(workspace):
+    root = os.path.normcase(str(Path(workspace).resolve()))
+    return get_state_dir() / "r30" / (r30.digest(root) + ".json")
+
+
+def start(workspace):
+    if not Path(workspace).is_dir():
+        raise ValueError("Expected a workspace directory")
+    if model_registry.retired(NAME):
+        raise ValueError("Specialist retired")
+    report, model = r30.tournament(DOMAIN, r30.dataset(), with_test=False)
+    if report["architectures"][report["selected"]]["selection"]["utility"] <= 0:
+        raise ValueError("No candidate beat abstaining on the selection split")
+    target = marker(workspace)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temp = target.with_suffix("." + uuid.uuid4().hex)
+    try:
+        temp.write_text(json.dumps(model, ensure_ascii=True), encoding="utf8")
+        temp.replace(target)
+    finally:
+        temp.unlink(missing_ok=True)
+    return status(workspace)
+
+
+def status(workspace):
+    path = marker(workspace)
+    if not path.is_file():
+        return dict(enabled=False)
+    model = json.loads(path.read_bytes())
+    return dict(
+        enabled=not model_registry.retired(NAME)
+        and model["revision"].startswith(r30.VERSION + "-"),
+        architecture=model["architecture"],
+        revision=model["revision"],
+        advisory_only=True,
+    )
+
+
+def stop(workspace):
+    marker(workspace).unlink(missing_ok=True)
+    return dict(enabled=False)
+
+
+def observe(payload, *, failure=False):
+    """Called only for post-tool events. Errors here must never change hook outcomes."""
+    try:
+        nested = payload.get("tool_response")
+        response = nested if isinstance(nested, dict) else {}
+        if not failure:
+            failure = any(
+                obj.get("is_error") is True
+                or obj.get("success") is False
+                or bool(obj.get("error"))
+                or any(
+                    type(obj.get(k)) is int and obj[k] != 0
+                    for k in ("returncode", "exit_code", "exitCode")
+                )
+                for obj in (payload, response)
+            )
+        if not failure:
+            return
+        cwd = payload.get("cwd") or os.getcwd()
+        if not isinstance(cwd, str) or not os.path.isabs(cwd) or cwd.startswith(("//", "\\\\")):
+            return
+        workspace = Path(cwd)
+        path = marker(workspace)
+        if not path.is_file() or model_registry.retired(NAME):
+            return
+        fields = [
+            obj.get(key)
+            for obj in (payload, response)
+            for key in ("error_type", "error_message", "error", "stderr", "output")
+        ]
+        if isinstance(nested, str):
+            fields.append(nested)
+        text = "\n".join(f[:4096] for f in fields if isinstance(f, str) and f.strip())[:4096]
+        if not text:
+            return
+        from .core.lifecycle_engine import OutcomeClassifier
+
+        baseline = BASELINE.get(OutcomeClassifier.classify({"stderr": text})["category"])
+        start_ns = time.perf_counter_ns()
+        model = json.loads(path.read_bytes())
+        revision = model.pop("revision")
+        if revision != r30.VERSION + "-" + r30.digest(model)[:20]:
+            return
+        prediction = r30.decide(r30.rank(model, text), model["threshold"])
+        elapsed = (time.perf_counter_ns() - start_ns) / 1e6
+        sid = str(payload.get("session_id") or payload.get("sessionId") or "")
+        call = payload.get("tool_use_id") or payload.get("call_id") or payload.get("tool_call_id")
+        event = r30.digest([sid, str(call)])[:32] if call else uuid.uuid4().hex
+        with experience.database(workspace, timeout=0.05) as db:
+            if path.is_file():
+                db.execute(
+                    """INSERT OR IGNORE INTO shadow_observations
+                  (event,ts,session,revision,architecture,prediction,reason,baseline,latency)
+                  VALUES(?,?,?,?,?,?,?,?,?)""",
+                    (
+                        event,
+                        time.time(),
+                        r30.digest(sid) if sid else "",
+                        revision,
+                        model["architecture"],
+                        prediction["prediction"],
+                        prediction["reason"],
+                        baseline,
+                        elapsed,
+                    ),
+                )
+    except Exception as exc:
+        # Keep payloads and filesystem paths out of logs even on failure.
+        import logging
+
+        logging.getLogger(__name__).debug("Diagnostic observation skipped (%s)", type(exc).__name__)
+
+
+def confirm(workspace, event, label):
+    """Only independent labels can turn pending observations into feedback."""
+    if label not in r30.CHECKS and label not in r30.NEGATIVE:
+        raise ValueError("Expected a diagnosis, unsupported or ambiguous")
+    with experience.database(workspace) as db:
+        updated = db.execute(
+            "UPDATE shadow_observations SET truth=? WHERE event=? AND truth IS NULL", (label, event)
+        )
+        if updated.rowcount != 1:
+            raise ValueError("Unknown or previously reviewed event")
+        pred, rev, ms, ts = db.execute(
+            "SELECT prediction,revision,latency,ts FROM shadow_observations WHERE event=?", (event,)
+        ).fetchone()
+        outcome = "abstained" if pred is None else "confirmed" if pred == label else "wrong"
+        experience.record(
+            NAME,
+            rev,
+            outcome,
+            DOMAIN,
+            ms,
+            workspace=workspace,
+            event_id=event,
+            connection=db,
+            timestamp=ts,
+        )
+    return dict(event=event, outcome=outcome)
+
+
+def report(workspace, since="30d", pending=False):
+    cutoff = time.time() - experience.duration(since)
+    with experience.database(workspace) as db:
+        if pending:
+            # Hide predictions until review to avoid anchoring human labels.
+            return [
+                dict(event=e, timestamp=ts)
+                for e, ts in db.execute(
+                    "SELECT event,ts FROM shadow_observations WHERE truth IS NULL AND ts>=? ORDER BY ts LIMIT 100",
+                    (cutoff,),
+                )
+            ]
+        rows = db.execute(
+            """SELECT revision,architecture,prediction,reason,baseline,latency,truth,session
+                           FROM shadow_observations WHERE ts>=?""",
+            (cutoff,),
+        ).fetchall()
+    groups = defaultdict(list)
+    for row in rows:
+        groups[row[0]].append(row)
+    summaries = []
+    for rev, batch in groups.items():
+        reviewed = [r for r in batch if r[6] is not None]
+
+        def metrics(column):
+            return r30.evaluate(
+                [
+                    ((r[column], 1.0, r[3] if column == 2 else "NO_MAPPING"), r[6], "")
+                    for r in reviewed
+                ],
+                0,
+            )
+
+        summaries.append(
+            dict(
+                revision=rev,
+                architecture=batch[0][1],
+                observations=len(batch),
+                reviewed=len(reviewed),
+                sessions=len({r[7] for r in reviewed if r[7]}),
+                mean_inference_ms=sum(r[5] for r in batch) / len(batch),
+                reasons=dict(Counter(r[3] for r in batch if r[3])),
+                model=metrics(2),
+                heuristic_baseline=metrics(4),
+            )
+        )
+    return dict(observed=len(rows), pending=sum(r[6] is None for r in rows), revisions=summaries)
+
+
+def scorecard(workspace):
+    """Legacy predictions cannot acquire the evaluation status of a new architecture."""
+    reverse = {v: k for k, v in r30.DOMAINS.items()}
+    active = status(workspace)
+    evidence = report(workspace)["revisions"]
+    current = next((r for r in evidence if r["revision"] == active.get("revision")), None)
+    reviews = {(r["model"], r["revision"]) for r in experience.retirement_reviews(workspace)}
+    result = []
+    for name in sorted(model_registry.bundled_names()):
+        meta, weights = model_registry.artifacts(model_registry.BUNDLED, name)
+        info = json.loads(meta.read_bytes())
+        revision = info.get("revision_id") or info["weights_sha256"]
+        domain = reverse.get(name)
+        status_name = "UNVERIFIED" if domain else "INTERNAL_ONLY"
+        if model_registry.retired(name) or (name, revision) in reviews:
+            status_name = "RETIRE_CANDIDATE"
+        result.append(
+            dict(
+                name=name,
+                domain=domain,
+                revision=revision,
+                status=status_name,
+                bytes=weights.stat().st_size,
+                retired=model_registry.retired(name),
+            )
+        )
+    candidate = None
+    if current and active["enabled"]:
+        m = current["model"]
+        verified = (
+            current["sessions"] >= 5
+            and m["supported"] >= 100
+            and m["samples"] - m["supported"] >= 30
+            and m["risk"] is not None
+            and m["risk"] <= 0.1
+            and m["accuracy"] >= 0.7
+            and m["false_answer_rate"] <= 0.05
+            and m["utility"] > current["heuristic_baseline"]["utility"]
+        )
+        candidate = dict(current, status="VERIFIED" if verified else "UNVERIFIED")
+        if m["supported"] >= 30 and (m["accuracy"] < 0.4 or m["missed"] > 0.8 * m["supported"]):
+            candidate["status"] = "RETIRE_CANDIDATE"
+    return dict(
+        bundled=result,
+        counts=dict(Counter(row["status"] for row in result)),
+        diagnostic_shadow=candidate or dict(active, status="UNVERIFIED"),
+        automatic_retirement=False,
+    )

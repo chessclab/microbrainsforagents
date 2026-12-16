@@ -1688,6 +1688,10 @@ def evaluate_post_tool_use_payload(
     secrets_found = total_count > 0
     injection_detected = len(injection_findings) > 0
     any_alert = secrets_found or injection_detected
+    if not any_alert and not target_is_protected:
+        from .core.runtime_paths import observe_diagnostic
+
+        observe_diagnostic(payload)
 
     raw_sess = _resolve_session_state_path(session_state_path)
     explicit_sess = _scope_session_state_path(raw_sess, payload)

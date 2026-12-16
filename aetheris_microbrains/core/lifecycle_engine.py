@@ -577,6 +577,10 @@ def evaluate_post_tool_failure(
         str(payload.get(k) or "") for k in ("error_message", "error", "stderr", "output", "tool_response") if payload.get(k)
     )
     scrub = scrub_tool_output(err_raw) if err_raw else {"secrets_found": False, "secret_count": 0, "secret_types": []}
+    if not scrub["secrets_found"]:
+        from .runtime_paths import observe_diagnostic
+
+        observe_diagnostic(payload, failure=True)
 
     identical_count = sum(1 for item in sdata.get("batch_failures", []) if item.get("signature") == info["signature"])
     warnings: List[str] = []

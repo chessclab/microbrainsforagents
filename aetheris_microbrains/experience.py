@@ -19,8 +19,8 @@ def duration(value):
 
 
 @contextmanager
-def database(workspace):
-    db = sdk.ledger(workspace)
+def database(workspace, *, timeout=5.0):
+    db = sdk.ledger(workspace, timeout=timeout)
     try:
         with db:
             db.execute("""CREATE TABLE IF NOT EXISTS outcomes(
@@ -33,6 +33,10 @@ def database(workspace):
             db.execute("""CREATE TABLE IF NOT EXISTS workflows(
                 previous TEXT, following TEXT, count INTEGER,
                 PRIMARY KEY(previous,following))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS shadow_observations(
+                event TEXT PRIMARY KEY, ts REAL, session TEXT, revision TEXT,
+                architecture TEXT, prediction TEXT, reason TEXT, baseline TEXT,
+                latency REAL, truth TEXT)""")
             yield db
     finally:
         db.close()
@@ -191,6 +195,9 @@ def prune(workspace, older_than):
         raise ValueError("Retention must be positive")
     with database(workspace) as db:
         return {
+            "shadow_removed": db.execute(
+                "DELETE FROM shadow_observations WHERE ts<?", (time.time() - seconds,)
+            ).rowcount,
             "removed": db.execute(
                 "DELETE FROM outcomes WHERE ts<?", (time.time() - seconds,)
             ).rowcount

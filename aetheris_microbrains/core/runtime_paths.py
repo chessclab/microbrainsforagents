@@ -294,3 +294,14 @@ def append_jsonl_bounded(
                 handle.write(out_line.rstrip("\n") + "\n")
         except Exception:
             raise
+
+
+def observe_diagnostic(payload, *, failure=False):
+    """Optional lab integration. Keep normal hook imports lightweight."""
+    try:
+        if (get_state_dir() / "r30").is_dir():
+            from ..r30_shadow import observe
+
+            observe(payload, failure=failure)
+    except Exception as exc:
+        _LOG.debug("Diagnostic observer unavailable (%s)", type(exc).__name__)

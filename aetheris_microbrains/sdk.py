@@ -99,13 +99,13 @@ class Specialist(MicroBrain):
         return label, confidence
 
 
-def ledger(workspace=None):
+def ledger(workspace=None, *, timeout=5.0):
     base = get_state_dir()
     if workspace:
         key = sha256(str(Path(workspace).resolve()).encode()).hexdigest()
         base = base / "workspaces" / key
     base.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(base / "performance.sqlite")
+    db = sqlite3.connect(base / "performance.sqlite", timeout=timeout)
     db.execute("""CREATE TABLE IF NOT EXISTS runs (
         model TEXT, revision TEXT, dataset TEXT, metrics TEXT,
         created TEXT DEFAULT CURRENT_TIMESTAMP)""")
