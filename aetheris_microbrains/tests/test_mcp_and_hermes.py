@@ -187,3 +187,87 @@ def test_mcp_server_check_flag(capsys):
     assert rep["ok"] is True
     assert rep["tool_count"] >= 8
     assert rep["probes"] == {"rm_rf_root": "deny", "git_status": "allow"}
+
+
+def test_mcp_audit_explain_unmatched_sha_prefix_does_not_return_latest(monkeypatch):
+    """Unmatched sha_prefix fails closed with matched=False and latest=None instead of latest entry."""
+    pytest.importorskip("mcp", reason="mcp package is not installed (optional extra `.[mcp]`)")
+    import aetheris_microbrains.audit as audit_mod
+    from aetheris_microbrains.mcp_server import build_mcp_server
+
+    synthetic_entries = [
+        {
+            "input_sha256": "aaaa111122223333",
+            "tool_name": "Bash",
+            "decision": "deny",
+            "reason": "test_deny_a",
+        },
+        {
+            "input_sha256": "bbbb222233334444",
+            "tool_name": "Bash",
+            "decision": "allow",
+            "reason": "test_allow_b",
+        },
+    ]
+    monkeypatch.setattr(audit_mod, "get_journal_entries", lambda limit=5: list(synthetic_entries))
+
+    server = build_mcp_server(profile="local")
+    tool_fn = server._tool_manager._tools["microbrain_audit_explain"].fn
+
+    unmatched = json.loads(tool_fn(limit=5, sha_prefix="zzzz9999"))
+    assert unmatched["matched"] is False
+    assert unmatched["latest"] is None
+    assert unmatched["sha_prefix"] == "zzzz9999"
+    assert "zzzz9999" in unmatched["explanation"]
+    assert unmatched["count"] == 2
+
+    matched = json.loads(tool_fn(limit=5, sha_prefix="aaaa"))
+    assert matched["matched"] is True
+    assert matched["latest"]["input_sha256"].startswith("aaaa")
+
+    latest = json.loads(tool_fn(limit=5, sha_prefix=""))
+    assert latest["matched"] is True
+    assert latest["latest"]["input_sha256"].startswith("bbbb")
+
+
+def test_mcp_sse_startup_enforces_http_transport_flag(monkeypatch):
+    """SSE startup passes http_transport=True (stdio passes False) and confines microbrain_verify."""
+    import types
+    import aetheris_microbrains.mcp_server as mcp_srv
+
+    captured_calls = []
+
+    class _DummyServer:
+        def sse_app(self):
+            return object()
+
+        def run(self, transport="stdio"):
+            return None
+
+    def _fake_build_mcp_server(**kwargs):
+        captured_calls.append(kwargs)
+        return _DummyServer()
+
+    monkeypatch.setattr(mcp_srv, "build_mcp_server", _fake_build_mcp_server)
+    monkeypatch.setitem(sys.modules, "uvicorn", types.SimpleNamespace(run=lambda *a, **kw: None))
+
+    rc_sse = mcp_srv.main(["--transport", "sse", "--allow-unauthenticated-local"])
+    assert rc_sse == 0
+    assert captured_calls[-1]["http_transport"] is True
+
+    rc_stdio = mcp_srv.main(["--transport", "stdio"])
+    assert rc_stdio == 0
+    assert captured_calls[-1]["http_transport"] is False
+
+    # Restore real build_mcp_server via monkeypatch undo and verify confinement if mcp is installed
+    monkeypatch.undo()
+    try:
+        import mcp  # noqa: F401
+    except ModuleNotFoundError:
+        return
+
+    server = mcp_srv.build_mcp_server(profile="local", http_transport=True)
+    verify_fn = server._tool_manager._tools["microbrain_verify"].fn
+    res = json.loads(verify_fn())
+    assert res["exit_code"] == 2
+    assert "allowed_project_root" in res["error"]
