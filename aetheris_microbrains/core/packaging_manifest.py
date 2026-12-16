@@ -158,6 +158,8 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
 )
 
 LAB_RESEARCH_MODULES: Tuple[str, ...] = (
+    "experience",
+    "text_lab",
     "fleet_cli",
     "model_registry",
     "sdk",

@@ -21,7 +21,7 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
-from .analytical_micro_transformer import AnalyticalMicroTransformer, STORE_DIR
+from .analytical_micro_transformer import AnalyticalMicroTransformer, model_store
 from .runtime_paths import get_default_audit_log_path
 
 log = logging.getLogger(__name__)
@@ -57,7 +57,7 @@ class ContinualLearningPipeline:
         ewc_lambda: float = 0.5,
     ):
         self._use_bundled = store_dir is None
-        self.store_dir = Path(store_dir) if store_dir else STORE_DIR
+        self.store_dir = Path(store_dir) if store_dir else model_store()
         self.candidates_dir = self.store_dir / "_candidates"
         self.rollback_dir = self.store_dir / "_rollback"
         default_audit = get_default_audit_log_path()
@@ -344,6 +344,13 @@ class ContinualLearningPipeline:
             measured_cov = self._measure_hopfield_retention(brain)
             q_val = float(brain.conformal_quantile or 0.05)
 
+        import hashlib
+        import json as _json
+        def fingerprint(rows):
+            return hashlib.sha256(_json.dumps(rows, sort_keys=True).encode()).hexdigest()
+        brain.provenance = dict(reason="plasticity_feedback", training=fingerprint(problem_tokens),
+                                calibration=fingerprint(cal_set) if holdout_data else None,
+                                evaluation=fingerprint(eval_set) if holdout_data else None)
         # Stage candidate first
         self.candidates_dir.mkdir(parents=True, exist_ok=True)
         brain.save(directory=self.candidates_dir)

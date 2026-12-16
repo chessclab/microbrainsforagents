@@ -332,6 +332,62 @@ def build_mcp_server(
                 "results": sanitized,
             })
 
+
+    if not is_remote and not http_transport:
+        @server.tool()
+        def microbrain_model_info(name: str) -> str:
+            """Local advisory model capabilities."""
+            from .sdk import Specialist
+            from .model_registry import discover, retired
+            model = Specialist(name)
+            if model.name not in discover():
+                return _json_dumps({"error": "Unknown model"})
+            return _json_dumps(dict(**model.capabilities(), retired=retired(model.name)))
+
+        @server.tool()
+        def microbrain_evaluation_summary() -> str:
+            """Recent local evaluation metrics without example contents."""
+            from .sdk import runs
+            return _json_dumps(runs(confined_root)[:10])
+
+        @server.tool()
+        def microbrain_workspace_health() -> str:
+            """Aggregate outcomes in the configured workspace."""
+            from .experience import economics
+            return _json_dumps(economics(confined_root))
+
+        @server.tool()
+        def microbrain_consult(text: str, domain: str) -> str:
+            """Consult an advisory specialist."""
+            from .sdk import Specialist
+            return _json_dumps(Specialist(domain).explain(text))
+
+        @server.tool()
+        def microbrain_explain_prediction(text: str, domain: str) -> str:
+            """Explain an experimental text prediction and its rejection threshold."""
+            from .text_lab import TextBrain, load_data
+            from .model_registry import retired
+            model = TextBrain(domain, load_data(domain))
+            if retired(model.name):
+                return _json_dumps({"error": "Model retired"})
+            return _json_dumps(model.explain(text))
+
+        @server.tool()
+        def microbrain_council(text: str, names: list[str], label_space: str) -> str:
+            """Consult compatible advisory specialists with an explicit shared label space."""
+            from .sdk import council, Specialist
+            if not label_space or not 1 <= len(names) <= 8:
+                raise ValueError("Provide 1-8 compatible names and a label space")
+            return _json_dumps(council([Specialist(n, label_space=label_space) for n in names],
+                                       text, workspace=confined_root))
+
+        if enable_local_tools:
+            @server.tool()
+            def microbrain_record_outcome(model: str, revision: str, outcome: str, task: str) -> str:
+                """Append an explicitly confirmed outcome in this workspace."""
+                from .experience import record
+                return _json_dumps(record(model, revision, outcome, task, workspace=confined_root))
+
     if hasattr(server, "custom_route"):
         @server.custom_route("/health", methods=["GET"])
         async def _http_health(_request: Any) -> Any:

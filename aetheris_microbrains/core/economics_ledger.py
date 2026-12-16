@@ -178,6 +178,7 @@ def read_savings_events(
 def summarize_savings(
     ledger_path: Optional[Path | str] = None,
     session_id: Optional[str] = None,
+    *, since_timestamp: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Aggregate avoided bytes, preserved tokens, USD saved, and breakdowns by reason/tool."""
     events = read_savings_events(ledger_path=ledger_path, session_id=session_id)
@@ -192,6 +193,8 @@ def summarize_savings(
     by_tool: Dict[str, Dict[str, int]] = {}
 
     for ev in events:
+        if since_timestamp is not None and (not isinstance(ev.get("timestamp"), (float, int)) or ev["timestamp"] < since_timestamp):
+            continue
         if ev.get("event_kind") == "router_outcome":
             continue
         if ev.get("event_kind") == "accepted_change":

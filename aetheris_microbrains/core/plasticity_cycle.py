@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from .continual_learning_pipeline import ContinualLearningPipeline
-from .analytical_micro_transformer import STORE_DIR
+from .analytical_micro_transformer import model_store
 
 log = logging.getLogger(__name__)
 
@@ -54,7 +54,7 @@ class PlasticityCycleScheduler:
         try:
             now_ts = _dt.datetime.now(tz=_dt.timezone.utc).timestamp()
             from ..model_registry import BUNDLED, artifacts, discover
-            for model, folder in discover([STORE_DIR, BUNDLED]).items():
+            for model, folder in discover([model_store(), BUNDLED]).items():
                 try:
                     meta_file, _ = artifacts(folder, model)
                     data = json.loads(meta_file.read_text(encoding="utf-8"))

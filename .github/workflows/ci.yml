@@ -32,6 +32,8 @@ jobs:
           python -m aetheris_microbrains.cli --help > /dev/null
       - name: Dead-module ratchet (fails on newly unimported modules, experimental included)
         run: python scripts/dead_modules_lint.py --include-experimental
+      - name: Verify the bundled model inventory
+        run: python scripts/check_bundled_models.py
       - name: Documentation counts match the manifest
         run: python scripts/sync_docs_counts.py
 
@@ -166,10 +168,25 @@ jobs:
       - name: Installed wheel smoke check (outside checkout)
         run: |
           pip wheel --no-deps . -w /tmp/wheelhouse
+          python scripts/check_bundled_models.py /tmp/wheelhouse/*.whl
           python -m venv /tmp/wheel_venv
           /tmp/wheel_venv/bin/pip install /tmp/wheelhouse/*.whl
           (cd /tmp && /tmp/wheel_venv/bin/python -c "import aetheris_microbrains as mb; assert mb.decide({'tool':'read_file','path':'README.md'})['decision'] == 'allow'; assert mb.evaluate_hook_payload({'tool_name':'Bash','tool_input':{'command':'rm -rf /'}})['exit_code'] == 2")
-          /tmp/wheel_venv/bin/python -m aetheris_microbrains.cli --help > /dev/null
+          (cd /tmp && /tmp/wheel_venv/bin/aetheris hosts validate)
+          (cd /tmp && /tmp/wheel_venv/bin/python - <<'PY'
+          import json, os, subprocess, tempfile
+          exe = "/tmp/wheel_venv/bin/aetheris"
+          for entry in json.loads(subprocess.check_output([exe, "hosts", "matrix"])):
+              with tempfile.TemporaryDirectory() as root:
+                  env = dict(os.environ, HOME=root, AETHERIS_STATE_DIR=root)
+                  if entry["name"] == "antigravity":
+                      subprocess.run([exe, "install", "antigravity", "--workspace", root, "--shadow"],
+                                     check=True, env=env, cwd=root)
+                  subprocess.run([exe, "hosts", "--workspace", root, "self-test", entry["name"]],
+                                 check=True, env=env, cwd=root)
+          PY
+          )
+          (cd /tmp && /tmp/wheel_venv/bin/python -m aetheris_microbrains.cli --help > /dev/null)
 
   dependency-audit:
     runs-on: ubuntu-latest

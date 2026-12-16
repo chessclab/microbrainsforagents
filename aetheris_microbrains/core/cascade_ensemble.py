@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from .analytical_micro_transformer import AnalyticalMicroTransformer, STORE_DIR
+from .analytical_micro_transformer import AnalyticalMicroTransformer, model_store
 from .critical_ensemble_abstention import (
     CLASSIFIER_DENY_TOKENS,
     CriticalEnsemble,
@@ -89,7 +89,7 @@ class CascadeEnsembleRouter:
     """Orchestrates multi-brain cascading verification before critical action dispatch."""
 
     def __init__(self, store_dir: Optional[Path] = None):
-        self.store_dir = store_dir or STORE_DIR
+        self.store_dir = store_dir or model_store()
         self._brains_cache: Dict[str, Any] = {}
 
     def _get_brain(self, name: str) -> Optional[Any]:

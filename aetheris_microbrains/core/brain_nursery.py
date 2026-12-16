@@ -19,7 +19,9 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
-from .analytical_micro_transformer import AnalyticalMicroTransformer, STORE_DIR
+from .analytical_micro_transformer import AnalyticalMicroTransformer, STORE_DIR, model_store
+
+_INITIAL_STORE = STORE_DIR
 
 logger = logging.getLogger(__name__)
 
@@ -31,26 +33,27 @@ class AutonomousBrainNursery:
 
     def __init__(self, store_dir: Optional[Path] = None):
         self._custom_store_dir: Optional[Path] = Path(store_dir) if store_dir is not None else None
+        self._origin = self.store_dir
         self.active_brains: Dict[str, AnalyticalMicroTransformer] = {}
         self.store_dir.mkdir(parents=True, exist_ok=True)
         self._load_existing_brains()
 
     @property
     def store_dir(self) -> Path:
-        return self._custom_store_dir if self._custom_store_dir is not None else STORE_DIR
+        return self._custom_store_dir or (model_store() if STORE_DIR == _INITIAL_STORE else STORE_DIR)
 
     @classmethod
     def get_instance(cls) -> AutonomousBrainNursery:
-        if cls._instance is None:
+        if cls._instance is None or cls._instance.store_dir != cls._instance._origin:
             cls._instance = cls()
         return cls._instance
 
     def _load_existing_brains(self):
         try:
-            from ..model_registry import BUNDLED, discover
+            from ..model_registry import BUNDLED, discover, retired
             roots = [self.store_dir] if self._custom_store_dir is not None else [self.store_dir, BUNDLED]
             for name in discover(roots):
-                if "_bitnet" in name:
+                if retired(name) or "_bitnet" in name:
                     continue
                 brain = AnalyticalMicroTransformer.load(name, self.store_dir, strict_directory=(self._custom_store_dir is not None))
                 if brain:
@@ -65,6 +68,9 @@ class AutonomousBrainNursery:
 
     def _get_or_load_or_grow(self, domain_name: str) -> AnalyticalMicroTransformer:
         brain_name = self._normalize_brain_name(domain_name)
+        from ..model_registry import retired
+        if retired(brain_name):
+            raise ValueError("Model retired")
         if brain_name in self.active_brains:
             return self.active_brains[brain_name]
         loaded = AnalyticalMicroTransformer.load(brain_name, self.store_dir, strict_directory=(self._custom_store_dir is not None))
@@ -91,6 +97,9 @@ class AutonomousBrainNursery:
         target_dmlp = d_mlp if d_mlp is not None else (d_model * 2)
         target_seq_len = max_seq_len if max_seq_len is not None else 16
 
+        from ..model_registry import retired
+        if retired(brain_name):
+            raise ValueError("Model retired")
         if brain_name in self.active_brains:
             brain = self.active_brains[brain_name]
         else:
@@ -130,10 +139,10 @@ class AutonomousBrainNursery:
 
     def list_grown_brains(self) -> List[Dict[str, Any]]:
         try:
-            from ..model_registry import BUNDLED, discover
+            from ..model_registry import BUNDLED, discover, retired
             roots = [self.store_dir] if self._custom_store_dir is not None else [self.store_dir, BUNDLED]
             for name in discover(roots):
-                if "_bitnet" in name or name in self.active_brains:
+                if retired(name) or "_bitnet" in name or name in self.active_brains:
                     continue
                 loaded = AnalyticalMicroTransformer.load(name, self.store_dir, strict_directory=(self._custom_store_dir is not None))
                 if loaded is not None:
@@ -148,7 +157,7 @@ class AutonomousBrainNursery:
                 "vocab_size": len(b.vocab),
                 "max_seq_len": b.max_seq_len,
             }
-            for b in self.active_brains.values()
+            for b in self.active_brains.values() if not retired(b.name)
         ]
 
     def evolve_population_eggroll(

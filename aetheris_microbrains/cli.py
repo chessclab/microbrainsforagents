@@ -872,6 +872,15 @@ def _install_host(args: argparse.Namespace, host: str) -> int:
         auto_allow=bool(args.auto_allow),
         use_rust_shim=effective_rust_shim,
     )
+    if args.self_test:
+        # A self-test must never fall through into the installer.
+        hooks = bundle.get("hooks", {})
+        ok = all(hooks.get(event) for event in ("PreToolUse", "PostToolUse"))
+        if host == "hermes":
+            from .hosts.hermes_config import build_hermes_hooks
+            ok = ok and bool(build_hermes_hooks(bundle))
+        print(f"{host.upper()} SELF-TEST {'PASSED' if ok else 'FAILED'}")
+        return 0 if ok else 1
     base_dir = ws if ws is not None else Path.home()
     devin_user_rel = (
         Path(os.environ["APPDATA"]) / "devin" / "config.json"
@@ -1223,12 +1232,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         sub.add_parser(passthrough, add_help=False, help=f"Forward arguments to {passthrough}")
 
     known, unknown = parser.parse_known_args(argv)
-    if known.command in {"models", "studio", "council", "capabilities"}:
+    if known.command in {"models", "studio", "council", "capabilities", *fleet_cli.ANALYSIS}:
         if unknown:
             parser.error(f"unexpected arguments: {unknown}")
         try:
-            print(json.dumps(fleet_cli.run(known), indent=2))
-            return 0
+            result = fleet_cli.run(known)
+            print(json.dumps(result, indent=2))
+            return 1 if isinstance(result, dict) and result.get("ok") is False else 0
         except (KeyError, OSError, ValueError, TypeError) as exc:
             parser.error(str(exc))
     if known.command == "export-ebpf":

@@ -26,7 +26,7 @@ from typing import Any, Dict, List, Optional, Set
 
 import numpy as np
 
-from .analytical_micro_transformer import AnalyticalMicroTransformer, STORE_DIR
+from .analytical_micro_transformer import AnalyticalMicroTransformer, model_store
 from .layered_decision_engine import (
     analyze_code_diff,
     analyze_shell_command,
@@ -157,7 +157,7 @@ class CriticalEnsemble:
     """Ensemble of trained microbrains with selective abstention gating."""
 
     def __init__(self, store_dir: Optional[Path] = None, variance_threshold: float = 0.0625):
-        self.store_dir = store_dir or STORE_DIR
+        self.store_dir = store_dir or model_store()
         self.variance_threshold = variance_threshold
         self._models_cache: Dict[str, AnalyticalMicroTransformer] = {}
 

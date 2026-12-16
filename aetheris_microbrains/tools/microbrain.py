@@ -32,11 +32,13 @@ _CWD_BRAINS_DIR = Path("memory/store/neuro_brains")
 BRAINS_DIR = _PKG_BRAINS_DIR if _PKG_BRAINS_DIR.exists() else _CWD_BRAINS_DIR
 NAME_PREFIX = "neuro_"
 
-from ..model_registry import artifacts, discover
+from ..model_registry import artifacts, discover, retired
 
 
 def _sources():
-    return discover(None if BRAINS_DIR == _PKG_BRAINS_DIR else [BRAINS_DIR])
+    return {name: folder for name, folder in
+            discover(None if BRAINS_DIR == _PKG_BRAINS_DIR else [BRAINS_DIR]).items()
+            if not retired(name)}
 
 
 _META_CACHE: Dict[str, Any] = {}

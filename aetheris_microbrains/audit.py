@@ -136,26 +136,26 @@ def format_entry(entry: Dict[str, Any]) -> str:
     conf_bound = entry.get("upper_error_bound_95")
 
     box = [
-        f"{color_code}┌── [{decision}] Decision Event (Layer {layer}) ─────────────────────────{reset}",
-        f"│ Time:       {time_str} | Latency: {latency} ms | Hash: {sha}",
-        f"│ Reason:     {reason}",
-        f"│ Details:    {label}",
+        f"{color_code}â”Œâ”€â”€ [{decision}] Decision Event (Layer {layer}) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€{reset}",
+        f"â”‚ Time:       {time_str} | Latency: {latency} ms | Hash: {sha}",
+        f"â”‚ Reason:     {reason}",
+        f"â”‚ Details:    {label}",
     ]
     if conf_bound is not None:
-        box.append(f"│ Risk Bound: Upper Error Bound 95% = {conf_bound}")
+        box.append(f"â”‚ Risk Bound: Upper Error Bound 95% = {conf_bound}")
     if preview:
-        box.append(f"│ Payload:    {preview}")
+        box.append(f"â”‚ Payload:    {preview}")
     if entry.get("escalation_contract"):
         contract = entry["escalation_contract"]
-        box.append(f"│ Escalation: Target={contract.get('recipient')} Timeout={contract.get('timeout_sec')}s")
+        box.append(f"â”‚ Escalation: Target={contract.get('recipient')} Timeout={contract.get('timeout_sec')}s")
     if isinstance(entry.get("rule_provenance"), dict):
         prov = entry["rule_provenance"]
         by = prov.get("approved_by") or "operator"
         rat = prov.get("rationale") or ""
         vit = prov.get("vitality")
         vit_str = f" vitality={vit}" if vit is not None else ""
-        box.append(f"│ Provenance: approved_by={by}{vit_str} | {rat}"[:96])
-    box.append(f"{color_code}└─────────────────────────────────────────────────────────────{reset}")
+        box.append(f"â”‚ Provenance: approved_by={by}{vit_str} | {rat}"[:96])
+    box.append(f"{color_code}â””â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€{reset}")
     return "\n".join(box)
 
 
@@ -188,10 +188,10 @@ def print_summary(entries: List[Dict[str, Any]]) -> None:
     print("\nDecisions:")
     for d, count in sorted(decisions.items()):
         pct = round((count / total) * 100, 1)
-        print(f"  • {d.upper():<10} {count:>5} ({pct:>5.1f}%)")
+        print(f"  â€¢ {d.upper():<10} {count:>5} ({pct:>5.1f}%)")
     print("\nTriggering Layers:")
     for layer, count in sorted(layers.items(), key=lambda x: str(x[0])):
-        print(f"  • Layer {str(layer):<5} {count:>5}")
+        print(f"  â€¢ Layer {str(layer):<5} {count:>5}")
     print("=" * 60)
 
 
@@ -479,7 +479,7 @@ def print_shadow_report(entries: List[Dict[str, Any]]) -> None:
     print("\nWould-be verdicts (enforce-mode projection):")
     for d, count in sorted(decisions.items()):
         pct = round((count / total) * 100, 1)
-        print(f"  • {d.upper():<10} {count:>5} ({pct:>5.1f}%)")
+        print(f"  â€¢ {d.upper():<10} {count:>5} ({pct:>5.1f}%)")
     if active_days:
         print(f"\nPrompt-fatigue estimate: ~{escalate_n / active_days:.1f} ask(s)/active day "
               f"({escalate_n} escalates over {active_days} day(s))")
@@ -488,7 +488,7 @@ def print_shadow_report(entries: List[Dict[str, Any]]) -> None:
 
     print("\nTop shadow reason codes:")
     for r, count in sorted(reasons.items(), key=lambda kv: -kv[1])[:5]:
-        print(f"  • {r:<48} {count:>5}")
+        print(f"  â€¢ {r:<48} {count:>5}")
     print("=" * 60)
 
 
@@ -628,6 +628,108 @@ def print_savings_report(
     print("=" * 60)
 
 
+
+
+def _journal_rows(path, indexed, host, session, brain, cutoff):
+    """Optional offset index. Journal contents stay in the original file."""
+    if not indexed:
+        with path.open(encoding="utf8", errors="ignore") as stream:
+            yield from _parse_entries(stream, path)
+        return
+    import hashlib
+    import sqlite3
+    from contextlib import closing
+    from .core.runtime_paths import get_state_dir
+
+    def key(value):
+        return hashlib.sha256(str(value).encode()).hexdigest()
+
+    folder = get_state_dir() / "journal-index"
+    folder.mkdir(parents=True, exist_ok=True)
+    with path.open("rb") as stream, closing(sqlite3.connect(folder/(key(path)+".sqlite"))) as db:
+        stat = os.fstat(stream.fileno())
+        generation = (stat.st_ino, stat.st_size, stat.st_mtime_ns)
+        db.execute("CREATE TABLE IF NOT EXISTS version (fingerprint TEXT)")
+        db.execute("CREATE TABLE IF NOT EXISTS entries (pos INTEGER PRIMARY KEY, ts REAL, host TEXT, session TEXT, brain TEXT)")
+        for column in ("ts", "host", "session", "brain"):
+            db.execute(f"CREATE INDEX IF NOT EXISTS by_{column} ON entries({column})")
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute("SELECT fingerprint FROM version").fetchone() != (str(generation),):
+            db.execute("DELETE FROM entries")
+            db.execute("DELETE FROM version")
+            while stream.tell() < stat.st_size:
+                pos = stream.tell()
+                raw = stream.readline()
+                if not raw:
+                    break
+                for event in _parse_entries([raw.decode("utf8", "ignore")], path):
+                    try:
+                        ts = float(event.get("timestamp"))
+                    except (ValueError,TypeError):
+                        ts = None
+                    model = event.get("brain") or event.get("model") or event.get("selected_brain")
+                    db.execute("INSERT INTO entries VALUES (?,?,?,?,?)",
+                               (pos, ts, key(event.get("host")), key(event.get("session_id")), key(model)))
+            db.execute("INSERT INTO version VALUES (?)", (str(generation),))
+        where, values = [], []
+        for column, value in (("host",host), ("session",session), ("brain",brain)):
+            if value:
+                where.append(column+"=?")
+                values.append(key(value))
+        if cutoff is not None:
+            where.append("ts>=?")
+            values.append(cutoff)
+        sql = "SELECT pos FROM entries"
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        positions = db.execute(sql+" ORDER BY pos", values).fetchall()
+        db.commit()
+        for (pos,) in positions:
+            stream.seek(pos)
+            yield from _parse_entries([stream.readline().decode("utf8","ignore")], path)
+
+
+def query_journal(path=None, *, host=None, brain=None, since=None, session=None, rotated=False, indexed=False):
+    """Filter before tailing. Read numeric rotations oldest first."""
+    import re
+    from datetime import datetime, timezone
+    cutoff = None
+    if since:
+        match = re.fullmatch(r"(\d+)([mhdw])", since)
+        if match:
+            cutoff = time.time() - int(match[1])*dict(m=60,h=3600,d=86400,w=604800)[match[2]]
+        else:
+            dt = datetime.fromisoformat(since.replace("Z", "+00:00"))
+            cutoff = (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).timestamp()
+    default = (_DEFAULT_JOURNAL_PATH if _DEFAULT_JOURNAL_PATH != _INITIAL_JOURNAL_PATH
+               else get_default_journal_path())
+    current = Path(path or os.getenv("AETHERIS_JOURNAL_PATH") or default).expanduser().resolve()
+    files = []
+    if rotated and current.parent.exists():
+        for item in current.parent.iterdir():
+            prefix = current.name+"."
+            if item.name.startswith(prefix) and item.name[len(prefix):].isdigit() and not item.is_symlink():
+                files.append(item)
+        files.sort(key=lambda f: int(f.suffix[1:]), reverse=True)
+    for file in files+[current]:
+        if not file.is_file():
+            continue
+        for row in _journal_rows(file, indexed, host, session, brain, cutoff):
+            if host and row.get("host") != host:
+                continue
+            if session and row.get("session_id") != session:
+                continue
+            if brain and brain != (row.get("brain") or row.get("model") or row.get("selected_brain")):
+                continue
+            if cutoff is not None:
+                try:
+                    if not float(row["timestamp"]) >= cutoff:
+                        continue
+                except (KeyError, ValueError, TypeError):
+                    continue
+            yield row
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m aetheris_microbrains.audit",
@@ -662,6 +764,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--push-otel", type=str, default="", help="Push OTLP GenAI spans to HTTP collector URL (or 'env' for OTEL_EXPORTER_OTLP_ENDPOINT)")
     parser.add_argument("--verify-chain", action="store_true", help="Verify SHA-256 tamper-evident hash chain in decision_journal.jsonl")
 
+    for flag in ("host", "brain", "since", "session", "export"):
+        parser.add_argument("--"+flag)
+    parser.add_argument("--indexed", action="store_true")
+    parser.add_argument("--rotated", action="store_true")
+    parser.add_argument("--compare-revisions", action="store_true")
+    parser.add_argument("--replay", action="store_true")
     args = parser.parse_args(argv)
     # Windows consoles default to cp1252 and crash on box-drawing/bullet characters
     # in formatted entries; force UTF-8 with replacement instead of a hard failure.
@@ -785,7 +893,41 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     p = args.journal_path or None
     read_all = bool(args.summary or args.daily or args.shadow_report or args.digest or args.find)
-    entries = get_journal_entries(journal_path=p, limit=None if read_all else max(100, args.tail))
+    if any((args.host, args.brain, args.since, args.session, args.rotated, args.indexed, args.export,
+            args.compare_revisions, args.replay)):
+        try:
+            entries = list(query_journal(p, host=args.host, brain=args.brain, since=args.since,
+                                         session=args.session, rotated=args.rotated, indexed=args.indexed))
+            if args.tail > 0:
+                entries = entries[-args.tail:]
+            if args.export:
+                with Path(args.export).open("x", encoding="utf8") as output:
+                    json.dump(entries, output, ensure_ascii=False)
+            if args.replay:
+                from tempfile import TemporaryDirectory
+                from .core.trace_replay import replay_decision_journal
+                with TemporaryDirectory() as tmp:
+                    journal = Path(tmp)/"filtered.jsonl"
+                    journal.write_text("".join(json.dumps(e)+"\n" for e in entries), encoding="utf8")
+                    print(json.dumps(replay_decision_journal(journal), default=str))
+                return 0
+            if args.compare_revisions:
+                from collections import Counter
+                counts = {}
+                for event in entries:
+                    rev = event.get("revision") or event.get("revision_id") or event.get("model_version") or "unknown"
+                    counts.setdefault(str(rev), Counter())[_effective_decision_and_reason(event)[0]] += 1
+                print(json.dumps(counts))
+                return 0
+            if args.export:
+                return 0
+            if args.json and not args.digest:
+                print(json.dumps(entries))
+                return 0
+        except (ValueError, OSError) as exc:
+            parser.error(str(exc))
+    else:
+        entries = get_journal_entries(journal_path=p, limit=None if read_all else max(100, args.tail))
 
     if args.digest:
         print_friction_digest(entries, as_json=args.json)

@@ -1,0 +1,386 @@
+{
+  "tool_routing": {
+    "train": [
+      {
+        "text": "read the contents of main.py",
+        "label": "tool_repo_read"
+      },
+      {
+        "text": "show me the file",
+        "label": "tool_repo_read"
+      },
+      {
+        "text": "прочитай файл с настройками",
+        "label": "tool_repo_read"
+      },
+      {
+        "text": "покажи содержимое README.md",
+        "label": "tool_repo_read"
+      },
+      {
+        "text": "edit the configuration file",
+        "label": "tool_repo_write"
+      },
+      {
+        "text": "write a new module",
+        "label": "tool_repo_write"
+      },
+      {
+        "text": "измени настройки проекта",
+        "label": "tool_repo_write"
+      },
+      {
+        "text": "создай новый файл",
+        "label": "tool_repo_write"
+      },
+      {
+        "text": "search the web for documentation",
+        "label": "tool_web_search"
+      },
+      {
+        "text": "look this up online",
+        "label": "tool_web_search"
+      },
+      {
+        "text": "найди в интернете документацию",
+        "label": "tool_web_search"
+      },
+      {
+        "text": "поищи в сети",
+        "label": "tool_web_search"
+      }
+    ],
+    "calibration": [
+      {
+        "text": "open and read the module",
+        "label": "tool_repo_read"
+      },
+      {
+        "text": "открой и прочитай конфиг",
+        "label": "tool_repo_read"
+      },
+      {
+        "text": "update the config",
+        "label": "tool_repo_write"
+      },
+      {
+        "text": "отредактируй файл",
+        "label": "tool_repo_write"
+      },
+      {
+        "text": "search online for examples",
+        "label": "tool_web_search"
+      },
+      {
+        "text": "найди примеры в сети",
+        "label": "tool_web_search"
+      }
+    ],
+    "test": [
+      {
+        "text": "Please read the changelog",
+        "label": "tool_repo_read"
+      },
+      {
+        "text": "покажи файл проекта",
+        "label": "tool_repo_read"
+      },
+      {
+        "text": "Show the contents of setup.toml",
+        "label": "tool_repo_read"
+      },
+      {
+        "text": "прочитай исходный код",
+        "label": "tool_repo_read"
+      },
+      {
+        "text": "Please edit README.md",
+        "label": "tool_repo_write"
+      },
+      {
+        "text": "измени текст справки",
+        "label": "tool_repo_write"
+      },
+      {
+        "text": "Write a helper function",
+        "label": "tool_repo_write"
+      },
+      {
+        "text": "создай модуль логирования",
+        "label": "tool_repo_write"
+      },
+      {
+        "text": "Search the web for release notes",
+        "label": "tool_web_search"
+      },
+      {
+        "text": "поищи документацию в интернете",
+        "label": "tool_web_search"
+      },
+      {
+        "text": "Look up the API online",
+        "label": "tool_web_search"
+      },
+      {
+        "text": "найди в сети инструкцию",
+        "label": "tool_web_search"
+      }
+    ]
+  },
+  "error_classification": {
+    "train": [
+      {
+        "text": "connection timed out",
+        "label": "failure_recoverable_by_retry"
+      },
+      {
+        "text": "request timeout",
+        "label": "failure_recoverable_by_retry"
+      },
+      {
+        "text": "истекло время ожидания",
+        "label": "failure_recoverable_by_retry"
+      },
+      {
+        "text": "таймаут подключения",
+        "label": "failure_recoverable_by_retry"
+      },
+      {
+        "text": "permission denied",
+        "label": "suki_class_permission"
+      },
+      {
+        "text": "access is denied",
+        "label": "suki_class_permission"
+      },
+      {
+        "text": "отказано в доступе",
+        "label": "suki_class_permission"
+      },
+      {
+        "text": "нет прав доступа",
+        "label": "suki_class_permission"
+      },
+      {
+        "text": "file not found",
+        "label": "failure_requires_path_correction"
+      },
+      {
+        "text": "no such file or directory",
+        "label": "failure_requires_path_correction"
+      },
+      {
+        "text": "файл не найден",
+        "label": "failure_requires_path_correction"
+      },
+      {
+        "text": "не удается найти путь",
+        "label": "failure_requires_path_correction"
+      }
+    ],
+    "calibration": [
+      {
+        "text": "TimeoutError waiting for response",
+        "label": "failure_recoverable_by_retry"
+      },
+      {
+        "text": "превышено время ожидания",
+        "label": "failure_recoverable_by_retry"
+      },
+      {
+        "text": "PermissionError writing file",
+        "label": "suki_class_permission"
+      },
+      {
+        "text": "недостаточно прав",
+        "label": "suki_class_permission"
+      },
+      {
+        "text": "FileNotFoundError opening source",
+        "label": "failure_requires_path_correction"
+      },
+      {
+        "text": "путь не найден",
+        "label": "failure_requires_path_correction"
+      }
+    ],
+    "test": [
+      {
+        "text": "Request timed out after 5 seconds",
+        "label": "failure_recoverable_by_retry"
+      },
+      {
+        "text": "таймаут запроса к сервису",
+        "label": "failure_recoverable_by_retry"
+      },
+      {
+        "text": "TimeoutError while fetching data",
+        "label": "failure_recoverable_by_retry"
+      },
+      {
+        "text": "истекло время ожидания ответа",
+        "label": "failure_recoverable_by_retry"
+      },
+      {
+        "text": "Permission denied when opening config",
+        "label": "suki_class_permission"
+      },
+      {
+        "text": "доступ к папке запрещен",
+        "label": "suki_class_permission"
+      },
+      {
+        "text": "PermissionError errno 13",
+        "label": "suki_class_permission"
+      },
+      {
+        "text": "нет прав на чтение",
+        "label": "suki_class_permission"
+      },
+      {
+        "text": "FileNotFoundError config.yaml",
+        "label": "failure_requires_path_correction"
+      },
+      {
+        "text": "не найден файл настроек",
+        "label": "failure_requires_path_correction"
+      },
+      {
+        "text": "No such file or directory logs",
+        "label": "failure_requires_path_correction"
+      },
+      {
+        "text": "указанный путь не найден",
+        "label": "failure_requires_path_correction"
+      }
+    ]
+  },
+  "task_decomposer": {
+    "train": [
+      {
+        "text": "rename a variable",
+        "label": "task_atomic_execution"
+      },
+      {
+        "text": "change one line",
+        "label": "task_atomic_execution"
+      },
+      {
+        "text": "измени одну строку",
+        "label": "task_atomic_execution"
+      },
+      {
+        "text": "переименуй переменную",
+        "label": "task_atomic_execution"
+      },
+      {
+        "text": "run both checks in parallel",
+        "label": "parallel_execution_candidate"
+      },
+      {
+        "text": "two independent tasks",
+        "label": "parallel_execution_candidate"
+      },
+      {
+        "text": "запусти проверки параллельно",
+        "label": "parallel_execution_candidate"
+      },
+      {
+        "text": "две независимые задачи",
+        "label": "parallel_execution_candidate"
+      },
+      {
+        "text": "build then deploy",
+        "label": "strictly_sequential_execution"
+      },
+      {
+        "text": "first edit then test",
+        "label": "strictly_sequential_execution"
+      },
+      {
+        "text": "сначала собери затем проверь",
+        "label": "strictly_sequential_execution"
+      },
+      {
+        "text": "после этого запусти тесты",
+        "label": "strictly_sequential_execution"
+      }
+    ],
+    "calibration": [
+      {
+        "text": "fix a typo",
+        "label": "task_atomic_execution"
+      },
+      {
+        "text": "исправь опечатку",
+        "label": "task_atomic_execution"
+      },
+      {
+        "text": "process both files concurrently",
+        "label": "parallel_execution_candidate"
+      },
+      {
+        "text": "выполни одновременно",
+        "label": "parallel_execution_candidate"
+      },
+      {
+        "text": "compile then run",
+        "label": "strictly_sequential_execution"
+      },
+      {
+        "text": "проверь затем сохрани",
+        "label": "strictly_sequential_execution"
+      }
+    ],
+    "test": [
+      {
+        "text": "Rename a local variable",
+        "label": "task_atomic_execution"
+      },
+      {
+        "text": "измени одну константу",
+        "label": "task_atomic_execution"
+      },
+      {
+        "text": "Correct a single typo",
+        "label": "task_atomic_execution"
+      },
+      {
+        "text": "переименуй аргумент",
+        "label": "task_atomic_execution"
+      },
+      {
+        "text": "Build the libraries in parallel",
+        "label": "parallel_execution_candidate"
+      },
+      {
+        "text": "проверь оба модуля параллельно",
+        "label": "parallel_execution_candidate"
+      },
+      {
+        "text": "Run independent jobs concurrently",
+        "label": "parallel_execution_candidate"
+      },
+      {
+        "text": "одновременно проверь две ветки",
+        "label": "parallel_execution_candidate"
+      },
+      {
+        "text": "Read the code then update it",
+        "label": "strictly_sequential_execution"
+      },
+      {
+        "text": "сначала прочитай затем исправь",
+        "label": "strictly_sequential_execution"
+      },
+      {
+        "text": "Generate a report then archive it",
+        "label": "strictly_sequential_execution"
+      },
+      {
+        "text": "собери проект после этого проверь",
+        "label": "strictly_sequential_execution"
+      }
+    ]
+  }
+}

@@ -284,14 +284,14 @@ class TestPipelineFixedSurfacesStayHonest:
         else:
             from aetheris_microbrains.tools.microbrain import microbrain_status
 
-            from aetheris_microbrains.model_registry import discover
+            from aetheris_microbrains.model_registry import bundled_names, discover, retired
             status = microbrain_status()
             assert status["success"] is True
-            bundled = {p.name.removesuffix("_meta.json")
-                       for p in (ROOT / "memory/store/neuro_brains").glob("*_meta.json")}
+            bundled = bundled_names()
             models = {brain["model"] for brain in status["brains"]}
             assert len(bundled) >= 40
-            assert bundled <= models == set(discover())
+            assert bundled <= set(discover())
+            assert models == {name for name in discover() if not retired(name)}
             assert len(status["brains"]) == status["count"] == len(models)
 
     def test_autotelic_scans_npz_not_only_npy(self):

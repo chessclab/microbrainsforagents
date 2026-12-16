@@ -40,10 +40,15 @@ CANONICAL_STORE_DIRS: List[Path] = [
     _PKG_STORE_DIR,
     _CWD_STORE_DIR,
 ]
-from ..model_registry import store as model_store
+from ..model_registry import store as _runtime_store, bundled_names
 
 # Compatibility snapshot for callers importing STORE_DIR. Resolve I/O paths per call.
-STORE_DIR = model_store()
+STORE_DIR = _INITIAL_STORE = _runtime_store()
+
+
+def model_store() -> Path:
+    """Honor explicit legacy overrides, otherwise resolve the current state root."""
+    return STORE_DIR if STORE_DIR != _INITIAL_STORE else _runtime_store()
 
 
 class AnalyticalMicroTransformer:
@@ -805,6 +810,10 @@ class AnalyticalMicroTransformer:
 
     def save(self, directory: Optional[Path] = None):
         target_dir = directory or model_store()
+        from ..model_registry import check_name
+        check_name(self.name)
+        if target_dir.resolve().is_relative_to(_PKG_STORE_DIR.resolve()):
+            raise ValueError("Bundled models are read-only")
         target_dir.mkdir(parents=True, exist_ok=True)
         weights_file = target_dir / f"{self.name}_weights.npz"
         meta_file = target_dir / f"{self.name}_meta.json"
@@ -874,6 +883,8 @@ class AnalyticalMicroTransformer:
             "eval_sample_id": getattr(self, "eval_sample_id", None),
             "weights_sha256": weights_sha256,
             "revision_id": rev_id,
+            "parent_revision": getattr(self, "revision_id", None) or getattr(self, "source_digest", None),
+            "provenance": getattr(self, "provenance", {}),
             "hopfield_rules_count": len(self.hopfield_keys),
             "induction_heads": list(getattr(self, "induction_heads", [])),
             "updated_at": updated_at,
@@ -934,7 +945,10 @@ class AnalyticalMicroTransformer:
                 continue
             dp = Path(d)
             man_path = dp / f"{name}.manifest.json"
-            if man_path.exists():
+            bundled = dp.resolve() == _PKG_STORE_DIR
+            if bundled and name not in bundled_names():
+                continue
+            if not bundled and man_path.exists():
                 try:
                     cand_man = json.loads(man_path.read_text(encoding="utf-8"))
                     rel_w = cand_man.get("weights_file")
@@ -979,7 +993,7 @@ class AnalyticalMicroTransformer:
                 manifest_obj = active_manifest
                 if manifest_obj is None:
                     manifest_file = chosen_dir / f"{name}.manifest.json"
-                    if manifest_file.exists():
+                    if chosen_dir.resolve() != _PKG_STORE_DIR and manifest_file.exists():
                         manifest_obj = json.loads(manifest_file.read_text(encoding="utf-8"))
                 if manifest_obj is not None:
                     if (
@@ -1041,6 +1055,8 @@ class AnalyticalMicroTransformer:
             min_req = max(1, math.ceil(1.0 / max(1e-6, obj.conformal_alpha)) - 1)
             obj.conformal_guarantee_valid = bool(meta.get("conformal_guarantee_valid", obj.conformal_basis == "held_out" and obj.n_calibration_samples >= min_req))
             obj.weights_sha256 = actual_sha
+            obj.source_digest = actual_sha
+            obj.provenance = meta.get("provenance", {})
             obj.induction_heads = list(meta.get("induction_heads", []))
             return obj
         except Exception:
