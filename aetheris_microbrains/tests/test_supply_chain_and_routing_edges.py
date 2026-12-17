@@ -123,7 +123,7 @@ def test_sbom_default_components(tmp_path):
 
 def test_pydantic_list_limits_are_enforced():
     # Optional [server] dependencies: skip cleanly in a minimal install.
-    pytest.importorskip("pydantic")
+    pytest.importorskip("pydantic", minversion="2.0")
     pytest.importorskip("fastapi")
     pytest.importorskip("yaml")
     from pydantic import ValidationError

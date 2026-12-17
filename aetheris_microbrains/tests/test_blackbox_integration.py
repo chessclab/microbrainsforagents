@@ -34,7 +34,7 @@ def test_core_isolation_has_zero_pydantic_or_numpy():
 
 
 def test_blackbox_lossless_r37_go2_flight_import_and_blob(tmp_path):
-    pytest.importorskip("pydantic")
+    pytest.importorskip("pydantic", minversion="2.6")
     from aetheris_microbrains.blackbox.adapters.microbrains import MicrobrainsAdapter
     from aetheris_microbrains.blackbox.events import EventKind
     from aetheris_microbrains.blackbox.log import EventLog
@@ -87,7 +87,7 @@ def test_blackbox_lossless_r37_go2_flight_import_and_blob(tmp_path):
 
 
 def test_blackbox_verdicts_fail_closed_on_tampered_flight_or_event_log(tmp_path):
-    pytest.importorskip("pydantic")
+    pytest.importorskip("pydantic", minversion="2.6")
     from aetheris_microbrains.blackbox.adapters.microbrains import MicrobrainsAdapter
     from aetheris_microbrains.blackbox.events import Actor, EventKind
     from aetheris_microbrains.blackbox.recorder import Recorder
@@ -137,7 +137,7 @@ def test_blackbox_verdicts_fail_closed_on_tampered_flight_or_event_log(tmp_path)
 
 
 def test_blackbox_failuredb_and_cli_passthrough(tmp_path, capsys):
-    pytest.importorskip("pydantic")
+    pytest.importorskip("pydantic", minversion="2.6")
     from aetheris_microbrains.blackbox.failuredb import FailureDB
     from aetheris_microbrains.blackbox.store import Index
     from aetheris_microbrains.cli import main
@@ -164,7 +164,7 @@ def test_blackbox_failuredb_and_cli_passthrough(tmp_path, capsys):
 
 
 def test_blackbox_prune_and_rollover_preserve_chains_and_memory(tmp_path, capsys):
-    pytest.importorskip("pydantic")
+    pytest.importorskip("pydantic", minversion="2.6")
     import json
     from aetheris_microbrains.blackbox.events import Actor, EventKind
     from aetheris_microbrains.blackbox.failuredb import FailureDB
@@ -250,7 +250,7 @@ def test_blackbox_prune_and_rollover_preserve_chains_and_memory(tmp_path, capsys
 
 
 def test_idempotent_failure_counts_across_consolidate_prune_and_resync(tmp_path):
-    pytest.importorskip("pydantic")
+    pytest.importorskip("pydantic", minversion="2.6")
     import json
     from aetheris_microbrains.blackbox.consolidate import consolidate_run
     from aetheris_microbrains.blackbox.events import Actor, EventKind
@@ -298,7 +298,7 @@ def test_idempotent_failure_counts_across_consolidate_prune_and_resync(tmp_path)
 
 
 def test_prune_skips_active_running_run_and_eventlog_serializes_concurrent_writes(tmp_path):
-    pytest.importorskip("pydantic")
+    pytest.importorskip("pydantic", minversion="2.6")
     import json
     from concurrent.futures import ThreadPoolExecutor
     from aetheris_microbrains.blackbox.events import Actor, Event, EventKind
@@ -342,7 +342,7 @@ def test_prune_skips_active_running_run_and_eventlog_serializes_concurrent_write
 
 
 def test_archive_preserves_full_verifiable_anchor_and_verdicts_separate_availability(tmp_path):
-    pytest.importorskip("pydantic")
+    pytest.importorskip("pydantic", minversion="2.6")
     from aetheris_microbrains.blackbox.events import Actor, EventKind
     from aetheris_microbrains.blackbox.log import EventLog
     from aetheris_microbrains.blackbox.recorder import Recorder
@@ -431,7 +431,7 @@ def test_archive_preserves_full_verifiable_anchor_and_verdicts_separate_availabi
 
 
 def test_direct_failuredb_resync_resumed_run_truncated_log_and_mixed_run_id(tmp_path):
-    pytest.importorskip("pydantic")
+    pytest.importorskip("pydantic", minversion="2.6")
     import json
     from aetheris_microbrains.blackbox.events import Actor, Event, EventKind
     from aetheris_microbrains.blackbox.failuredb import FailureDB
@@ -493,7 +493,7 @@ def test_direct_failuredb_resync_resumed_run_truncated_log_and_mixed_run_id(tmp_
 
 
 def test_legacy_failuredb_migration_regressions_reject_and_strict_evidence_sufficiency(tmp_path):
-    pytest.importorskip("pydantic")
+    pytest.importorskip("pydantic", minversion="2.6")
     import json
     from aetheris_microbrains.blackbox.events import Actor, EventKind
     from aetheris_microbrains.blackbox.failuredb import FailureDB
@@ -569,7 +569,7 @@ def test_legacy_failuredb_migration_regressions_reject_and_strict_evidence_suffi
 
 
 def test_archived_legacy_migration_with_new_failure_and_verdict_bound_evidence(tmp_path):
-    pytest.importorskip("pydantic")
+    pytest.importorskip("pydantic", minversion="2.6")
     import json
     from aetheris_microbrains.blackbox.events import Actor, EventKind
     from aetheris_microbrains.blackbox.failuredb import FailureDB
