@@ -164,8 +164,8 @@ def _cmd_redteam(_args: argparse.Namespace) -> int:
 def _cmd_gate(args: argparse.Namespace) -> int:
     from .verdicts import evaluate_evolution_run, record_decision
 
-    report = evaluate_evolution_run(args.run_dir)
-    if not args.dry_run:
+    report = evaluate_evolution_run(args.run_dir, require_evidence=args.require_evidence)
+    if not args.dry_run and report.integrity_verified:
         record_decision(args.run_dir, report)
     print(json.dumps(report.model_dump(), indent=2))
     return {
@@ -338,6 +338,11 @@ def main(argv: list[str] | None = None) -> int:
     gate = sub.add_parser("gate", help="decide accept/reject/rollback from recorded evolution verdicts")
     gate.add_argument("run_dir", type=Path)
     gate.add_argument("--dry-run", action="store_true", help="do not append the decision event")
+    gate.add_argument(
+        "--require-evidence",
+        action="store_true",
+        help="reject if any referenced artifact blob is missing from blobs/",
+    )
     gate.set_defaults(func=_cmd_gate)
 
     lineage = sub.add_parser("lineage", help="print a run's ancestor chain")

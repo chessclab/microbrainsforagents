@@ -415,9 +415,78 @@ def test_archive_preserves_full_verifiable_anchor_and_verdicts_separate_availabi
 
     prune_runs(eval_root, blobs_only=True, max_mb=0)
     after = evaluate_evolution_run(ev_dir)
+    assert after.decision == "accept"
     assert after.integrity_verified is True
     assert after.source_integrity_verified is True
     assert after.artifacts_verified is True
     assert after.evidence_available is False
     assert after.missing_artifacts == [blob_ref]
     assert after.replayable is False
+
+    strict_after = evaluate_evolution_run(ev_dir, require_evidence=True)
+    assert strict_after.decision == "reject"
+    assert strict_after.evidence_available is False
+    assert strict_after.replayable is False
+    assert any("unavailable" in r for r in strict_after.reasons)
+
+
+def test_direct_failuredb_resync_resumed_run_truncated_log_and_mixed_run_id(tmp_path):
+    pytest.importorskip("pydantic")
+    import json
+    from aetheris_microbrains.blackbox.events import Actor, Event, EventKind
+    from aetheris_microbrains.blackbox.failuredb import FailureDB
+    from aetheris_microbrains.blackbox.log import ChainError, EventLog
+    from aetheris_microbrains.blackbox.recorder import Recorder
+    from aetheris_microbrains.blackbox.store import Index
+    from aetheris_microbrains.blackbox.verdicts import evaluate_evolution_run
+    from aetheris_microbrains.blackbox.workspace import prune_runs, sync_workspace
+
+    # 1. Direct FailureDB.record() without run_id/event_hash propagates count increments on re-sync
+    runs_root = tmp_path / "runs"
+    rdir = runs_root / "r1"
+    with Recorder.open(rdir, agent="go2", run_id="direct-1"):
+        pass
+    ws_db = tmp_path / "workspace.db"
+    with Index(rdir / "index.db") as idx:
+        FailureDB(idx).record("stall", "same stall", detail={"k": 1})
+    sync_workspace(runs_root, ws_db)
+    with Index(ws_db) as idx:
+        assert FailureDB(idx).all()[0].count == 1
+    with Index(rdir / "index.db") as idx:
+        rec2 = FailureDB(idx).record("stall", "same stall", detail={"k": 1})
+        assert rec2.count == 2
+    sync_workspace(runs_root, ws_db)
+    with Index(ws_db) as idx:
+        assert FailureDB(idx).all()[0].count == 2
+
+    # 2. Resumed run (run.start -> run.end -> run.start) is active and protected from prune
+    mpath = rdir / "manifest.json"
+    m = json.loads(mpath.read_text(encoding="utf-8"))
+    m["created_at"] = 1.0
+    mpath.write_text(json.dumps(m), encoding="utf-8")
+    resumed = Recorder.open(rdir, agent="go2", run_id="direct-1")
+    resumed.index.close()
+    prune_rep = prune_runs(runs_root, db_path=ws_db, older_than="1s", keep_last=0, max_mb=0, now=10_000.0)
+    assert "direct-1" in prune_rep.skipped_active_run_ids
+    assert rdir.is_dir()
+
+    # 3. Truncated last line in events.jsonl returns structured reject (no uncaught ChainError)
+    trunc_dir = tmp_path / "truncated_run"
+    with Recorder.open(trunc_dir, agent="go2", run_id="trunc-1") as rec:
+        rec.record(EventKind.NOTE, {"msg": "ok"}, actor=Actor.AGENT)
+    ev_file = trunc_dir / "events.jsonl"
+    ev_file.write_text(ev_file.read_text(encoding="utf-8") + '{"seq":99,"broken', encoding="utf-8")
+    trunc_rep = evaluate_evolution_run(trunc_dir)
+    assert trunc_rep.decision == "reject"
+    assert trunc_rep.rollback_recommended is True
+    assert trunc_rep.integrity_verified is False
+
+    # 4. Two distinct run_ids in one valid-hash chain fail EventLog.verify()
+    mixed_path = tmp_path / "mixed" / "events.jsonl"
+    log = EventLog(mixed_path, run_id="run-A")
+    e0 = log.append(Event(seq=0, run_id="run-A", kind=EventKind.NOTE, payload={"n": 0}))
+    e1 = Event(seq=1, run_id="run-B", kind=EventKind.NOTE, payload={"n": 1}, prev_hash=e0.hash).sealed()
+    with mixed_path.open("a", encoding="utf-8", newline="\n") as fh:
+        fh.write(json.dumps(e1.model_dump(mode="json")) + "\n")
+    with pytest.raises(ChainError, match="run_id mismatch"):
+        EventLog(mixed_path).verify()

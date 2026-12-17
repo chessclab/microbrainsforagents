@@ -455,17 +455,25 @@ def _run_lifecycle_state(run_dir: Path, run_id: str) -> str:
             _ = exc
 
     events_path = run_dir / "events.jsonl"
-    has_run_end = False
+    last_lifecycle: str | None = None
     if events_path.is_file():
         try:
-            for line in events_path.read_text(encoding="utf-8", errors="replace").splitlines():
-                if '"run.end"' in line:
-                    has_run_end = True
-                    break
+            for raw_line in events_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                line = raw_line.strip()
+                if not line:
+                    continue
+                try:
+                    kind = json.loads(line).get("kind")
+                except ValueError:
+                    kind = "run.start" if '"run.start"' in line else ("run.end" if '"run.end"' in line else None)
+                if kind in ("run.start", "run.end"):
+                    last_lifecycle = kind
         except OSError as exc:
             _ = exc
 
-    if not has_run_end and ended_at is None and db_status == "running":
+    if last_lifecycle == "run.start" or (
+        last_lifecycle is None and ended_at is None and db_status == "running"
+    ):
         return "running"
     if (run_dir / "epochs.jsonl").is_file():
         return "sealed"

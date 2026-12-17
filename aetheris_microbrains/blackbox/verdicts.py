@@ -159,11 +159,16 @@ def evaluate_events(events: list[Event], run_id: str = "") -> VerdictGateReport:
     )
 
 
-def evaluate_evolution_run(run_dir: Path | str) -> VerdictGateReport:
+def evaluate_evolution_run(
+    run_dir: Path | str,
+    *,
+    require_evidence: bool = False,
+) -> VerdictGateReport:
     root = Path(run_dir)
-    log = EventLog(root / "events.jsonl")
     try:
+        log = EventLog(root / "events.jsonl")
         log.verify()
+        events = list(log.iter_events())
     except (ChainError, OSError, ValueError) as exc:
         return VerdictGateReport(
             run_id="",
@@ -176,7 +181,6 @@ def evaluate_evolution_run(run_dir: Path | str) -> VerdictGateReport:
             replayable=False,
             reasons=[f"event log integrity failure: {exc}"],
         )
-    events = list(log.iter_events())
     report = evaluate_events(events, run_id=events[0].run_id if events else "")
 
     refs = sorted({ref for event in events for ref in event.refs if isinstance(ref, str) and ref})
@@ -207,6 +211,9 @@ def evaluate_evolution_run(run_dir: Path | str) -> VerdictGateReport:
     if not artifacts_ok:
         decision = "reject"
         reasons.append(f"corrupted artifact blob(s): {corrupted[:5]}")
+    if require_evidence and not evidence_available:
+        decision = "reject"
+        reasons.append(f"required evidence artifact(s) unavailable: {missing[:5]}")
     replayable = (
         report.integrity_verified
         and report.source_integrity_verified

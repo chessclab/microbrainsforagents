@@ -175,6 +175,10 @@ class EventLog:
                 if event.prev_hash is not None:
                     raise ChainError("first event has a prev_hash")
             else:
+                if event.run_id != prev.run_id:
+                    raise ChainError(
+                        f"run_id mismatch at seq {event.seq}: expected {prev.run_id!r}, got {event.run_id!r}"
+                    )
                 if event.seq != prev.seq + 1:
                     raise ChainError(f"seq gap after {prev.seq}: got {event.seq}")
                 if event.prev_hash != prev.hash:

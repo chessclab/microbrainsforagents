@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import time
+import uuid
 from collections.abc import Mapping
 from typing import Any, Literal
 
@@ -166,45 +167,35 @@ class FailureDB:
             fields = {"summary": summary}
         signature = signature_of(taxonomy, fields)
         payload = {"summary": summary, "detail": detail, "fix_attempts": []}
-        if run_id is not None and event_hash is not None:
-            occ_cur = self._conn.execute(
-                """
-                INSERT OR IGNORE INTO failure_occurrences(signature, run_id, event_hash, ts)
-                VALUES (?, ?, ?, ?)
-                """,
-                (signature, str(run_id), str(event_hash), now),
-            )
-            inserted = occ_cur.rowcount == 1
-            existing = self._fetch(signature)
-            if existing is None:
-                self._conn.execute(
-                    """
-                    INSERT INTO failures(signature, taxonomy, first_seen, last_seen, count, payload)
-                    VALUES (?, ?, ?, ?, 1, ?)
-                    """,
-                    (signature, taxonomy, now, now, json.dumps(payload, default=str)),
-                )
-            elif inserted:
-                self._conn.execute(
-                    """
-                    UPDATE failures
-                    SET first_seen = MIN(first_seen, ?),
-                        last_seen = MAX(last_seen, ?),
-                        count = count + 1
-                    WHERE signature = ?
-                    """,
-                    (now, now, signature),
-                )
-        else:
+        eff_run_id = str(run_id) if run_id is not None else "__direct__"
+        eff_event_hash = str(event_hash) if event_hash is not None else uuid.uuid4().hex
+        occ_cur = self._conn.execute(
+            """
+            INSERT OR IGNORE INTO failure_occurrences(signature, run_id, event_hash, ts)
+            VALUES (?, ?, ?, ?)
+            """,
+            (signature, eff_run_id, eff_event_hash, now),
+        )
+        inserted = occ_cur.rowcount == 1
+        existing = self._fetch(signature)
+        if existing is None:
             self._conn.execute(
                 """
                 INSERT INTO failures(signature, taxonomy, first_seen, last_seen, count, payload)
                 VALUES (?, ?, ?, ?, 1, ?)
-                ON CONFLICT(signature) DO UPDATE SET
-                    last_seen = excluded.last_seen,
-                    count = failures.count + 1
                 """,
                 (signature, taxonomy, now, now, json.dumps(payload, default=str)),
+            )
+        elif inserted:
+            self._conn.execute(
+                """
+                UPDATE failures
+                SET first_seen = MIN(first_seen, ?),
+                    last_seen = MAX(last_seen, ?),
+                    count = count + 1
+                WHERE signature = ?
+                """,
+                (now, now, signature),
             )
         self._conn.commit()
         record = self.lookup(signature)
