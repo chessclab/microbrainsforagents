@@ -109,7 +109,8 @@ def test_hermes_execute_code_python_ast_and_matcher():
         assert tool_name in spec.tool_matcher
 
 
-def test_mcp_server_stdio_handshake_and_tools():
+@pytest.mark.parametrize("seal", ["0", "1"])
+def test_mcp_server_stdio_handshake_and_tools(tmp_path, seal):
     """Real MCP stdio handshake (`initialize`, `list_tools`, `call_tool`) works end-to-end."""
     try:
         from mcp import ClientSession
@@ -121,6 +122,7 @@ def test_mcp_server_stdio_handshake_and_tools():
     params = StdioServerParameters(
         command=sys.executable,
         args=["-m", "aetheris_microbrains.mcp_server"],
+        env={"AETHERIS_STATE_DIR": str(tmp_path), "AETHERIS_SEAL_OUTPUT": seal},
         cwd=repo_root,
     )
 
@@ -165,11 +167,13 @@ def test_mcp_server_stdio_handshake_and_tools():
                 scrub_payload = json.loads(scrub_call.content[0].text)
                 assert scrub_payload["secrets_found"] is True
                 assert scrub_payload["injection_detected"] is True
+                assert scrub_payload["redacted_text"].startswith("<data_") == (seal == "1")
 
                 dir_call = await session.call_tool(
                     "microbrain_directives",
                     {"action": "select", "token_budget": 400},
                 )
+                assert not dir_call.isError, dir_call.content[0].text
                 dir_payload = json.loads(dir_call.content[0].text)
                 assert "selected" in dir_payload
 

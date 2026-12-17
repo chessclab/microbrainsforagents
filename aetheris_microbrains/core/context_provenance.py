@@ -563,6 +563,20 @@ def tool_output_envelope(
 _SEGMENT_TAG_RE = re.compile(r"<\s*/?\s*(instruction|data|tool_result|policy)\b", re.IGNORECASE)
 
 
+_CHAT_MARKER = re.compile(r"\[/?(?:INST|SYSTEM|ASSISTANT|USER|TOOL)\]|###\s*(?:assistant|system|user)\s*:", re.I)
+
+
+def frame_tool_text(text: str) -> str:
+    """Render one already scrubbed text result. Never use prompt syntax as authority."""
+    nonce = secrets.token_hex(16)
+    # Visible escapes survive removal of zero-width characters. Escape the whole
+    # block after joining fragments so a split delimiter cannot cross a boundary.
+    body = text.replace("&", "&amp;").replace("<", "&lt;")
+    body = _CHAT_MARKER.sub(lambda m: f"&#{ord(m[0][0])};" + m[0][1:], body)
+    body = re.sub(nonce, "[nonce]", body, flags=re.IGNORECASE | re.ASCII)
+    return f'<data_{nonce} trust="untrusted">\n{body}\n</data_{nonce}>'
+
+
 def _escape_content(text: str, nonce: str) -> str:
     """Neutralize delimiter-like text so content cannot close or open a segment."""
     out = str(text)

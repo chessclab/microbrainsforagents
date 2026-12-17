@@ -141,6 +141,12 @@ Importing `aetheris_microbrains` is side-effect clean: it does **not** mutate `s
 
 ### Unified `aetheris` CLI
 
+**Optional tool output framing.** Set `AETHERIS_SEAL_OUTPUT=1` in the process running the hook, MCP gateway or MCP server. Restart a running service to pick up environment changes. Leave unset to preserve the original output. For replacement-capable PostToolUse hosts, enable the existing replacement capability or set `AETHERIS_POST_REPLACE_OUTPUT=1` only if the host accepts replacements.
+
+Each nonempty text result receives a fresh 128-bit hexadecimal identifier in matching data tags after scanning, redaction and any compression. The renderer escapes angle-bracket openers, ampersands and common chat markers. The gateway wraps the final preview as one block. The MCP scrub tool wraps its `redacted_text` field. Quarantine still overrides the preview. Structured hook values, shadow mode and warning-only hosts keep their existing behavior. Generic and plugin adapters must consume the returned redacted value for framing to reach the model.
+
+Framing changes literal text and can affect downstream parsers. Keep it off for byte-exact consumers. It distinguishes untrusted data visually and syntactically. Natural-language instructions inside a block can still influence a model. Keep capability checks and policy enforcement active.
+
 See the [R33 observer replay and R34 strategy comparison](docs/R33.md) for field accounting, measurements, and next-stage gates.
 
 See the [R31 evaluation guide](docs/R31.md) for paired comparisons, rejection experiments, review thresholds and rollback rehearsal.

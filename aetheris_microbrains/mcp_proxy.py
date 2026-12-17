@@ -1228,8 +1228,13 @@ class MCPProxyGateway:
         secret_types = list(scrub["secret_types"])
         if vault_hits and "vault_brokered_secret" not in secret_types:
             secret_types.append("vault_brokered_secret")
+        preview = folded["preview"]
+        if preview and os.getenv("AETHERIS_SEAL_OUTPUT") == "1":
+            from .core.context_provenance import frame_tool_text
+
+            preview = frame_tool_text(preview)
         return {
-            "redacted_text": folded["preview"],
+            "redacted_text": preview,
             "folded": folded["folded"],
             "artifact_path": folded["artifact_path"],
             "original_bytes": folded["original_bytes"],

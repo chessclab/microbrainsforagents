@@ -180,11 +180,16 @@ def build_mcp_server(
 
         scrubbed = scrub_tool_output(text or "")
         inj = detect_prompt_injection(text or "")
+        redacted = scrubbed["redacted_text"]
+        if redacted and os.getenv("AETHERIS_SEAL_OUTPUT") == "1":
+            from .core.context_provenance import frame_tool_text
+
+            redacted = frame_tool_text(redacted)
         return _json_dumps({
             "secrets_found": scrubbed.get("secrets_found", False),
             "secret_count": scrubbed.get("secret_count", 0),
             "secret_types": scrubbed.get("secret_types", []),
-            "redacted_text": scrubbed.get("redacted_text", text),
+            "redacted_text": redacted,
             "injection_detected": inj.get("injection_detected", False),
             "injection_severity": inj.get("severity", "none"),
             "injection_findings": inj.get("findings", []),
