@@ -202,6 +202,15 @@ from .lde_shell_analyzer import (
     _analyze_powershell_invocation,
     analyze_shell_command,
 )
+from .script_analyzer import (
+    _SHELL_SCRIPT_NONFATAL_FINDINGS,
+    analyze_shell_script_content,
+    analyze_shell_script_findings_with_fingerprints,
+    extract_seg_downloaded_targets as _extract_seg_downloaded_targets,
+    extract_shell_substitutions as _extract_shell_substitutions,
+    normalize_script_target_token as _normalize_script_target_token,
+    seg_executes_downloaded_target as _seg_executes_downloaded_target,
+)
 
 def record_decision_journal(entry: Dict[str, Any], journal_path: Optional[Path] = None) -> Dict[str, Any]:
     """Record structured decision telemetry into ring buffer and optional JSONL journal."""
