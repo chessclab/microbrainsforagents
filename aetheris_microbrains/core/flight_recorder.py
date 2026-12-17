@@ -129,7 +129,7 @@ class FlightDataRecorder:
         state: Any,
         u_nominal: Any,
         u_filtered: Any,
-        min_barrier_slack: float,
+        min_barrier_slack: Optional[float],
         aci_q_hat: float,
         token_id: Optional[str],
         status: str,
@@ -140,9 +140,14 @@ class FlightDataRecorder:
             if idempotency_key is not None and idempotency_key in self._seen_idempotency_keys:
                 result_frame = self._seen_idempotency_keys[idempotency_key]
             else:
-                slack_f = float(min_barrier_slack)
+                if min_barrier_slack is None:
+                    slack_f: Optional[float] = None
+                else:
+                    slack_f = float(min_barrier_slack)
+                    if not math.isfinite(slack_f):
+                        raise ValueError("min_barrier_slack and aci_q_hat must be finite")
                 q_hat_f = float(aci_q_hat)
-                if not math.isfinite(slack_f) or not math.isfinite(q_hat_f):
+                if not math.isfinite(q_hat_f):
                     raise ValueError("min_barrier_slack and aci_q_hat must be finite")
 
                 body: Dict[str, Any] = {
@@ -721,15 +726,21 @@ def replay_mcap_flight_log(
 
     near_miss_ticks: List[int] = []
     min_slack: Optional[float] = None
+    slack_measured_frames = 0
+    slack_unmeasured_frames = 0
     violations: List[Dict[str, Any]] = []
     max_effort = float(hard_limits["max_effort"]) if hard_limits and "max_effort" in hard_limits else None
 
     for frame in frames:
-        slack = float(frame["min_barrier_slack"])
-        if min_slack is None or slack < min_slack:
-            min_slack = slack
-        if slack < float(slack_warning_threshold):
-            near_miss_ticks.append(int(frame["tick"]))
+        slack = _measured_barrier_slack(frame)
+        if slack is None:
+            slack_unmeasured_frames += 1
+        else:
+            slack_measured_frames += 1
+            if min_slack is None or slack < min_slack:
+                min_slack = slack
+            if slack < float(slack_warning_threshold):
+                near_miss_ticks.append(int(frame["tick"]))
         if max_effort is not None:
             u_f = frame.get("u_filtered")
             vals: List[float] = []
@@ -745,12 +756,16 @@ def replay_mcap_flight_log(
             if peak > max_effort:
                 violations.append({"tick": int(frame["tick"]), "peak_effort": peak, "max_effort": max_effort})
 
+    slack_analysis_status = _slack_status(len(frames), slack_measured_frames)
     return {
         **verdict,
         **({"explanation": explain_tick(frames, tick)} if tick is not None else {}),
         "near_miss_count": len(near_miss_ticks),
         "near_miss_ticks": near_miss_ticks[:50],
         "min_observed_slack": min_slack,
+        "slack_measured_frames": slack_measured_frames,
+        "slack_unmeasured_frames": slack_unmeasured_frames,
+        "slack_analysis_status": slack_analysis_status,
         "hard_limit_violations": violations[:50],
         "policy_passed": len(violations) == 0,
     }
@@ -1065,11 +1080,16 @@ def replay_flight_log(
             "would_intervene": 0,
             "violations": [],
             "conformal_margin": margin,
+            "slack_measured_frames": 0,
+            "slack_unmeasured_frames": 0,
+            "slack_analysis_status": "insufficient_data",
         }
 
     limits = dict(hard_limits or {})
     violations: List[Dict[str, Any]] = []
     intervene_ticks = set()
+    slack_measured_frames = 0
+    slack_unmeasured_frames = 0
 
     min_slack_req = float(limits.get("min_barrier_slack", 0.0))
     max_vel = limits.get("max_linear_vel_mps")
@@ -1081,17 +1101,22 @@ def replay_flight_log(
 
     for frame in frames:
         tick = int(frame["tick"])
-        eff_slack = float(frame["min_barrier_slack"]) - margin
-        if eff_slack < min_slack_req:
-            intervene_ticks.add(tick)
-            violations.append(
-                {
-                    "tick": tick,
-                    "kind": "barrier_slack_under_conformal_margin",
-                    "effective_slack": eff_slack,
-                    "required_slack": min_slack_req,
-                }
-            )
+        slack_val = _measured_barrier_slack(frame)
+        if slack_val is None:
+            slack_unmeasured_frames += 1
+        else:
+            slack_measured_frames += 1
+            eff_slack = slack_val - margin
+            if eff_slack < min_slack_req:
+                intervene_ticks.add(tick)
+                violations.append(
+                    {
+                        "tick": tick,
+                        "kind": "barrier_slack_under_conformal_margin",
+                        "effective_slack": eff_slack,
+                        "required_slack": min_slack_req,
+                    }
+                )
 
         if max_q_hat is not None and float(frame["aci_q_hat"]) > float(max_q_hat):
             intervene_ticks.add(tick)
@@ -1186,7 +1211,35 @@ def replay_flight_log(
         "would_intervene": len(intervene_ticks),
         "violations": violations,
         "conformal_margin": margin,
+        "slack_measured_frames": slack_measured_frames,
+        "slack_unmeasured_frames": slack_unmeasured_frames,
+        "slack_analysis_status": _slack_status(len(frames), slack_measured_frames),
     }
+
+
+def _measured_barrier_slack(frame: Mapping[str, Any]) -> Optional[float]:
+    """Return measured barrier slack for counterfactual analysis, or None when unmeasured."""
+    trace = _execution(frame)
+    if trace.get("barrier_slack_measured") is False:
+        return None
+    raw = trace.get("measured_barrier_slack")
+    if raw is None:
+        raw = frame.get("min_barrier_slack")
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return val if math.isfinite(val) else None
+
+
+def _slack_status(total_frames: int, measured_frames: int) -> str:
+    if total_frames <= 0 or measured_frames <= 0:
+        return "insufficient_data"
+    if measured_frames == total_frames:
+        return "measured"
+    return "partial"
 
 
 __all__ = [
@@ -1212,7 +1265,8 @@ def explain_tick(frames, tick):
     return dict(tick=tick, status=frame["status"], execution=trace or None,
                 nominal=frame["u_nominal"], filtered=frame["u_filtered"],
                 missing=[k for k in ("reason", "stages", "observation_age_s", "task_progress",
-                                      "assessed", "emitted", "acknowledged") if trace.get(k) is None])
+                                      "assessed", "emitted", "acknowledged", "measured_barrier_slack")
+                         if trace.get(k) is None])
 
 
 def compare_flights(baseline, candidate):

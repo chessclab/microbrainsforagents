@@ -280,3 +280,74 @@ def test_trajectory_natural_chunk_order(tmp_path):
     pq.write_table(pa.Table.from_pylist(rows[3:]), tmp_path / "data/chunk-10/file-0.parquet")
     out = inspect_trajectory(tmp_path)
     assert out["episodes"] == 2 and out["frames"] == 6
+
+
+def test_flight_recorder_separates_measured_slack_from_binary_admission(tmp_path):
+    # 1. Exact reproduction: 2 frames with binary pipeline admission only (no barrier slack measurement)
+    stack, plan = measured()
+    decisions = iter([{"admitted": True}, {"admitted": False}])
+    stack.pipeline = SimpleNamespace(morphology="quadruped:go2", step=lambda *a, **kw: next(decisions))
+    r1 = step(stack, plan, stamp=1.0, now=1.0)
+    r2 = step(stack, plan, stamp=1.02, now=1.02)
+    assert r1["allowed"] is True and r2["allowed"] is False
+    assert r1["execution"]["barrier_slack_measured"] is False
+    assert r1["execution"]["measured_barrier_slack"] is None
+    assert r2["execution"]["barrier_slack_measured"] is False
+    assert r2["execution"]["measured_barrier_slack"] is None
+
+    jsonl_unmeasured = tmp_path / "unmeasured.jsonl"
+    mcap_unmeasured = tmp_path / "unmeasured.mcap"
+    stack.flight_recorder.trigger_dump(jsonl_unmeasured)
+    stack.flight_recorder.export_mcap(mcap_unmeasured)
+
+    for margin in (0.0, 0.5, 1.1):
+        rep = replay_flight_log(jsonl_unmeasured, conformal_margin=margin, explain_at=1)
+        assert rep["verified_integrity"] is True
+        assert rep["total_frames"] == 2
+        assert rep["would_intervene"] == 0
+        assert rep["violations"] == []
+        assert rep["slack_measured_frames"] == 0
+        assert rep["slack_unmeasured_frames"] == 2
+        assert rep["slack_analysis_status"] == "insufficient_data"
+        assert "measured_barrier_slack" in rep["explanation"]["missing"]
+
+    mcap_rep = replay_mcap_flight_log(mcap_unmeasured, tick=1)
+    assert mcap_rep["verified"] is True
+    assert mcap_rep["min_observed_slack"] is None
+    assert mcap_rep["near_miss_count"] == 0
+    assert mcap_rep["slack_measured_frames"] == 0
+    assert mcap_rep["slack_unmeasured_frames"] == 2
+    assert mcap_rep["slack_analysis_status"] == "insufficient_data"
+
+    # 2. Frames with real measured barrier slack support quantitative counterfactual analysis
+    stack_m, plan_m = measured()
+    measured_decisions = iter([
+        {"admitted": True, "min_barrier_slack": 0.8},
+        {"admitted": True, "min_barrier_slack": 0.3},
+    ])
+    stack_m.pipeline = SimpleNamespace(morphology="quadruped:go2", step=lambda *a, **kw: next(measured_decisions))
+    rm1 = step(stack_m, plan_m, stamp=1.0, now=1.0)
+    rm2 = step(stack_m, plan_m, stamp=1.02, now=1.02)
+    assert rm1["execution"]["barrier_slack_measured"] is True
+    assert rm1["execution"]["measured_barrier_slack"] == 0.8
+    assert rm2["execution"]["measured_barrier_slack"] == 0.3
+
+    jsonl_measured = tmp_path / "measured.jsonl"
+    mcap_measured = tmp_path / "measured.mcap"
+    stack_m.flight_recorder.trigger_dump(jsonl_measured)
+    stack_m.flight_recorder.export_mcap(mcap_measured)
+
+    for margin, expected_intervene in ((0.0, 0), (0.5, 1), (1.1, 2)):
+        rep = replay_flight_log(jsonl_measured, conformal_margin=margin, explain_at=2)
+        assert rep["verified_integrity"] is True
+        assert rep["slack_measured_frames"] == 2
+        assert rep["slack_unmeasured_frames"] == 0
+        assert rep["slack_analysis_status"] == "measured"
+        assert rep["would_intervene"] == expected_intervene
+        assert "measured_barrier_slack" not in rep["explanation"]["missing"]
+
+    mcap_m_rep = replay_mcap_flight_log(mcap_measured, slack_warning_threshold=0.5)
+    assert mcap_m_rep["min_observed_slack"] == 0.3
+    assert mcap_m_rep["near_miss_ticks"] == [2]
+    assert mcap_m_rep["slack_measured_frames"] == 2
+    assert mcap_m_rep["slack_analysis_status"] == "measured"

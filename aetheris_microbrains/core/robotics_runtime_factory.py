@@ -119,6 +119,7 @@ class HardenedRoboticsStack:
         pipeline_res = None
         conformal_mode = rta_mode = None
         power_limited = False
+        measured_slack: Optional[float] = None
         mode = plan.get("control_mode", "torque")
         order = self.joint_order
         profile = dict(robot=self.robot, execution=self.execution_profile,
@@ -127,6 +128,18 @@ class HardenedRoboticsStack:
                        control_mode=mode if isinstance(mode, str) else None)
         config = dict(power=self.require_power, rta=self.rta_simplex is not None,
                       conformal=self.conformal_filter is not None, **self.configuration)
+
+        def record_slack(payload: Any) -> None:
+            nonlocal measured_slack
+            if not isinstance(payload, Mapping):
+                return
+            for key in ("min_barrier_slack", "barrier_slack", "h_min"):
+                raw = payload.get(key)
+                if isinstance(raw, Real) and not isinstance(raw, bool):
+                    val = float(raw)
+                    if math.isfinite(val):
+                        measured_slack = val if measured_slack is None else min(measured_slack, val)
+                        return
 
         def finish(allowed, reason):
             # A measured denial is a refusal to issue a command. Only the simulator
@@ -144,6 +157,8 @@ class HardenedRoboticsStack:
                 filtered=_digest(candidate) if candidate else None,
                 assessed=assessed, returned=_digest(action) if action is not None else None,
                 emitted=None, acknowledged=None,
+                barrier_slack_measured=measured_slack is not None,
+                measured_barrier_slack=measured_slack,
                 task_progress=float(task_progress) if _finite(task_progress) and 0 <= task_progress <= 1 else None,
                 intervened=not allowed or bool(changes) or nominal != candidate,
             )
@@ -153,7 +168,7 @@ class HardenedRoboticsStack:
                 rec = self.flight_recorder.record(
                     tick=self._step_tick, timestamp_ns=time.time_ns(), state=state,
                     u_nominal={"u": nominal}, u_filtered={"u": action},
-                    min_barrier_slack=1.0 if allowed else 0.0,
+                    min_barrier_slack=measured_slack,
                     aci_q_hat=float(getattr(getattr(self.conformal_filter, "aci", None), "q", 0.0) or 0.0),
                     token_id=None, status=f"stack:{'allow' if allowed else 'safe_halt'}:{reason}",
                 )
@@ -279,6 +294,7 @@ class HardenedRoboticsStack:
             pwr = self.power_cbf.filter_torques(candidate, joint_velocities, prefer_native=True)
             if pwr.get("ok") is not True or not _vector(pwr.get("tau_safe"), n):
                 return finish(False, "power_rejected")
+            record_slack(pwr)
             power_limited = bool(pwr.get("intervened", False)) or list(pwr["tau_safe"]) != candidate
             if power_limited:
                 changes.append("power")
@@ -304,6 +320,7 @@ class HardenedRoboticsStack:
             raw = dict(admitted=False, error="invalid_pipeline_result_contract",
                        raw_type=type(raw).__name__)
         pipeline_res = dict(raw)
+        record_slack(pipeline_res)
         if not pipeline_res["admitted"]:
             return finish(False, pipeline_res.get("error") or pipeline_res.get("ril_reason") or "pipeline_denied")
         if plan.get("u") != candidate or plan.get("tau") != candidate:
