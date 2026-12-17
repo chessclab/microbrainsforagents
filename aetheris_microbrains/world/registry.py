@@ -1,7 +1,6 @@
 """Local lab artifacts. Only explicit CAS operations can move the research pointer."""
 
 import json
-import time
 import os
 import re
 from pathlib import Path
@@ -9,6 +8,7 @@ from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from ..blackbox.events import EventKind
+from ..blackbox.failuredb import FailureDB
 from ..blackbox.recorder import Recorder
 from ..core.runtime_paths import file_lock
 from .evidence import digest, encode, load_split
@@ -168,6 +168,8 @@ def evaluate_candidate(root, key, manifest):
     with Recorder.open(
         path, agent="world-evaluation", metadata=dict(candidate=key, **origin)
     ) as rec:
+        report_ref = rec.blob(encode(report))
+        manifest_ref = rec.blob(raw)
         rec.record(
             EventKind.EVAL_RESULT,
             dict(
@@ -177,14 +179,35 @@ def evaluate_candidate(root, key, manifest):
                 split=split,
                 parent=parent,
             ),
-            refs=[rec.blob(encode(report)), rec.blob(raw)],
+            refs=[report_ref, manifest_ref],
         )
         if not report["eligible"]:
-            rec.index.record_failure(
-                key,
-                "world.insufficient_evidence",
-                time.time(),
-                dict(candidate=key, split=split),
+            summary = f"world candidate {key[:12]} failed eligibility on split {split[:12]}"
+            detail = dict(
+                candidate=key,
+                split=split,
+                parent=parent,
+                revision=report["revision"],
+                primary=report.get("primary"),
+                paired95=report.get("paired95"),
+            )
+            failure_event = rec.record(
+                EventKind.FAILURE,
+                dict(
+                    reason="world.insufficient_evidence",
+                    failure_class="world.insufficient_evidence",
+                    summary=summary,
+                    **detail,
+                ),
+                refs=[report_ref],
+            )
+            FailureDB(rec.index).record(
+                taxonomy="world.insufficient_evidence",
+                summary=summary,
+                detail=detail,
+                key_fields={"candidate": key},
+                run_id=rec.run_id,
+                event_hash=failure_event.hash,
             )
         report["run_id"] = rec.run_id
         report["run"] = path.name

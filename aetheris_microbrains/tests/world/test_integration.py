@@ -138,6 +138,27 @@ def test_lab(tmp_path):
     key = registry.train(tmp_path, path, CFG)
     report = registry.evaluate_candidate(tmp_path, key, path)
     assert not report["eligible"]
+    run_dir = tmp_path / "runs" / report["run"]
+    from aetheris_microbrains.blackbox.events import EventKind
+    from aetheris_microbrains.blackbox.failuredb import FailureDB
+    from aetheris_microbrains.blackbox.store import Index
+
+    failure_events = [
+        ev_item
+        for ev_item in EventLog(run_dir / "events.jsonl").iter_events()
+        if ev_item.kind == EventKind.FAILURE
+    ]
+    assert len(failure_events) == 1
+    assert failure_events[0].payload["candidate"] == key
+
+    with Index(run_dir / "index.db") as idx:
+        fdb = FailureDB(idx)
+        matches = fdb.search(key)
+        assert len(matches) == 1
+        assert matches[0].taxonomy == "world.insufficient_evidence"
+        assert matches[0].summary
+        assert matches[0].detail["candidate"] == key
+        assert matches[0].detail["split"] == report["split"]
     assert report["horizons"]["10"]["linear"]["windows"] == 6
     assert report["termination_count"] == 24 and report["positives"] == 0
     assert set(report["paired95"]) == {"linear", "persistence"}

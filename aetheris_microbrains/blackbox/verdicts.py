@@ -186,6 +186,21 @@ def evaluate_evolution_run(
         )
     report = evaluate_events(events, run_id=events[0].run_id if events else "")
 
+    verdict_reports = _verdict_events(events)
+    verdict_refs = sorted(
+        {
+            ref
+            for event in verdict_reports
+            for ref in event.refs
+            if isinstance(ref, str) and ref
+        }
+    )
+    unbacked_verdicts = [
+        event
+        for event in verdict_reports
+        if not any(isinstance(ref, str) and ref for ref in event.refs)
+    ]
+
     refs = sorted({ref for event in events for ref in event.refs if isinstance(ref, str) and ref})
     blobs_dir = root / "blobs"
     missing: list[str] = []
@@ -214,10 +229,14 @@ def evaluate_evolution_run(
     if not artifacts_ok:
         decision = "reject"
         reasons.append(f"corrupted artifact blob(s): {corrupted[:5]}")
-    if require_evidence and not refs:
+    if require_evidence and not verdict_refs:
         evidence_available = False
         decision = "reject"
-        reasons.append("no evidence artifacts referenced in run")
+        reasons.append("no evidence artifacts bound to verdict event(s)")
+    elif require_evidence and unbacked_verdicts:
+        evidence_available = False
+        decision = "reject"
+        reasons.append("verdict event(s) missing bound evidence artifacts")
     elif require_evidence and not evidence_available:
         decision = "reject"
         reasons.append(f"required evidence artifact(s) unavailable: {missing[:5]}")

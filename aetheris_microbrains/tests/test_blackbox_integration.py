@@ -566,3 +566,81 @@ def test_legacy_failuredb_migration_regressions_reject_and_strict_evidence_suffi
     assert strict_rep.evidence_available is False
     assert strict_rep.replayable is False
     assert any("no evidence artifacts" in r for r in strict_rep.reasons)
+
+
+def test_archived_legacy_migration_with_new_failure_and_verdict_bound_evidence(tmp_path):
+    pytest.importorskip("pydantic")
+    import json
+    from aetheris_microbrains.blackbox.events import Actor, EventKind
+    from aetheris_microbrains.blackbox.failuredb import FailureDB
+    from aetheris_microbrains.blackbox.failuredb.taxonomy import signature_of
+    from aetheris_microbrains.blackbox.recorder import Recorder
+    from aetheris_microbrains.blackbox.store import Index
+    from aetheris_microbrains.blackbox.verdicts import evaluate_evolution_run
+    from aetheris_microbrains.blackbox.workspace import prune_runs, sync_workspace
+
+    # 1. Two legacy runs (2 errors each -> 4 in workspace.db), archive one, upgrade & add 1 -> 5
+    runs_root = tmp_path / "runs"
+    for name, rid, created in (("r1", "leg-1", 100.0), ("r2", "leg-2", 200.0)):
+        rdir = runs_root / name
+        with Recorder.open(rdir, agent="panda", run_id=rid):
+            pass
+        mpath = rdir / "manifest.json"
+        m = json.loads(mpath.read_text(encoding="utf-8"))
+        m["created_at"] = created
+        mpath.write_text(json.dumps(m), encoding="utf-8")
+
+    ws_db = tmp_path / "workspace.db"
+    sig = signature_of("stall", {"k": 1})
+    legacy_payload = json.dumps({"summary": "legacy stall", "detail": {"k": 1}, "fix_attempts": []})
+    for db_p, count in (
+        (runs_root / "r1" / "index.db", 2),
+        (runs_root / "r2" / "index.db", 2),
+        (ws_db, 4),
+    ):
+        with Index(db_p) as idx:
+            idx.connection.execute(
+                "INSERT INTO failures(signature, taxonomy, first_seen, last_seen, count, payload) "
+                "VALUES (?, 'stall', 100.0, 200.0, ?, ?)",
+                (sig, count, legacy_payload),
+            )
+            if db_p == ws_db:
+                idx.add_run("leg-1", "panda", 100.0, str(runs_root / "r1"), status="completed")
+                idx.add_run("leg-2", "panda", 200.0, str(runs_root / "r2"), status="completed")
+            idx.connection.commit()
+
+    # Archive r1 (before upgrade, workspace.db has only legacy count=4 and no failure_occurrences rows)
+    prune_runs(runs_root, db_path=ws_db, keep_last=1, max_mb=0)
+    assert not (runs_root / "r1").exists()
+
+    # Upgrade & add one new occurrence to surviving run r2
+    with Index(runs_root / "r2" / "index.db") as idx:
+        rec = FailureDB(idx).record("stall", "legacy stall", detail={"k": 1})
+        assert rec.count == 3
+
+    sync_workspace(runs_root, ws_db)
+    with Index(ws_db) as idx:
+        assert FailureDB(idx).all()[0].count == 5
+
+    # Re-sync remains idempotent at 5
+    sync_workspace(runs_root, ws_db)
+    with Index(ws_db) as idx:
+        assert FailureDB(idx).all()[0].count == 5
+
+    # 2. Unrelated NOTE artifact in the same run must not satisfy require_evidence=True for unbacked EVAL_RESULT
+    ev_dir = tmp_path / "unrelated_blob_run"
+    with Recorder.open(ev_dir, agent="go2", run_id="unrelated-1") as rec:
+        note_blob = rec.blob_text("unrelated note payload")
+        rec.record(EventKind.NOTE, {"msg": "unrelated artifact"}, actor=Actor.AGENT, refs=[note_blob])
+        rec.record(
+            EventKind.EVAL_RESULT,
+            {"verdict": "IMPROVED", "suite": "evolution"},
+            actor=Actor.JUDGE,
+        )
+
+    assert evaluate_evolution_run(ev_dir, require_evidence=False).decision == "accept"
+    strict_unrelated = evaluate_evolution_run(ev_dir, require_evidence=True)
+    assert strict_unrelated.decision == "reject"
+    assert strict_unrelated.evidence_available is False
+    assert strict_unrelated.replayable is False
+    assert any("bound to verdict event" in r for r in strict_unrelated.reasons)

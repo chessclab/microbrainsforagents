@@ -309,7 +309,8 @@ def sync_workspace(root: Path | str, db_path: Path | str | None = None) -> Works
                         records = FailureDB(src).all()
                         if info.run_id in prior_runs:
                             for r in src.connection.execute(
-                                "SELECT signature, COUNT(*) FROM failure_occurrences GROUP BY signature"
+                                "SELECT signature, COUNT(*) FROM failure_occurrences "
+                                "WHERE event_hash LIKE 'legacy:%' GROUP BY signature"
                             ).fetchall():
                                 already_synced_disk_occ[r[0]] = already_synced_disk_occ.get(r[0], 0) + int(r[1])
                     for rec in records:
