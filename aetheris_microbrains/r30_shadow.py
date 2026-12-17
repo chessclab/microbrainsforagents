@@ -36,6 +36,17 @@ def baseline_reference():
     )
 
 
+def make_trial(revision, opened):
+    trial = dict(start=opened, end=opened + r31_stats.WINDOW, reference=baseline_reference())
+    trial["digest"] = r30.digest([revision, trial])
+    return trial
+
+
+def matches_trial(trial):
+    """Eligibility is separate from historical snapshot integrity."""
+    return bool(trial) and trial.get("reference") == baseline_reference()
+
+
 def marker(workspace):
     root = os.path.normcase(str(Path(workspace).resolve()))
     return get_state_dir() / "r30" / (r30.digest(root) + ".json")
@@ -74,17 +85,9 @@ def start(workspace):
     target = marker(workspace)
     if target.is_file():
         previous, trial = load_snapshot(target)
-        if (
-            trial
-            and previous["revision"] == model["revision"]
-            and trial["reference"] == baseline_reference()
-        ):
+        if previous["revision"] == model["revision"] and matches_trial(trial):
             return status(workspace)
-    opened = time.time()
-    model["trial"] = dict(
-        start=opened, end=opened + r31_stats.WINDOW, reference=baseline_reference()
-    )
-    model["trial"]["digest"] = r30.digest([model["revision"], model["trial"]])
+    model["trial"] = make_trial(model["revision"], time.time())
     target.parent.mkdir(parents=True, exist_ok=True)
     temp = target.with_suffix("." + uuid.uuid4().hex)
     try:
@@ -115,8 +118,16 @@ def stop(workspace):
     return dict(enabled=False)
 
 
-def observe(payload, *, failure=False):
+def observe(payload, *, failure=False, counts=None):
+    """Optional caller-owned Counter, scoped by the caller to one trial. No extra I/O."""
+    disposition = _observe(payload, failure=failure)
+    if counts is not None and disposition is not None:
+        counts[disposition] = counts.get(disposition, 0) + 1
+
+
+def _observe(payload, *, failure=False):
     """Called only for post-tool events. Errors here must never change hook outcomes."""
+    failure_reason = "input_error"
     try:
         nested = payload.get("tool_response")
         response = nested if isinstance(nested, dict) else {}
@@ -149,49 +160,55 @@ def observe(payload, *, failure=False):
             fields.append(nested)
         text = "\n".join(f[:4096] for f in fields if isinstance(f, str) and f.strip())[:4096]
         if not text:
-            return
+            return "empty"
         from .core.lifecycle_engine import OutcomeClassifier
 
         baseline = BASELINE.get(OutcomeClassifier.classify({"stderr": text})["category"])
+        failure_reason = "snapshot_error"
         start_ns = time.perf_counter_ns()
         model, trial = load_snapshot(path)
         revision = model["revision"]
-        if trial and trial["reference"] != baseline_reference():
-            return
+        if not matches_trial(trial):
+            return "obsolete"
+        failure_reason = "inference_error"
         prediction = r30.infer(model, text)
         elapsed = (time.perf_counter_ns() - start_ns) / 1e6
         sid = str(payload.get("session_id") or payload.get("sessionId") or "")
         call = payload.get("tool_use_id") or payload.get("call_id") or payload.get("tool_call_id")
         event = r30.digest([sid, str(call)])[:32] if call else uuid.uuid4().hex
+        failure_reason = "storage_error"
         with experience.database(workspace, timeout=0.05) as db:
-            if path.is_file():
-                db.execute(
-                    """INSERT OR IGNORE INTO shadow_observations
-                  (event,ts,session,revision,architecture,prediction,reason,baseline,latency)
-                  VALUES(?,?,?,?,?,?,?,?,?)""",
-                    (
-                        event,
-                        time.time(),
-                        r30.digest(sid) if sid else "",
-                        revision,
-                        model["architecture"],
-                        prediction["prediction"],
-                        prediction["reason"],
-                        baseline,
-                        elapsed,
-                    ),
-                )
+            if not path.is_file():
+                return "stopped"
+            inserted = db.execute(
+                """INSERT OR IGNORE INTO shadow_observations
+              (event,ts,session,revision,architecture,prediction,reason,baseline,latency)
+              VALUES(?,?,?,?,?,?,?,?,?)""",
+                (
+                    event,
+                    time.time(),
+                    r30.digest(sid) if sid else "",
+                    revision,
+                    model["architecture"],
+                    prediction["prediction"],
+                    prediction["reason"],
+                    baseline,
+                    elapsed,
+                ),
+            ).rowcount
+        return "inserted" if inserted else "duplicate"
     except Exception as exc:
         # Keep payloads and filesystem paths out of logs even on failure.
         import logging
 
         logging.getLogger(__name__).debug("Diagnostic observation skipped (%s)", type(exc).__name__)
+        return failure_reason
 
 
 def confirm(workspace, event, label):
     """Only independent labels can turn pending observations into feedback."""
-    if label not in r30.CHECKS and label not in r30.NEGATIVE:
-        raise ValueError("Expected a diagnosis, unsupported or ambiguous")
+    if label != "unreviewable" and label not in r30.CHECKS and label not in r30.NEGATIVE:
+        raise ValueError("Expected a diagnosis, unsupported, ambiguous or unreviewable")
     with experience.database(workspace) as db:
         updated = db.execute(
             "UPDATE shadow_observations SET truth=? WHERE event=? AND truth IS NULL", (label, event)
@@ -199,6 +216,8 @@ def confirm(workspace, event, label):
         if updated.rowcount != 1:
             raise ValueError("Unknown or previously reviewed event")
         db.execute("INSERT INTO shadow_reviews VALUES(?,?)", (event, time.time()))
+        if label == "unreviewable":
+            return dict(event=event, outcome=label)
         pred, rev, ms, ts = db.execute(
             "SELECT prediction,revision,latency,ts FROM shadow_observations WHERE event=?", (event,)
         ).fetchone()
@@ -239,7 +258,7 @@ def report(workspace, since="30d", pending=False):
         groups[row[0]].append(row)
     summaries = []
     for rev, batch in groups.items():
-        reviewed = [r for r in batch if r[6] is not None]
+        reviewed = [r for r in batch if r[6] not in (None, "unreviewable")]
 
         def metrics(column):
             return r30.evaluate(
@@ -269,7 +288,7 @@ def report(workspace, since="30d", pending=False):
 def field_review(workspace, active=None):
     active = active or status(workspace)
     trial = active.get("trial")
-    if not trial or not active["enabled"] or trial["reference"] != baseline_reference():
+    if not active["enabled"] or not matches_trial(trial):
         return dict(
             status="UNVERIFIED",
             insufficient_for_promotion=True,
@@ -284,10 +303,31 @@ def field_review(workspace, active=None):
             WHERE revision=? AND ts>=? AND ts<? ORDER BY event""",
             (active["revision"], trial["start"], end),
         ).fetchall()
-    rows = [row[:4] for row in records if row[3] and row[4] and row[4] < end]
+
+    def labelled(row):
+        return bool(row[3] and row[3] != "unreviewable" and row[4]
+                    and trial["start"] <= row[4] < end)
+
+    def coverage(group):
+        total = len(group)
+        reviewed = sum(map(labelled, group))
+        return dict(total=total, reviewed=reviewed, fraction=reviewed / total if total else None)
+
+    rows = [row[:4] for row in records if labelled(row)]
+    funnel = dict(
+        completeness="unknown", eligible_attempts=None, duplicates=None, skips=None,
+        recorded=len(records), linked_sessions=len({r[0] for r in rows if r[0]}),
+        paired_rows=sum(bool(r[0]) for r in rows),
+        unreviewable=sum(r[3] == "unreviewable" and r[4] is not None and r[4] < end
+                         for r in records),
+        predicted=coverage([r for r in records if r[1] is not None]),
+        abstained=coverage([r for r in records if r[1] is None]),
+        disagreement=coverage([r for r in records if r[1] != r[2]]),
+    )
     return dict(
         r31_stats.gate(rows, now >= trial["end"]),
         window=trial,
+        funnel=funnel,
         observations=len(records),
         reviewed=len(rows),
         review_fraction=len(rows) / len(records) if records else None,
@@ -327,7 +367,14 @@ def scorecard(workspace):
         candidate["rolling_report"] = current
         if m["supported"] >= 30 and (m["accuracy"] < 0.4 or m["missed"] > 0.8 * m["supported"]):
             candidate["status"] = "RETIRE_CANDIDATE"
+    # A field verdict can unlock further study, never activation or another domain.
+    verified = candidate["status"] == "VERIFIED"
     return dict(
+        research_gates=dict(
+            r35="measure_repeated_use" if verified else "hold_for_field_evidence",
+            r36="review_independent_routing_plan" if verified else "hold_for_field_evidence",
+            automatic_activation=False,
+        ),
         bundled=result,
         counts=dict(Counter(row["status"] for row in result)),
         diagnostic_shadow=candidate,

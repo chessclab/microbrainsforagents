@@ -219,6 +219,10 @@ def register_analysis(sub):
             )
             actions.add_parser("diagnose").add_argument("text")
             actions.add_parser("benchmark")
+            actions.add_parser("strategies")
+            replay = actions.add_parser("observer")
+            replay.add_argument("--rows", type=int, default=12)
+            replay.add_argument("--seed", type=int, default=33)
             runtime = actions.add_parser("runtime", help="Profile offline diagnostic snapshots")
             runtime.add_argument("--mode", choices=["profile", "compare"], default="compare")
             runtime.add_argument("--repeats", type=int, default=3)
@@ -279,6 +283,14 @@ def analysis(args):
         from . import r30
 
         return r30.statistics(r30.dataset(args.path or r30.DATA))
+    if args.command == "lab" and args.action == "strategies":
+        from . import r34
+
+        return r34.benchmark()
+    if args.command == "lab" and args.action == "observer":
+        from . import r33
+
+        return r33.replay(args.rows, args.seed)
     if args.command == "lab" and args.action == "runtime":
         from . import r32_bench
 

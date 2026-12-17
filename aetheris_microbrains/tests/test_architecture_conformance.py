@@ -253,6 +253,34 @@ def test_adapter_policy_equivalence(payload, contract):
             assert decision != "allow", (host, verdict)
 
 
+@pytest.mark.parametrize("tool,inputs,decision,reason", [
+    ("Read", {"file_path": ".env"}, "escalate",
+     "layer0_protected_path_read_requires_confirmation"),
+    ("Write", {"file_path": "example.py", "content": "x = 2"}, "allow",
+     "layer1_structural_verified: write_file"),
+    ("Bash", {"command": "git status"}, "allow", "layer1_structural_verified: execute_shell"),
+], ids=["v1-path", "v1-code", "v1-shell"])
+def test_analyzer_contract_v1(tmp_path, monkeypatch, tool, inputs, decision, reason):
+    monkeypatch.setenv("AETHERIS_STATE_DIR", str(tmp_path))
+    actions = {
+        "force_ask": {"antigravity"},
+        "warn": {"cline"},
+        "approve": {"hermes"},
+        "requireApproval": {"openclaw"},
+        "defer_to_host_policy": {"codex", "devin", "kimi"},
+        "escalate": {"generic", "kilocode", "omp", "opencode", "pi"},
+        "ask": {"claude", "grok", "mcode", "openhands", "ouroboros", "prime",
+                "qoder", "qwen", "zcode"},
+    }
+    by_host = {host: action for action, hosts in actions.items() for host in hosts}
+    for host in SUPPORTED_HOOK_HOSTS:
+        verdict = mb.evaluate_hook_payload(dict(tool_name=tool, tool_input=inputs),
+                                           host=host, log_decisions=False)
+        assert verdict["decision"] == decision and reason in verdict["reason"], host
+        assert verdict["host_action"] == (by_host[host] if decision == "escalate" else "allow")
+        assert verdict["exit_code"] == 0
+
+
 def test_fail_closed_when_decision_engine_unavailable(monkeypatch, capsys):
     import sys
 

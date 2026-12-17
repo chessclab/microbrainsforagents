@@ -141,6 +141,8 @@ Importing `aetheris_microbrains` is side-effect clean: it does **not** mutate `s
 
 ### Unified `aetheris` CLI
 
+See the [R33 observer replay and R34 strategy comparison](docs/R33.md) for field accounting, measurements, and next-stage gates.
+
 See the [R31 evaluation guide](docs/R31.md) for paired comparisons, rejection experiments, review thresholds and rollback rehearsal.
 
 See the [R30 benchmark and opt-in diagnosis review](docs/R30.md) for the bilingual tournament, results and workspace instructions.
@@ -149,7 +151,7 @@ See the [fleet evaluation guide](docs/FLEET_EVALUATION.md) for reproducible free
 
 ```bash
 aetheris install <claude|grok|devin|cline|mcode|ouroboros|prime|kimi|zcode|openhands|codex|antigravity|hermes|qoder|qwen|openclaw|opencode|kilocode|pi|omp|dsh|auto>
-aetheris verify-core --strict                                        # Verify pure-stdlib core isolation (146 core / 94 lab)
+aetheris verify-core --strict                                        # Verify pure-stdlib core isolation (146 core / 96 lab)
 aetheris verify-domains --strict --json                              # Statically check declarative domain cartridges (10/10)
 aetheris verify-bundle ./embodied_bundle --strict --json             # Hardware-offline ONNX/manifest policy bundle gate (M1)
 aetheris policy-ir-check                                             # Verify single-source policy_ir.json parity (Python & Rust)

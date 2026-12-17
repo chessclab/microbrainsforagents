@@ -276,6 +276,15 @@ def test_hardened_stack_step_invokes_pipeline_and_enforces_denial():
         calls.append(res)
         return res
 
+    frames = []
+    record = stack.flight_recorder.record
+
+    def record_after_pipeline(**kwargs):
+        assert len(calls) == len(frames) + 1
+        frames.append((kwargs["status"], list(kwargs["u_filtered"]["u"])))
+        return record(**kwargs)
+
+    stack.flight_recorder.record = record_after_pipeline
     stack.pipeline.step = _spy_step
     chunk = [[0.1] * 12 for _ in range(2)]
     ok_res = stack.step([0.0, 0.0, 0.3], chunk)
@@ -290,6 +299,8 @@ def test_hardened_stack_step_invokes_pipeline_and_enforces_denial():
     assert stale_res["allowed"] is False
     assert stale_res["pipeline_result"]["admitted"] is False
     assert all(v == 0.0 for v in stale_res["action"])
+    assert [s.split(":")[1] for s, _ in frames] == ["allow", "safe_halt"]
+    assert [u for _, u in frames] == [ok_res["action"], stale_res["action"]]
 
 
 def test_contract_book_rejects_cyclic_and_self_loop_guarantees():

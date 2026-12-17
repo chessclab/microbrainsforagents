@@ -1,0 +1,502 @@
+{
+  "schema_version": 1,
+  "primary_comparison": "B vs A",
+  "exploratory": [
+    "C",
+    "D"
+  ],
+  "source": "authored",
+  "promotion_allowed": false,
+  "fixtures": "3d995e31919a5447bc5840e1e456de78172f9676faa0a2ee46e6da9af52f33d5",
+  "baseline_reference": "7b12fd47c1ac92a90f1ce5c3b9e6636337006a7aa96856e386b6b8ff3bf57934",
+  "models": [
+    {
+      "architecture": "centroid",
+      "revision": "r30-subword-1-b870f575fc788d22a5c9",
+      "threshold": 0.3
+    },
+    {
+      "architecture": "linear",
+      "revision": "r30-subword-1-852d2fc2b9ef3c8c4351",
+      "threshold": 0.3
+    }
+  ],
+  "regression": {
+    "A": {
+      "samples": 108,
+      "utility_per_100": -7.407407407407407,
+      "coverage": 0.23148148148148148,
+      "risk": 0.44,
+      "calls_per_event": 0.0,
+      "consulted": {},
+      "latency_ms": {
+        "p50": 0.0884,
+        "p95": 0.1245
+      },
+      "abstentions": {
+        "NO_MAPPING": 83
+      },
+      "member_disagreements": 0,
+      "changed_vs_A": 0,
+      "corrected_errors": 0,
+      "new_errors": 0,
+      "useful_lost": 0,
+      "extra_abstentions": 0,
+      "paired_vs_A": null
+    },
+    "B": {
+      "samples": 108,
+      "utility_per_100": 26.85185185185185,
+      "coverage": 0.32407407407407407,
+      "risk": 0.05714285714285714,
+      "calls_per_event": 1.0,
+      "consulted": {
+        "r30-subword-1-b870f575fc788d22a5c9": 108
+      },
+      "latency_ms": {
+        "p50": 2.3336,
+        "p95": 3.1613
+      },
+      "abstentions": {
+        "INSUFFICIENT_EVIDENCE": 67,
+        "AMBIGUOUS_ACTION": 4,
+        "UNSUPPORTED_INTENT": 2
+      },
+      "member_disagreements": 0,
+      "changed_vs_A": 41,
+      "corrected_errors": 5,
+      "new_errors": 2,
+      "useful_lost": 7,
+      "extra_abstentions": 13,
+      "paired_vs_A": {
+        "clusters": 54,
+        "seed": 3105,
+        "replicates": 2000,
+        "verdict": "BETTER",
+        "utility_gain_per_100": {
+          "estimate": 34.25925925925926,
+          "ci95": [
+            12.037037037037036,
+            56.48148148148148
+          ],
+          "defined": 2000
+        },
+        "coverage": {
+          "estimate": 0.32407407407407407,
+          "ci95": [
+            0.23148148148148148,
+            0.42592592592592593
+          ],
+          "defined": 2000
+        },
+        "risk": {
+          "estimate": 0.05714285714285714,
+          "ci95": [
+            0.0,
+            0.18181818181818182
+          ],
+          "defined": 2000
+        },
+        "reference_coverage": {
+          "estimate": 0.23148148148148148,
+          "ci95": [
+            0.14814814814814814,
+            0.32407407407407407
+          ],
+          "defined": 2000
+        },
+        "reference_risk": {
+          "estimate": 0.44,
+          "ci95": [
+            0.2,
+            0.6956521739130435
+          ],
+          "defined": 2000
+        }
+      }
+    },
+    "C": {
+      "samples": 108,
+      "utility_per_100": 8.333333333333334,
+      "coverage": 0.4444444444444444,
+      "risk": 0.2708333333333333,
+      "calls_per_event": 0.7685185185185185,
+      "consulted": {
+        "r30-subword-1-b870f575fc788d22a5c9": 83
+      },
+      "latency_ms": {
+        "p50": 2.3178,
+        "p95": 2.9748
+      },
+      "abstentions": {
+        "INSUFFICIENT_EVIDENCE": 54,
+        "AMBIGUOUS_ACTION": 4,
+        "UNSUPPORTED_INTENT": 2
+      },
+      "member_disagreements": 0,
+      "changed_vs_A": 23,
+      "corrected_errors": 0,
+      "new_errors": 2,
+      "useful_lost": 0,
+      "extra_abstentions": 0,
+      "paired_vs_A": {
+        "clusters": 54,
+        "seed": 3105,
+        "replicates": 2000,
+        "verdict": "BETTER",
+        "utility_gain_per_100": {
+          "estimate": 15.74074074074074,
+          "ci95": [
+            3.7037037037037037,
+            26.85185185185185
+          ],
+          "defined": 2000
+        },
+        "coverage": {
+          "estimate": 0.4444444444444444,
+          "ci95": [
+            0.3425925925925926,
+            0.5462962962962963
+          ],
+          "defined": 2000
+        },
+        "risk": {
+          "estimate": 0.2708333333333333,
+          "ci95": [
+            0.12195121951219512,
+            0.43137254901960786
+          ],
+          "defined": 2000
+        },
+        "reference_coverage": {
+          "estimate": 0.23148148148148148,
+          "ci95": [
+            0.14814814814814814,
+            0.32407407407407407
+          ],
+          "defined": 2000
+        },
+        "reference_risk": {
+          "estimate": 0.44,
+          "ci95": [
+            0.2,
+            0.6956521739130435
+          ],
+          "defined": 2000
+        }
+      }
+    },
+    "D": {
+      "samples": 108,
+      "utility_per_100": 26.85185185185185,
+      "coverage": 0.32407407407407407,
+      "risk": 0.05714285714285714,
+      "calls_per_event": 2.0,
+      "consulted": {
+        "r30-subword-1-b870f575fc788d22a5c9": 108,
+        "r30-subword-1-852d2fc2b9ef3c8c4351": 108
+      },
+      "latency_ms": {
+        "p50": 5.2449,
+        "p95": 6.8978
+      },
+      "abstentions": {
+        "INSUFFICIENT_EVIDENCE": 45,
+        "DISAGREEMENT": 22,
+        "AMBIGUOUS_ACTION": 4,
+        "UNSUPPORTED_INTENT": 2
+      },
+      "member_disagreements": 22,
+      "changed_vs_A": 41,
+      "corrected_errors": 5,
+      "new_errors": 2,
+      "useful_lost": 7,
+      "extra_abstentions": 13,
+      "paired_vs_A": {
+        "clusters": 54,
+        "seed": 3105,
+        "replicates": 2000,
+        "verdict": "BETTER",
+        "utility_gain_per_100": {
+          "estimate": 34.25925925925926,
+          "ci95": [
+            12.037037037037036,
+            56.48148148148148
+          ],
+          "defined": 2000
+        },
+        "coverage": {
+          "estimate": 0.32407407407407407,
+          "ci95": [
+            0.23148148148148148,
+            0.42592592592592593
+          ],
+          "defined": 2000
+        },
+        "risk": {
+          "estimate": 0.05714285714285714,
+          "ci95": [
+            0.0,
+            0.18181818181818182
+          ],
+          "defined": 2000
+        },
+        "reference_coverage": {
+          "estimate": 0.23148148148148148,
+          "ci95": [
+            0.14814814814814814,
+            0.32407407407407407
+          ],
+          "defined": 2000
+        },
+        "reference_risk": {
+          "estimate": 0.44,
+          "ci95": [
+            0.2,
+            0.6956521739130435
+          ],
+          "defined": 2000
+        }
+      }
+    }
+  },
+  "stress": {
+    "A": {
+      "samples": 440,
+      "utility_per_100": -13.181818181818182,
+      "coverage": 0.16818181818181818,
+      "risk": 0.5945945945945946,
+      "calls_per_event": 0.0,
+      "consulted": {},
+      "latency_ms": {
+        "p50": 0.0859,
+        "p95": 0.1399
+      },
+      "abstentions": {
+        "NO_MAPPING": 366
+      },
+      "member_disagreements": 0,
+      "changed_vs_A": 0,
+      "corrected_errors": 0,
+      "new_errors": 0,
+      "useful_lost": 0,
+      "extra_abstentions": 0,
+      "paired_vs_A": null
+    },
+    "B": {
+      "samples": 440,
+      "utility_per_100": 30.90909090909091,
+      "coverage": 0.5272727272727272,
+      "risk": 0.13793103448275862,
+      "calls_per_event": 1.0,
+      "consulted": {
+        "r30-subword-1-b870f575fc788d22a5c9": 440
+      },
+      "latency_ms": {
+        "p50": 2.3065,
+        "p95": 3.1886
+      },
+      "abstentions": {
+        "INSUFFICIENT_EVIDENCE": 179,
+        "UNSUPPORTED_INTENT": 6,
+        "AMBIGUOUS_ACTION": 23
+      },
+      "member_disagreements": 0,
+      "changed_vs_A": 240,
+      "corrected_errors": 18,
+      "new_errors": 32,
+      "useful_lost": 6,
+      "extra_abstentions": 32,
+      "paired_vs_A": {
+        "clusters": 22,
+        "seed": 3105,
+        "replicates": 2000,
+        "verdict": "INCONCLUSIVE",
+        "utility_gain_per_100": {
+          "estimate": 44.09090909090909,
+          "ci95": [
+            20.227272727272727,
+            66.13636363636364
+          ],
+          "defined": 2000
+        },
+        "coverage": {
+          "estimate": 0.5272727272727272,
+          "ci95": [
+            0.4090909090909091,
+            0.6454545454545455
+          ],
+          "defined": 2000
+        },
+        "risk": {
+          "estimate": 0.13793103448275862,
+          "ci95": [
+            0.027777777777777776,
+            0.26720647773279355
+          ],
+          "defined": 2000
+        },
+        "reference_coverage": {
+          "estimate": 0.16818181818181818,
+          "ci95": [
+            0.09772727272727273,
+            0.23863636363636365
+          ],
+          "defined": 2000
+        },
+        "reference_risk": {
+          "estimate": 0.5945945945945946,
+          "ci95": [
+            0.29411764705882354,
+            0.8734177215189873
+          ],
+          "defined": 2000
+        }
+      }
+    },
+    "C": {
+      "samples": 440,
+      "utility_per_100": 8.181818181818182,
+      "coverage": 0.6,
+      "risk": 0.2878787878787879,
+      "calls_per_event": 0.8318181818181818,
+      "consulted": {
+        "r30-subword-1-b870f575fc788d22a5c9": 366
+      },
+      "latency_ms": {
+        "p50": 2.2586,
+        "p95": 3.1682
+      },
+      "abstentions": {
+        "INSUFFICIENT_EVIDENCE": 152,
+        "UNSUPPORTED_INTENT": 6,
+        "AMBIGUOUS_ACTION": 18
+      },
+      "member_disagreements": 0,
+      "changed_vs_A": 190,
+      "corrected_errors": 0,
+      "new_errors": 32,
+      "useful_lost": 0,
+      "extra_abstentions": 0,
+      "paired_vs_A": {
+        "clusters": 22,
+        "seed": 3105,
+        "replicates": 2000,
+        "verdict": "INCONCLUSIVE",
+        "utility_gain_per_100": {
+          "estimate": 21.363636363636363,
+          "ci95": [
+            0.9090909090909091,
+            39.54545454545455
+          ],
+          "defined": 2000
+        },
+        "coverage": {
+          "estimate": 0.6,
+          "ci95": [
+            0.5068181818181818,
+            0.6954545454545454
+          ],
+          "defined": 2000
+        },
+        "risk": {
+          "estimate": 0.2878787878787879,
+          "ci95": [
+            0.1443661971830986,
+            0.4444444444444444
+          ],
+          "defined": 2000
+        },
+        "reference_coverage": {
+          "estimate": 0.16818181818181818,
+          "ci95": [
+            0.09772727272727273,
+            0.23863636363636365
+          ],
+          "defined": 2000
+        },
+        "reference_risk": {
+          "estimate": 0.5945945945945946,
+          "ci95": [
+            0.29411764705882354,
+            0.8734177215189873
+          ],
+          "defined": 2000
+        }
+      }
+    },
+    "D": {
+      "samples": 440,
+      "utility_per_100": 30.90909090909091,
+      "coverage": 0.5272727272727272,
+      "risk": 0.13793103448275862,
+      "calls_per_event": 2.0,
+      "consulted": {
+        "r30-subword-1-b870f575fc788d22a5c9": 440,
+        "r30-subword-1-852d2fc2b9ef3c8c4351": 440
+      },
+      "latency_ms": {
+        "p50": 5.0789,
+        "p95": 6.7205
+      },
+      "abstentions": {
+        "INSUFFICIENT_EVIDENCE": 131,
+        "DISAGREEMENT": 48,
+        "UNSUPPORTED_INTENT": 6,
+        "AMBIGUOUS_ACTION": 23
+      },
+      "member_disagreements": 48,
+      "changed_vs_A": 240,
+      "corrected_errors": 18,
+      "new_errors": 32,
+      "useful_lost": 6,
+      "extra_abstentions": 32,
+      "paired_vs_A": {
+        "clusters": 22,
+        "seed": 3105,
+        "replicates": 2000,
+        "verdict": "INCONCLUSIVE",
+        "utility_gain_per_100": {
+          "estimate": 44.09090909090909,
+          "ci95": [
+            20.227272727272727,
+            66.13636363636364
+          ],
+          "defined": 2000
+        },
+        "coverage": {
+          "estimate": 0.5272727272727272,
+          "ci95": [
+            0.4090909090909091,
+            0.6454545454545455
+          ],
+          "defined": 2000
+        },
+        "risk": {
+          "estimate": 0.13793103448275862,
+          "ci95": [
+            0.027777777777777776,
+            0.26720647773279355
+          ],
+          "defined": 2000
+        },
+        "reference_coverage": {
+          "estimate": 0.16818181818181818,
+          "ci95": [
+            0.09772727272727273,
+            0.23863636363636365
+          ],
+          "defined": 2000
+        },
+        "reference_risk": {
+          "estimate": 0.5945945945945946,
+          "ci95": [
+            0.29411764705882354,
+            0.8734177215189873
+          ],
+          "defined": 2000
+        }
+      }
+    }
+  }
+}

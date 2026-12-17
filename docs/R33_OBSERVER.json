@@ -1,0 +1,104 @@
+{
+  "schema_version": 1,
+  "seed": 33,
+  "fixtures": "a9e62a9ce79cfa67b362fd2078e5164e500ce2dd17550ce2d9ef755805ca54dc",
+  "baseline_reference": "7b12fd47c1ac92a90f1ce5c3b9e6636337006a7aa96856e386b6b8ff3bf57934",
+  "revision": "r30-subword-1-b870f575fc788d22a5c9",
+  "promotion_allowed": false,
+  "modes": {
+    "disabled": {
+      "startup_ms": 122.5845,
+      "setup_ms": 78.8222,
+      "counts": {},
+      "faults": {},
+      "recorded": 0,
+      "rows_digest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "response_digest": "ec5a7fc149123c74dea0dff637acab34a18bc3f1614116488dfa416bf7c0811b",
+      "imports": [],
+      "process_total_ms": 355.1801,
+      "caller_ms": {
+        "n": 48,
+        "first_ms": 2.8939,
+        "p50": 2.402,
+        "p95": 4.0968,
+        "p95_bootstrap_ci95_ms": [
+          3.1868,
+          5.2656
+        ]
+      },
+      "observer_ms": null
+    },
+    "json": {
+      "startup_ms": 123.7605,
+      "setup_ms": 79.8948,
+      "counts": {
+        "inserted": 48,
+        "duplicate": 1
+      },
+      "faults": {
+        "storage_error": 1,
+        "snapshot_error": 1
+      },
+      "recorded": 48,
+      "rows_digest": "b309630b5bb48a11aa2fe0493d5310a482a3be7bdbc278593478a66360603fdb",
+      "response_digest": "ec5a7fc149123c74dea0dff637acab34a18bc3f1614116488dfa416bf7c0811b",
+      "process_total_ms": 6097.6424,
+      "caller_ms": {
+        "n": 48,
+        "first_ms": 199.4699,
+        "p50": 113.5646,
+        "p95": 136.8427,
+        "p95_bootstrap_ci95_ms": [
+          130.7524,
+          199.4699
+        ]
+      },
+      "observer_ms": {
+        "n": 48,
+        "first_ms": 197.3097,
+        "p50": 107.6511,
+        "p95": 132.3616,
+        "p95_bootstrap_ci95_ms": [
+          128.0088,
+          197.3097
+        ]
+      }
+    },
+    "indexed": {
+      "startup_ms": 135.5869,
+      "setup_ms": 91.8898,
+      "counts": {
+        "inserted": 48,
+        "duplicate": 1
+      },
+      "faults": {
+        "storage_error": 1,
+        "snapshot_error": 1
+      },
+      "recorded": 48,
+      "rows_digest": "b309630b5bb48a11aa2fe0493d5310a482a3be7bdbc278593478a66360603fdb",
+      "response_digest": "ec5a7fc149123c74dea0dff637acab34a18bc3f1614116488dfa416bf7c0811b",
+      "process_total_ms": 5011.9333,
+      "caller_ms": {
+        "n": 48,
+        "first_ms": 190.8735,
+        "p50": 90.1638,
+        "p95": 112.9823,
+        "p95_bootstrap_ci95_ms": [
+          100.6261,
+          190.8735
+        ]
+      },
+      "observer_ms": {
+        "n": 48,
+        "first_ms": 188.0763,
+        "p50": 87.3905,
+        "p95": 109.9238,
+        "p95_bootstrap_ci95_ms": [
+          98.2691,
+          188.0763
+        ]
+      }
+    }
+  }
+}

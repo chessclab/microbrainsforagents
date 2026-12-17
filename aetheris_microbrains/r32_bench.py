@@ -13,7 +13,7 @@ import zlib
 from pathlib import Path
 from time import perf_counter_ns
 
-from . import r30, r30_shadow, r31, r31_stats
+from . import __version__, r30, r30_shadow, r31
 
 FORMATS = ("json", "compact", "zlib", "indexed")
 
@@ -115,9 +115,10 @@ def _sample(path, kind, text, db_path, event):
     decoded = _decode(blob, kind)
     mark("decode")
     model, trial = r30_shadow.validate_snapshot(decoded)
-    if trial["reference"] != r30.digest(r30_shadow.BASELINE):
-        raise ValueError("Invalid reference")
     mark("validate")
+    if not r30_shadow.matches_trial(trial):
+        raise ValueError("Invalid reference")
+    mark("baseline_reference")
     raw = r30.features(text)
     mark("features")
     ranked = r30.rank_features(model, raw, text_length=len(text))
@@ -154,8 +155,7 @@ def _cold(path, kind, text, db_path, event):
 
 
 def _profile(root, model, cases, formats, repeats, rows, seed, cold, regression_size):
-    trial = dict(start=0, end=r31_stats.WINDOW, reference=r30.digest(r30_shadow.BASELINE))
-    trial["digest"] = r30.digest([model["revision"], trial])
+    trial = r30_shadow.make_trial(model["revision"], 0)
     snapshot = dict(model, trial=trial)
     reference = [r30.infer(model, text) for text in cases]
     stats = {}
@@ -220,9 +220,15 @@ def benchmark(mode="compare", repeats=3, rows=4, seed=32, cold=0):
     formats = FORMATS if mode == "compare" else FORMATS[:1]
     stress, _ = r31.contrasts(data)
     cases = [row[0] for row in parts["test"] + stress]
-    report = dict(mode=mode, seed=seed, repeats=repeats, rows=rows, cold=cold,
+    report = dict(schema_version=2, package_version=__version__,
+                  protocol=r30_shadow.SHADOW_PROTOCOL_VERSION,
+                  baseline_reference=r30_shadow.baseline_reference(),
+                  implementation_sha256=r30.digest([
+                      hashlib.sha256(Path(m.__file__).read_bytes()).hexdigest()
+                      for m in (r30, r30_shadow, r31, sys.modules[__name__])
+                  ]), mode=mode, seed=seed, repeats=repeats, rows=rows, cold=cold,
                   python=platform.python_version(), system=platform.system(),
-                  cpu=platform.processor(), fixtures=r30.digest(cases),
+                  cpu=platform.processor(), fixtures=r30.digest([parts["test"], stress]),
                   promotion_allowed=False, models={})
     with tempfile.TemporaryDirectory() as tmp:
         for arch in ("centroid", "linear"):
