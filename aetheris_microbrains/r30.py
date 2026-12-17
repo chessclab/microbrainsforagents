@@ -212,7 +212,11 @@ def fit(rows, arch):
 
 
 def rank(model, text, *, diagnostics=None):
-    raw = features(text)
+    return rank_features(model, features(text), diagnostics=diagnostics, text_length=len(text))
+
+
+def rank_features(model, raw, *, text_length, diagnostics=None):
+    """Score shared raw features using this model's vocabulary and weights."""
     idf = model["idf"]
     matched = {k: v for k, v in raw.items() if k in idf}
     if not any(k.startswith(("w:", "c:")) for k in matched):
@@ -253,7 +257,7 @@ def rank(model, text, *, diagnostics=None):
             (
                 margin,
                 len(matched) / len(raw),
-                math.log1p(min(len(text), 4096)),
+                math.log1p(min(text_length, 4096)),
                 float("s:traceback" in raw),
             )
         )

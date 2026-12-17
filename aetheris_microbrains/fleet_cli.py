@@ -219,6 +219,13 @@ def register_analysis(sub):
             )
             actions.add_parser("diagnose").add_argument("text")
             actions.add_parser("benchmark")
+            runtime = actions.add_parser("runtime", help="Profile offline diagnostic snapshots")
+            runtime.add_argument("--mode", choices=["profile", "compare"], default="compare")
+            runtime.add_argument("--repeats", type=int, default=3)
+            runtime.add_argument("--rows", type=int, default=4)
+            runtime.add_argument("--seed", type=int, default=32)
+            runtime.add_argument("--cold", type=int, default=0)
+            runtime.add_argument("--json", action="store_true", help="JSON is the default output")
             actions.add_parser("parity")
             actions.add_parser("rehearse")
             actions.add_parser("rejector").add_argument("architecture",choices=["linear","centroid"])
@@ -272,6 +279,10 @@ def analysis(args):
         from . import r30
 
         return r30.statistics(r30.dataset(args.path or r30.DATA))
+    if args.command == "lab" and args.action == "runtime":
+        from . import r32_bench
+
+        return r32_bench.benchmark(args.mode, args.repeats, args.rows, args.seed, args.cold)
     if args.command == "lab" and args.action in ("benchmark","parity","rehearse","rejector","external"):
         from . import r31
 

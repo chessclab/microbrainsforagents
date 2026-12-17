@@ -20,6 +20,25 @@ def reviewed(n=30):
     ]
 
 
+def test_shared_scoring(monkeypatch):
+    data = r30.dataset()
+    cases, _ = r31.contrasts(data)
+    models = [r31.fit(data[r31.DOMAIN], arch) for arch in ("centroid", "linear")]
+    expected = [[r30.rank(m, row[0]) for row in cases] for m in models]
+    original = r30.features
+    calls = []
+
+    def counted(text):
+        calls.append(text)
+        return original(text)
+
+    monkeypatch.setattr(r30, "features", counted)
+    columns = r31._score_pair(models, cases)
+    assert list(columns) == expected
+    r31.paired_cases(models, cases, columns)
+    assert calls == [row[0] for row in cases]
+
+
 def test_gate():
     assert stats.gate(reviewed(4), True)["status"] == "UNVERIFIED"
     for n in (5, 29):

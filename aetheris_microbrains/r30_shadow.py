@@ -27,7 +27,11 @@ def marker(workspace):
 
 
 def load_snapshot(path):
-    model = json.loads(path.read_bytes())
+    return validate_snapshot(json.loads(path.read_bytes()))
+
+
+def validate_snapshot(model):
+    """Validate a freshly decoded snapshot, consuming its metadata in place."""
     trial = model.pop("trial", None)
     revision = model.pop("revision")
     if revision != r30.VERSION + "-" + r30.digest(model)[:20]:

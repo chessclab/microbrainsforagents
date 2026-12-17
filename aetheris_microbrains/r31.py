@@ -66,10 +66,13 @@ def fit(parts, arch):
 
 
 def evaluate_cases(model, cases):
+    return _summarize(model, cases, (r30.rank(model, case[0]) for case in cases))
+
+
+def _summarize(model, cases, rankings):
     predictions = []
     families = defaultdict(list)
-    for text, truth, lang, group, family in cases:
-        ranked = r30.rank(model, text)
+    for (_, truth, lang, _, family), ranked in zip(cases, rankings):
         predictions.append((ranked, truth, lang))
         label = r30.decide(ranked, model["threshold"])["prediction"]
         families[family].append(label == (None if truth in r30.NEGATIVE else truth))
@@ -87,11 +90,24 @@ def evaluate_cases(model, cases):
     )
 
 
-def paired_cases(models, cases):
+def _score_pair(models, cases):
+    """Share extraction within one case. Keep only the two compact rankings."""
+    columns = ([], [])
+    for text, *_ in cases:
+        raw = r30.features(text)
+        for model, column in zip(models, columns):
+            column.append(r30.rank_features(model, raw, text_length=len(text)))
+    return columns
+
+
+def paired_cases(models, cases, rankings=None):
+    if rankings is None:
+        rankings = _score_pair(models, cases)
     return r31_stats.paired(
         [
-            (group, *(r30.infer(m, text)["prediction"] for m in models), truth)
-            for text, truth, _, group, _ in cases
+            (group, *(r30.decide(rank, m["threshold"])["prediction"]
+                      for m, rank in zip(models, row)), truth)
+            for (_, truth, _, group, _), *row in zip(cases, *rankings)
         ]
     )
 
@@ -102,13 +118,17 @@ def benchmark():
     stress, _ = contrasts(data)
     test = [(*row, str(i // 2), str(i // 2)) for i, row in enumerate(parts["test"])]
     models = [fit(parts, arch) for arch in ("centroid", "linear")]
+    rankings = _score_pair(models, stress)
     return dict(
         samples=r30.statistics(data)["samples"] + len(stress),
         source="authored_stress_and_r30_regression",
         promotion_allowed=False,
-        contrasts={m["architecture"]: evaluate_cases(m, stress) for m in models},
+        contrasts={
+            m["architecture"]: _summarize(m, stress, column)
+            for m, column in zip(models, rankings)
+        },
         centroid_minus_linear=dict(
-            regression=paired_cases(models, test), stress=paired_cases(models, stress)
+            regression=paired_cases(models, test), stress=paired_cases(models, stress, rankings)
         ),
     )
 
