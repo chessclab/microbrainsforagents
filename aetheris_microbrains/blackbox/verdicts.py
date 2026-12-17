@@ -1,0 +1,192 @@
+"""Consume recorded evolution verdicts and decide accept / reject / rollback.
+
+Ouroboros already computes IMPROVED / NEUTRAL / REGRESSED / MIXED verdicts and
+stores them, but nothing acts on them. This module turns a recorded run into a
+gate decision and can append that decision to the run's hash-chained log.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from .events import Actor, Event, EventKind
+from .log import ChainError, EventLog
+from .store import Index
+
+Decision = Literal["accept", "reject", "rollback", "insufficient_evidence"]
+_SOURCE_INTEGRITY_REASONS = frozenset(
+    {"chain_break", "frame_hash_mismatch", "frame_count_mismatch", "head_hash_mismatch"}
+)
+
+
+class VerdictGateReport(BaseModel):
+    run_id: str
+    verdicts: list[str] = Field(default_factory=list)
+    decision: Decision
+    rollback_recommended: bool
+    integrity_verified: bool = True
+    source_integrity_verified: bool = True
+    reasons: list[str] = Field(default_factory=list)
+    baseline: dict[str, float] = Field(default_factory=dict)
+    candidate: dict[str, float] = Field(default_factory=dict)
+    evidence: list[str] = Field(default_factory=list)
+
+
+def _verdict_events(events: list[Event]) -> list[Event]:
+    """Evolution eval results: anything carrying a verdict or an evolution suite."""
+    out: list[Event] = []
+    for event in events:
+        if event.kind != EventKind.EVAL_RESULT:
+            continue
+        payload = event.payload
+        if payload.get("verdict") or payload.get("suite") in {"evolution", "evolution_report"}:
+            out.append(event)
+    return out
+
+
+def _as_float(value: object) -> float:
+    try:
+        return float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _has_source_integrity_failure(events: list[Event]) -> bool:
+    for event in events:
+        if event.kind == EventKind.FAILURE and event.payload.get("reason") in _SOURCE_INTEGRITY_REASONS:
+            return True
+        if (
+            event.kind == EventKind.NOTE
+            and event.payload.get("event") == "flight_log_import_summary"
+            and event.payload.get("source_integrity_ok") is False
+        ):
+            return True
+    return False
+
+
+def evaluate_events(events: list[Event], run_id: str = "") -> VerdictGateReport:
+    """Decide what to do with a run's recorded evolution verdicts.
+
+    Conservative by construction: any source evidence integrity failure, any
+    REGRESSED verdict, any explicit rollback_recommended flag, or any test
+    regression rejects or rolls back the change even if another report in the
+    same run improved.
+    """
+    source_ok = not _has_source_integrity_failure(events)
+    reports = _verdict_events(events)
+    if not reports:
+        if not source_ok:
+            return VerdictGateReport(
+                run_id=run_id,
+                decision="reject",
+                rollback_recommended=False,
+                source_integrity_verified=False,
+                reasons=["source evidence integrity failure recorded"],
+            )
+        return VerdictGateReport(
+            run_id=run_id,
+            decision="insufficient_evidence",
+            rollback_recommended=False,
+            reasons=["no evolution verdict recorded"],
+        )
+
+    verdicts = [str(event.payload.get("verdict") or "UNKNOWN").upper() for event in reports]
+    baseline = {"tests_passed": 0.0, "tests_failed": 0.0, "regressions": 0.0}
+    candidate = {"tests_passed": 0.0, "tests_failed": 0.0, "regressions": 0.0}
+    for event in reports:
+        payload = event.payload
+        baseline["tests_passed"] += _as_float(payload.get("tests_passed_before"))
+        baseline["tests_failed"] += _as_float(payload.get("tests_failed_before"))
+        candidate["tests_passed"] += _as_float(payload.get("tests_passed_after"))
+        candidate["tests_failed"] += _as_float(payload.get("tests_failed_after"))
+        candidate["regressions"] += _as_float(payload.get("regressions"))
+
+    reasons: list[str] = []
+    rollback = False
+    reject = False
+
+    if not source_ok:
+        reject = True
+        reasons.append("source evidence integrity failure recorded")
+    if "REGRESSED" in verdicts:
+        rollback = True
+        reasons.append("verdict REGRESSED")
+    if any(event.payload.get("rollback_recommended") is True for event in reports):
+        rollback = True
+        reasons.append("report explicitly recommends rollback")
+    if candidate["tests_failed"] > baseline["tests_failed"]:
+        reject = True
+        reasons.append(
+            f"test failures increased ({baseline['tests_failed']:.0f} -> {candidate['tests_failed']:.0f})"
+        )
+    if candidate["tests_passed"] < baseline["tests_passed"]:
+        reject = True
+        reasons.append(
+            f"passing tests decreased ({baseline['tests_passed']:.0f} -> {candidate['tests_passed']:.0f})"
+        )
+    if "MIXED" in verdicts:
+        reject = True
+        reasons.append("verdict MIXED needs human review")
+    if not rollback and not reject and any(v not in {"IMPROVED", "NEUTRAL"} for v in verdicts):
+        reject = True
+        reasons.append(f"unrecognized verdict(s): {sorted(set(verdicts))}")
+
+    if rollback:
+        decision: Decision = "rollback"
+    elif reject:
+        decision = "reject"
+    else:
+        decision = "accept"
+
+    return VerdictGateReport(
+        run_id=run_id,
+        verdicts=verdicts,
+        decision=decision,
+        rollback_recommended=rollback,
+        source_integrity_verified=source_ok,
+        reasons=reasons,
+        baseline=baseline,
+        candidate=candidate,
+        evidence=[event.hash or event.event_id for event in reports],
+    )
+
+
+def evaluate_evolution_run(run_dir: Path | str) -> VerdictGateReport:
+    log = EventLog(Path(run_dir) / "events.jsonl")
+    try:
+        log.verify()
+    except (ChainError, OSError, ValueError) as exc:
+        return VerdictGateReport(
+            run_id="",
+            decision="reject",
+            rollback_recommended=True,
+            integrity_verified=False,
+            source_integrity_verified=False,
+            reasons=[f"event log integrity failure: {exc}"],
+        )
+    events = list(log.iter_events())
+    return evaluate_events(events, run_id=events[0].run_id if events else "")
+
+
+def record_decision(run_dir: Path | str, report: VerdictGateReport) -> Event:
+    """Append the gate decision to the run's log (never rewrites history)."""
+    root = Path(run_dir)
+    log = EventLog(root / "events.jsonl")
+    event = log.append(
+        Event(
+            seq=0,
+            run_id=log.run_id,
+            kind=EventKind.GATE_DECISION,
+            actor=Actor.JUDGE,
+            payload=report.model_dump(mode="json"),
+        )
+    )
+    index = Index(root / "index.db")
+    try:
+        index.add_event(event)
+    finally:
+        index.close()
+    return event

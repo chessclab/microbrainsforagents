@@ -393,6 +393,59 @@ def build_mcp_server(
                 from .experience import record
                 return _json_dumps(record(model, revision, outcome, task, workspace=confined_root))
 
+        try:
+            import pydantic as _pydantic  # noqa: F401
+        except ImportError:
+            _has_blackbox = False
+        else:
+            _has_blackbox = True
+
+        if _has_blackbox:
+            @server.tool()
+            def microbrain_blackbox_import_flight(source_path: str, run_dir: str) -> str:
+                """Import a Microbrains JSONL flight log into a verified Black Box run directory."""
+                from .blackbox.adapters.microbrains import MicrobrainsAdapter
+                from .blackbox.recorder import Recorder
+
+                src = Path(source_path).resolve()
+                dest = Path(run_dir).resolve()
+                if not src.is_relative_to(confined_root) or not dest.is_relative_to(confined_root):
+                    return _json_dumps({"error": "Paths must remain within the confined project root."})
+                with Recorder.open(dest, agent="microbrains") as rec:
+                    report = MicrobrainsAdapter().import_run(src, rec)
+                return _json_dumps(report.model_dump(mode="json"))
+
+            @server.tool()
+            def microbrain_blackbox_failures_search(
+                query: str = "",
+                limit: int = 20,
+                db_path: Optional[str] = None,
+            ) -> str:
+                """Search recurring failure signatures in the Black Box FailureDB."""
+                from .blackbox.failuredb import FailureDB
+                from .blackbox.store import Index
+
+                target = Path(db_path).resolve() if db_path else (confined_root / ".blackbox" / "workspace.db").resolve()
+                if not target.is_relative_to(confined_root):
+                    return _json_dumps({"error": "db_path must remain within the confined project root."})
+                with Index(target) as idx:
+                    hits = [
+                        r.model_dump(mode="json")
+                        for r in FailureDB(idx).search(query or "", limit=max(1, int(limit)))
+                    ]
+                return _json_dumps({"failures": hits, "count": len(hits)})
+
+            @server.tool()
+            def microbrain_blackbox_evaluate_run(run_dir: str) -> str:
+                """Verify event chain integrity and evaluate a Black Box run directory."""
+                from .blackbox.verdicts import evaluate_evolution_run
+
+                target = Path(run_dir).resolve()
+                if not target.is_relative_to(confined_root):
+                    return _json_dumps({"error": "run_dir must remain within the confined project root."})
+                rep = evaluate_evolution_run(target)
+                return _json_dumps(rep.model_dump(mode="json"))
+
     if hasattr(server, "custom_route"):
         @server.custom_route("/health", methods=["GET"])
         async def _http_health(_request: Any) -> Any:

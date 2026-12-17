@@ -1244,7 +1244,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_fleet.add_argument("--zenoh-prefix", default="aetheris/fleet", help="Zenoh topic prefix")
     p_fleet.add_argument("--json", action="store_true", help="Emit fleet coordination report as JSON")
 
-    for passthrough in ("audit", "doctor", "mcp-proxy", "meta-proxy", "pr-gate"):
+    for passthrough in ("audit", "doctor", "mcp-proxy", "meta-proxy", "pr-gate", "blackbox", "bb"):
         sub.add_parser(passthrough, add_help=False, help=f"Forward arguments to {passthrough}")
 
     known, unknown = parser.parse_known_args(argv)
@@ -2324,6 +2324,17 @@ def main(argv: Optional[List[str]] = None) -> int:
     if known.command == "pr-gate":
         from .pr_gate import main as sub_main
 
+        return sub_main(unknown)
+    if known.command in {"blackbox", "bb"}:
+        try:
+            from .blackbox.cli import main as sub_main
+        except ImportError as exc:
+            print(
+                f"Black Box commands require optional pydantic ({exc}). "
+                "Install with: pip install 'aetheris-microbrains[blackbox]'",
+                file=sys.stderr,
+            )
+            return 2
         return sub_main(unknown)
 
     parser.print_help()
