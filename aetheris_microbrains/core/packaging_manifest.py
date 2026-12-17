@@ -170,6 +170,7 @@ LAB_RESEARCH_MODULES: Tuple[str, ...] = (
     "r32_bench",
     "r33",
     "r34",
+    "trajectory_lab",
     "fleet_cli",
     "model_registry",
     "sdk",

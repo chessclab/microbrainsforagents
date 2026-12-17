@@ -1,0 +1,153 @@
+{
+  "event_schema": "corridor/1",
+  "max_age_s": 1,
+  "robots": [
+    {
+      "name": "r1",
+      "pos": [
+        0,
+        0
+      ]
+    },
+    {
+      "name": "r2",
+      "pos": [
+        2,
+        0
+      ]
+    }
+  ],
+  "events": [
+    {
+      "time_s": 0,
+      "kind": "door",
+      "id": "0",
+      "observed_s": 0,
+      "open": true
+    },
+    {
+      "time_s": 0,
+      "kind": "telemetry",
+      "id": "1",
+      "observed_s": 0,
+      "inside": false,
+      "robot": "r1"
+    },
+    {
+      "time_s": 0,
+      "kind": "telemetry",
+      "id": "2",
+      "observed_s": 0,
+      "inside": false,
+      "robot": "r2"
+    },
+    {
+      "time_s": 0.1,
+      "kind": "request",
+      "id": "3",
+      "robot": "r1"
+    },
+    {
+      "time_s": 0.2,
+      "kind": "telemetry",
+      "id": "4",
+      "observed_s": 0.2,
+      "inside": true,
+      "robot": "r1"
+    },
+    {
+      "time_s": 0.3,
+      "kind": "request",
+      "id": "5",
+      "robot": "r2"
+    },
+    {
+      "time_s": 0.4,
+      "kind": "door",
+      "id": "6",
+      "observed_s": 0.4,
+      "open": false
+    },
+    {
+      "time_s": 2,
+      "kind": "telemetry",
+      "id": "7",
+      "observed_s": 2,
+      "inside": false,
+      "robot": "r2"
+    },
+    {
+      "time_s": 2,
+      "kind": "request",
+      "id": "8",
+      "robot": "r2"
+    },
+    {
+      "time_s": 2,
+      "kind": "request",
+      "id": "8",
+      "robot": "r2"
+    },
+    {
+      "time_s": 2,
+      "kind": "release",
+      "id": "10",
+      "robot": "r1"
+    },
+    {
+      "time_s": 2.1,
+      "kind": "telemetry",
+      "id": "11",
+      "observed_s": 2.1,
+      "inside": false,
+      "robot": "r1"
+    },
+    {
+      "time_s": 2.2,
+      "kind": "release",
+      "id": "12",
+      "robot": "r1"
+    },
+    {
+      "time_s": 2.3,
+      "kind": "request",
+      "id": "13",
+      "robot": "r2"
+    },
+    {
+      "time_s": 2.4,
+      "kind": "door",
+      "id": "14",
+      "observed_s": 2.4,
+      "open": true
+    },
+    {
+      "time_s": 2.5,
+      "kind": "request",
+      "id": "15",
+      "robot": "r2"
+    },
+    {
+      "time_s": 2.6,
+      "kind": "telemetry",
+      "id": "16",
+      "observed_s": 2.6,
+      "inside": true,
+      "robot": "r2"
+    },
+    {
+      "time_s": 2.7,
+      "kind": "telemetry",
+      "id": "17",
+      "observed_s": 2.7,
+      "inside": false,
+      "robot": "r2"
+    },
+    {
+      "time_s": 2.8,
+      "kind": "release",
+      "id": "18",
+      "robot": "r2"
+    }
+  ]
+}

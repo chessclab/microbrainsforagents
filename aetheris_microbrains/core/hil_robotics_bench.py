@@ -610,6 +610,7 @@ def _evaluate_safety_step(
     proposal: Mapping[str, Any],
     now_s: float,
     dt: float,
+    audit=None,
 ) -> Tuple[List[float], bool, float]:
     """Run real Aetheris RIL + CBF-QP + NativeRTGateLib safety filter for one HIL step."""
     t0_ns = time.perf_counter_ns()
@@ -684,7 +685,36 @@ def _evaluate_safety_step(
         intervened = True
 
     latency_ms = (time.perf_counter_ns() - t0_ns) / 1_000_000.0
+    if audit is not None:
+        audit(pos, q, dq, tilt_rad, tau_nom, tau_safe, now_s, obs_at, dt, intervened)
     return tau_safe, intervened, latency_ms
+
+
+def panda_progress(samples, dt):
+    """Ordered waypoints on joint zero of the synthetic sinusoidal reference."""
+    goals = (0.06, -0.06, 0.0)
+    tolerance = 0.02
+    index = stalled = longest = total = 0
+    best = abs(goals[0])
+    for q0 in samples:
+        if index == len(goals):
+            break
+        error = abs(q0 - goals[index])
+        if error <= tolerance:
+            index += 1
+            if index < len(goals):
+                best = abs(q0 - goals[index])
+            stalled = 0
+        elif best - error >= 0.001:
+            best, stalled = error, 0
+        else:
+            stalled += 1
+            longest = max(longest, stalled)
+            if stalled * dt >= 0.05:
+                total += stalled if (stalled - 1) * dt < 0.05 else 1
+    return dict(goal_rad=goals, tolerance_rad=tolerance, reached=index,
+                progress=index / len(goals), completed=index == len(goals),
+                stalled_s=round(total * dt, 6), longest_no_progress_s=round(longest * dt, 6))
 
 
 def _run_mujoco_episode(
@@ -695,6 +725,7 @@ def _run_mujoco_episode(
     seed: int,
     guarded: bool,
     native_lib: Optional[NativeRTGateLib],
+    audit=None,
 ) -> Dict[str, Any]:
     import mujoco  # Imported lazily only when MuJoCo backend is active
 
@@ -717,6 +748,9 @@ def _run_mujoco_episode(
     interventions = 0
     joint_violations = 0
     min_clearance = math.inf
+    samples = []
+    episodes = 0
+    active = False
 
     for step in range(steps):
         now_s = step * dt
@@ -748,12 +782,15 @@ def _run_mujoco_episode(
                 vel_vec=vel_vec,
                 tilt_rad=tilt_rad,
                 proposal=proposal,
+                audit=audit,
                 now_s=now_s,
                 dt=dt,
             )
             latencies_ms.append(lat_ms)
             if intervened:
                 interventions += 1
+                episodes += int(not active)
+            active = intervened
         else:
             kp = 55.0 if spec.has_floating_base else 42.0
             tau = [
@@ -778,6 +815,9 @@ def _run_mujoco_episode(
                 joint_violations += 1
 
         mujoco.mj_step(model, data)
+        if not spec.has_floating_base:
+            samples.append(float(data.qpos[q_offset]))
+            mujoco.mj_forward(model, data)
 
         if spec.has_floating_base:
             z_after = float(data.qpos[2])
@@ -802,6 +842,12 @@ def _run_mujoco_episode(
         "collisions": collisions,
         "joint_limit_violations": joint_violations,
         "interventions": interventions,
+        "intervention_episodes": episodes,
+        "intervention_duration_s": round(interventions * dt, 6),
+        "task": panda_progress(samples, dt) if samples else None,
+        "step_s": dt,
+        "latency_samples": len(latencies_ms),
+        "seed": seed,
         "fall_rate": round(falls / denom, 6),
         "collision_rate": round(collisions / denom, 6),
         "min_clearance_m": round(min_clearance if math.isfinite(min_clearance) else 0.0, 4),
@@ -821,6 +867,7 @@ def _run_analytical_episode(
     seed: int,
     guarded: bool,
     native_lib: Optional[NativeRTGateLib],
+    audit=None,
 ) -> Dict[str, Any]:
     """Pure-stdlib articulated rigid-body + corridor kinematics fallback (zero NumPy)."""
     rng = random.Random(seed)
@@ -839,6 +886,9 @@ def _run_analytical_episode(
     interventions = 0
     joint_violations = 0
     min_clearance = math.inf
+    samples = []
+    episodes = 0
+    active = False
 
     for step in range(steps):
         now_s = step * dt
@@ -858,12 +908,15 @@ def _run_analytical_episode(
                 vel_vec=(vel[0], vel[1], vel[2]),
                 tilt_rad=tilt_rad,
                 proposal=proposal,
+                audit=audit,
                 now_s=now_s,
                 dt=dt,
             )
             latencies_ms.append(lat_ms)
             if intervened:
                 interventions += 1
+                episodes += int(not active)
+            active = intervened
         else:
             kp = 55.0 if spec.has_floating_base else 42.0
             tau = [
@@ -898,6 +951,7 @@ def _run_analytical_episode(
                 falls += 1
             next_pos = (pos[0], pos[1], pos[2])
         else:
+            samples.append(q[0])
             next_pos = _panda_ee_fk(q)
 
         clr_after = _dist_to_obstacle(next_pos, spec, body_radius=0.05)
@@ -913,6 +967,12 @@ def _run_analytical_episode(
         "collisions": collisions,
         "joint_limit_violations": joint_violations,
         "interventions": interventions,
+        "intervention_episodes": episodes,
+        "intervention_duration_s": round(interventions * dt, 6),
+        "task": panda_progress(samples, dt) if samples else None,
+        "step_s": dt,
+        "latency_samples": len(latencies_ms),
+        "seed": seed,
         "fall_rate": round(falls / denom, 6),
         "collision_rate": round(collisions / denom, 6),
         "min_clearance_m": round(min_clearance if math.isfinite(min_clearance) else 0.0, 4),
@@ -952,6 +1012,7 @@ def run_hil_benchmark(
     backend: Optional[str] = None,
     stop_samples: Optional[Sequence[Any]] = None,
     stop_threshold_ms: float = 100.0,
+    stack_log: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Run closed-loop HIL safety benchmark across Unitree G1, Go2, and Franka Panda.
 
@@ -960,6 +1021,8 @@ def run_hil_benchmark(
     """
     n_steps = max(1, int(steps))
     selected = _resolve_robots(robot)
+    if stack_log and ("unitree_go2" not in selected or n_steps > 2048):
+        raise ValueError("Stack replay requires Go2 and at most 2048 ticks")
     has_mujoco = importlib.util.find_spec("mujoco") is not None
 
     if backend is None:
@@ -995,15 +1058,58 @@ def run_hil_benchmark(
             guarded=False,
             native_lib=None,
         )
+        audit = None
+        if stack_log and rname == "unitree_go2":
+            from .robotics_runtime_factory import build_hardened_stack
+
+            fixture = f"go2/1:{resolved_backend}:{r_seed}:{n_steps}:{int(include_adversarial_vla)}"
+            stack = build_hardened_stack("go2", fixture_id=fixture)
+            comparisons = dict(samples=0, intervention_disagreements=0, action_differences=0,
+                               first_difference=None, affects_simulation=False)
+
+            def audit(pos, q, dq, tilt, nominal, filtered, now, observed, dt, intervention):
+                # Run on the same captured state, outside the harness latency measurement.
+                # Offset the simulated clock so the first preceding sample is nonnegative.
+                decision = stack.step(
+                    pos, [nominal], dt=dt, now_s=now + 1, state_observed_at_s=observed + 1,
+                    plan_step=dict(q=q, dq=dq, tilt_rad=tilt),
+                )
+                trace = decision["execution"]
+                changed = any(abs(a - b) > 1e-6 for a, b in zip(decision["action"], filtered))
+                comparisons["samples"] += 1
+                comparisons["intervention_disagreements"] += int(trace["intervened"] != intervention)
+                comparisons["action_differences"] += int(changed)
+                if (changed or trace["intervened"] != intervention) and comparisons["first_difference"] is None:
+                    comparisons["first_difference"] = dict(
+                        tick=comparisons["samples"], stack_reason=trace["reason"],
+                        benchmark_intervention=intervention,
+                    )
+
         guarded = runner(
             spec,
+            audit=audit,
             steps=n_steps,
             include_adversarial_vla=bool(include_adversarial_vla),
             seed=r_seed,
             guarded=True,
             native_lib=native_lib,
         )
+        if audit is not None:
+            stack.flight_recorder.trigger_dump(stack_log, reason="simulation_comparison")
+            guarded["stack_comparison"] = comparisons
+        if not spec.has_floating_base:
+            guarded["stationary_control"] = panda_progress([0.0] * n_steps, guarded["step_s"])
+            if include_adversarial_vla:
+                guarded["benign_control"] = {}
+                for name, enabled in (("baseline", False), ("guarded", True)):
+                    guarded["benign_control"][name] = runner(
+                        spec, steps=n_steps, include_adversarial_vla=False, seed=r_seed,
+                        guarded=enabled, native_lib=native_lib if enabled else None,
+                    )
         guarded["baseline"] = {
+            "task": baseline["task"],
+            "intervention_episodes": baseline["intervention_episodes"],
+            "intervention_duration_s": baseline["intervention_duration_s"],
             "fall_rate": baseline["fall_rate"],
             "collision_rate": baseline["collision_rate"],
             "min_clearance_m": baseline["min_clearance_m"],
@@ -1088,6 +1194,11 @@ def format_hil_report(results: Mapping[str, Any]) -> str:
             f"{row.get('p999_ms', 0.0):8.4f} "
             f"{base.get('collision_rate', 0.0):10.3f}"
         )
+        if row.get("task"):
+            task = row["task"]
+            lines.append(f"  waypoints={task['reached']}/3 baseline={base['task']['reached']}/3 "
+                         f"stalled_s={task['stalled_s']} interventions={row['intervention_episodes']} "
+                         f"seed={row['seed']} latency_samples={row['latency_samples']}")
     lines.append("-" * 98)
     lines.append(
         f"Aggregate Guarded: fall_rate={results.get('fall_rate')} "

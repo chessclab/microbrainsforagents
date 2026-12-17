@@ -18,10 +18,30 @@ replaced by a stub.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import time
+from numbers import Real
 from dataclasses import dataclass, field
 from typing import Any, Dict, Mapping, Optional, Sequence
+
+
+def _finite(value):
+    return isinstance(value, Real) and not isinstance(value, bool) and abs(value) <= 1.7976931348623157e308
+
+
+def _vector(values, size=None):
+    if isinstance(values, (Mapping, str, bytes, set)):
+        return False
+    try:
+        return len(values) > 0 and (size is None or len(values) == size) and all(map(_finite, values))
+    except TypeError:
+        return False
+
+
+def _digest(obj):
+    return hashlib.sha256(json.dumps(obj, sort_keys=True, allow_nan=False).encode()).hexdigest()
 
 
 @dataclass
@@ -38,10 +58,21 @@ class HardenedRoboticsStack:
     extensions: Dict[str, Any] = field(default_factory=dict)
     notes: Dict[str, str] = field(default_factory=dict)
     contracts: Dict[str, Any] = field(default_factory=dict)
+    execution_profile: str = "simulation"
+    robot: str = "unknown"
+    joint_order: tuple[str, ...] = ()
+    nominal_q: tuple[float, ...] = ()
+    max_state_age_ms: float = 20.0
+    require_power: bool = False
+    fixture_id: str = ""
+    clock: str = "monotonic"
+    configuration: Dict[str, Any] = field(default_factory=dict)
+    _last_now: Optional[float] = None
     _step_tick: int = 0
 
     def describe(self) -> Dict[str, Any]:
         return {
+            "execution_profile": self.execution_profile,
             "morphology": getattr(self.pipeline, "morphology", None),
             "arbiter_installed": getattr(self.pipeline, "arbiter", None) is not None,
             "dcm_planner_installed": getattr(self.pipeline, "dcm_planner", None) is not None,
@@ -72,9 +103,141 @@ class HardenedRoboticsStack:
         state_observed_at_s: Optional[float] = None,
         now_s: Optional[float] = None,
         pipeline_kwargs: Optional[Mapping[str, Any]] = None,
+        task_progress: Optional[float] = None,
     ) -> Dict[str, Any]:
         """Run unified VLA chunk verification, whole-body pipeline, optional conformal/power/RTA stages, and MCAP telemetry."""
         self._step_tick += 1
+        strict = self.execution_profile != "simulation"
+        plan = dict(plan_step) if isinstance(plan_step, Mapping) else {}
+        state_id = None
+        defaults = []
+        stages = []
+        changes = []
+        nominal, candidate, assessed = [], [], None
+        age = None
+        chunk_res = {}
+        pipeline_res = None
+        conformal_mode = rta_mode = None
+        power_limited = False
+        mode = plan.get("control_mode", "torque")
+        order = self.joint_order
+        profile = dict(robot=self.robot, execution=self.execution_profile,
+                       morphology=getattr(self.pipeline, "morphology", None),
+                       joints=order, max_age_ms=self.max_state_age_ms,
+                       control_mode=mode if isinstance(mode, str) else None)
+        config = dict(power=self.require_power, rta=self.rta_simplex is not None,
+                      conformal=self.conformal_filter is not None, **self.configuration)
+
+        def finish(allowed, reason):
+            # A measured denial is a refusal to issue a command. Only the simulator
+            # has a zero-vector placeholder. No actuator acknowledgement is implied.
+            action = candidate if allowed else (None if strict or mode != "torque" else [0.0] * len(nominal))
+            trace = dict(
+                schema="robot-step/1", profile=profile, profile_revision=_digest(profile),
+                config_digest=_digest(config), fixture=self.fixture_id, clock=self.clock,
+                observation_age_s=age, defaults=defaults, stages=stages,
+                changes=changes, decision_stage=stages[-1] if stages else "input_contract",
+                input_state=state_id, frame="joint", units="rad,rad/s,Nm",
+                source="measured" if strict else "simulation",
+                reason=reason, allowed=allowed, dt_s=float(dt) if _finite(dt) else None,
+                proposed=_digest(nominal) if nominal else None,
+                filtered=_digest(candidate) if candidate else None,
+                assessed=assessed, returned=_digest(action) if action is not None else None,
+                emitted=None, acknowledged=None,
+                task_progress=float(task_progress) if _finite(task_progress) and 0 <= task_progress <= 1 else None,
+                intervened=not allowed or bool(changes) or nominal != candidate,
+            )
+            state = dict(obs=list(map(float, obs)) if _vector(obs) else [], execution=trace)
+            frame_hash = None
+            if self.flight_recorder is not None:
+                rec = self.flight_recorder.record(
+                    tick=self._step_tick, timestamp_ns=time.time_ns(), state=state,
+                    u_nominal={"u": nominal}, u_filtered={"u": action},
+                    min_barrier_slack=1.0 if allowed else 0.0,
+                    aci_q_hat=float(getattr(getattr(self.conformal_filter, "aci", None), "q", 0.0) or 0.0),
+                    token_id=None, status=f"stack:{'allow' if allowed else 'safe_halt'}:{reason}",
+                )
+                frame_hash = rec["frame_hash"]
+            return dict(allowed=allowed, action=action, chunk_result=chunk_res,
+                        pipeline_result=pipeline_res, conformal_mode=conformal_mode,
+                        rta_mode=rta_mode, power_limited=power_limited,
+                        execution=trace, frame_hash=frame_hash)
+
+        if plan_step is not None and not isinstance(plan_step, Mapping):
+            return finish(False, "invalid_plan")
+        if action_chunk is None or len(action_chunk) == 0 or not _vector(action_chunk[0]):
+            return finish(False, "invalid_action")
+        nominal = list(map(float, action_chunk[0]))
+        n = len(nominal)
+        if not _vector(obs) or any(not _vector(row, n) for row in action_chunk):
+            return finish(False, "invalid_vectors")
+        if not _finite(dt) or dt <= 0 or not _finite(latency_s) or latency_s < 0:
+            return finish(False, "invalid_timing")
+        if self.pipeline is None or not callable(getattr(self.pipeline, "step", None)):
+            pipeline_res = dict(admitted=False, error="invalid_pipeline_missing_step")
+            return finish(False, pipeline_res["error"])
+        if self.execution_profile not in ("measured", "simulation"):
+            return finish(False, "invalid_execution_profile")
+        if mode != "torque" or plan.get("frame", "joint") != "joint":
+            return finish(False, "unsupported_command_semantics")
+        if order and (n != len(order) or ("joint_order" in plan and (
+            not isinstance(plan["joint_order"], (list, tuple)) or tuple(plan["joint_order"]) != order
+        ))):
+            return finish(False, "joint_order_mismatch")
+        step_now = time.monotonic() if now_s is None else now_s
+        if not _finite(step_now) or step_now < 0:
+            return finish(False, "invalid_clock")
+        if state_observed_at_s is None:
+            if strict:
+                return finish(False, "missing_observation_time")
+            defaults.append("timestamp")
+            state_observed_at_s = step_now
+        if not _finite(state_observed_at_s) or not 0 <= state_observed_at_s <= step_now:
+            return finish(False, "invalid_observation_time")
+        age = float(step_now) - float(state_observed_at_s)
+        if not math.isfinite(age):
+            age = None
+            return finish(False, "invalid_observation_time")
+        if strict:
+            if self._last_now is not None and step_now < self._last_now:
+                return finish(False, "clock_reversal")
+            self._last_now = step_now
+            if age * 1000 > self.max_state_age_ms:
+                return finish(False, "stale_state")
+            if not order or not all(k in plan for k in (
+                "q", "dq", "tilt_rad", "control_mode", "frame", "joint_order"
+            )):
+                return finish(False, "missing_measured_state")
+            if (plan.get("source") != "measured" or plan.get("clock") != self.clock
+                    or plan.get("units") != "rad,rad/s,Nm"):
+                return finish(False, "invalid_state_contract")
+        if order:
+            for field_name, default in (("q", self.nominal_q), ("dq", joint_velocities),
+                                        ("tilt_rad", 0.0)):
+                if field_name not in plan:
+                    if field_name != "dq" or joint_velocities is None:
+                        defaults.append(field_name)
+                    plan[field_name] = default if default is not None else [0.0] * n
+            if not (_vector(plan["q"], n) and _vector(plan["dq"], n) and _finite(plan["tilt_rad"])):
+                return finish(False, "invalid_joint_state")
+            if joint_velocities is not None and (
+                not _vector(joint_velocities, n) or list(joint_velocities) != list(plan["dq"])
+            ):
+                return finish(False, "velocity_mismatch")
+            plan["q"], plan["dq"] = list(map(float, plan["q"])), list(map(float, plan["dq"]))
+            joint_velocities = plan["dq"]
+            state_id = _digest([plan["q"], plan["dq"], float(plan["tilt_rad"]), list(map(float, obs))])
+        if self.require_power and self.power_cbf is None:
+            return finish(False, "missing_power_filter")
+        if self.power_cbf is not None and (
+            len(self.power_cbf.joint_params) != n or not _vector(joint_velocities, n)
+        ):
+            return finish(False, "invalid_power_inputs")
+        if safety_score is not None and not _finite(safety_score):
+            return finish(False, "invalid_safety_score")
+        if strict and self.conformal_filter is not None and safety_score is None:
+            return finish(False, "missing_safety_score")
+        stages.append("inputs")
         chunk_res = self.vla_gate.verify_action_chunk(
             obs,
             action_chunk,
@@ -83,130 +246,71 @@ class HardenedRoboticsStack:
             prev_action=prev_action,
             chunk_variance=chunk_variance,
         )
-        allowed = bool(chunk_res.get("verified_safe"))
-        if allowed and chunk_res.get("verified_chunk"):
-            act = list(chunk_res["verified_chunk"][0])
-        elif chunk_res.get("fallback_engaged") and chunk_res.get("fallback_action") is not None:
-            act = list(chunk_res["fallback_action"])
-        else:
-            dim = len(action_chunk[0]) if action_chunk else 0
-            act = [0.0] * dim
-
-        conformal_mode: Optional[str] = None
+        stages.append("chunk")
+        verified = chunk_res.get("verified_chunk")
+        allowed = chunk_res.get("verified_safe") is True
+        if not allowed or verified is None or not len(verified) or not _vector(verified[0], n):
+            return finish(False, str(chunk_res.get("reason") or "invalid_chunk"))
+        candidate = list(map(float, verified[0]))
+        if candidate != nominal:
+            changes.append("chunk")
         if self.conformal_filter is not None and safety_score is not None:
+            stages.append("conformal")
             dec = self.conformal_filter.decide(float(safety_score), float(safety_score), safe_action_available=True)
             conformal_mode = str(dec.action)
-            if dec.action != "nominal":
-                allowed = False
-                act = [0.0 for _ in act]
-
-        power_limited = False
-        if allowed and self.power_cbf is not None and len(act) == len(self.power_cbf.joint_params):
-            dq = list(joint_velocities) if joint_velocities is not None else [0.0] * len(act)
-            pwr = self.power_cbf.filter_torques(act, dq, prefer_native=True)
-            if not pwr.get("ok"):
-                allowed = False
-                act = [0.0] * len(act)
-            else:
-                act = [float(v) for v in pwr["tau_safe"]]
-                power_limited = bool(pwr.get("intervened", False))
-
-        rta_mode: Optional[str] = None
+            if conformal_mode != "nominal":
+                return finish(False, "conformal_rejection")
         if self.rta_simplex is not None:
-            rta_out = self.rta_simplex.step(obs, act)
-            rta_mode = str(rta_out.mode)
-            act = [float(v) for v in rta_out.action]
-            if rta_out.mode in {"recovery", "hold"}:
+            stages.append("rta")
+            result = self.rta_simplex.step(obs, candidate)
+            rta_mode = str(result.mode)
+            if not _vector(result.action, n):
+                return finish(False, "invalid_rta_action")
+            if list(result.action) != candidate or rta_mode != "advanced":
+                changes.append("rta")
+            candidate = list(map(float, result.action))
+            if rta_mode not in {"advanced", "recompute", "recovery", "hold"}:
+                return finish(False, "invalid_rta_mode")
+            if rta_mode in {"recovery", "hold"}:
                 allowed = False
+        # Power checks must cover any command produced by runtime assurance.
+        if self.power_cbf is not None:
+            stages.append("power")
+            pwr = self.power_cbf.filter_torques(candidate, joint_velocities, prefer_native=True)
+            if pwr.get("ok") is not True or not _vector(pwr.get("tau_safe"), n):
+                return finish(False, "power_rejected")
+            power_limited = bool(pwr.get("intervened", False)) or list(pwr["tau_safe"]) != candidate
+            if power_limited:
+                changes.append("power")
+            candidate = list(map(float, pwr["tau_safe"]))
 
-        pipeline_res: Optional[Dict[str, Any]] = None
-        if self.pipeline is not None:
-            if not hasattr(self.pipeline, "step"):
-                allowed = False
-                act = [0.0 for _ in act]
-                pipeline_res = {"admitted": False, "error": "invalid_pipeline_missing_step"}
-            else:
-                step_now = time.monotonic() if now_s is None else float(now_s)
-                obs_ts = step_now if state_observed_at_s is None else float(state_observed_at_s)
-                if plan_step is not None:
-                    eff_plan_step: Dict[str, Any] = dict(plan_step)
-                else:
-                    eff_plan_step = {"action": "vla_chunk_step", "u": list(act), "obs": [float(v) for v in obs]}
-                    morph = str(getattr(self.pipeline, "morphology", "")).lower()
-                    if ":" in morph:
-                        from .unitree_safety_bridge import UNITREE_ROBOT_SPECS
-
-                        spec_key = morph.split(":", 1)[1]
-                        spec = UNITREE_ROBOT_SPECS.get(spec_key)
-                        if spec is not None:
-                            eff_plan_step.update({
-                                "q": list(spec.nominal_stand_q),
-                                "dq": (
-                                    [float(v) for v in joint_velocities]
-                                    if joint_velocities is not None and len(joint_velocities) == spec.n_dof
-                                    else [0.0] * spec.n_dof
-                                ),
-                                "tau": (
-                                    [float(v) for v in act]
-                                    if len(act) == spec.n_dof
-                                    else [0.0] * spec.n_dof
-                                ),
-                                "tilt_rad": 0.0,
-                            })
-                try:
-                    raw_pipe_res = self.pipeline.step(
-                        eff_plan_step,
-                        state_observed_at_s=obs_ts,
-                        now_s=step_now,
-                        **dict(pipeline_kwargs or {}),
-                    )
-                except Exception as exc:
-                    allowed = False
-                    act = [0.0 for _ in act]
-                    pipeline_res = {
-                        "admitted": False,
-                        "error": f"pipeline_step_exception:{type(exc).__name__}",
-                    }
-                else:
-                    if isinstance(raw_pipe_res, Mapping) and type(raw_pipe_res.get("admitted")) is bool:
-                        pipeline_res = dict(raw_pipe_res)
-                        if pipeline_res["admitted"] is not True:
-                            allowed = False
-                            act = [0.0 for _ in act]
-                    else:
-                        allowed = False
-                        act = [0.0 for _ in act]
-                        pipeline_res = {
-                            "admitted": False,
-                            "error": "invalid_pipeline_result_contract",
-                            "raw_type": type(raw_pipe_res).__name__,
-                        }
-
-        frame_hash: Optional[str] = None
-        if self.flight_recorder is not None:
-            rec_frame = self.flight_recorder.record(
-                tick=self._step_tick,
-                timestamp_ns=time.time_ns(),
-                state={"obs": [float(v) for v in obs]},
-                u_nominal={"u": [float(v) for v in (action_chunk[0] if action_chunk else [])]},
-                u_filtered={"u": act},
-                min_barrier_slack=1.0 if allowed else 0.0,
-                aci_q_hat=float(getattr(getattr(self.conformal_filter, "aci", None), "q", 0.0) or 0.0),
-                token_id=None,
-                status=f"stack:{'allow' if allowed else 'safe_halt'}:{chunk_res.get('reason')}",
+        stages.append("command_binding")
+        for key, expected in (("u", candidate), ("tau", candidate), ("obs", obs)):
+            if key in plan and (not _vector(plan[key], len(expected)) or list(plan[key]) != list(expected)):
+                return finish(False, "plan_mismatch:" + key)
+        plan.setdefault("action", "vla_chunk_step")
+        plan.update(u=list(candidate), tau=list(candidate), obs=list(obs),
+                    control_mode=mode, frame="joint", joint_order=list(order))
+        stages.append("pipeline")
+        assessed = _digest(candidate)
+        try:
+            raw = self.pipeline.step(
+                plan, state_observed_at_s=state_observed_at_s, now_s=step_now,
+                **dict(pipeline_kwargs or {}),
             )
-            frame_hash = str(rec_frame["frame_hash"])
-
-        return {
-            "allowed": allowed,
-            "action": act,
-            "chunk_result": chunk_res,
-            "pipeline_result": pipeline_res,
-            "conformal_mode": conformal_mode,
-            "rta_mode": rta_mode,
-            "power_limited": power_limited,
-            "frame_hash": frame_hash,
-        }
+        except Exception as exc:
+            raw = dict(admitted=False, error=f"pipeline_step_exception:{type(exc).__name__}")
+        if not isinstance(raw, Mapping) or type(raw.get("admitted")) is not bool:
+            raw = dict(admitted=False, error="invalid_pipeline_result_contract",
+                       raw_type=type(raw).__name__)
+        pipeline_res = dict(raw)
+        if not pipeline_res["admitted"]:
+            return finish(False, pipeline_res.get("error") or pipeline_res.get("ril_reason") or "pipeline_denied")
+        if plan.get("u") != candidate or plan.get("tau") != candidate:
+            return finish(False, "pipeline_command_changed")
+        if not allowed:
+            return finish(False, "rta_" + rta_mode)
+        return finish(True, "power_limited" if power_limited else "admitted")
 
 
 ROBOTICS_EXTENSION_NAMES: tuple[str, ...] = (
@@ -292,6 +396,8 @@ def build_hardened_stack(
     enable_conformal_margin: bool = False,
     enable_flight_recorder: bool = True,
     transport: Optional[str] = None,
+    execution_profile: Optional[str] = None,
+    fixture_id: str = "",
     extensions: Sequence[str] = (),
     predictive_model: Optional[Any] = None,
     predictive_constraints: Optional[Sequence[Any]] = None,
@@ -318,6 +424,16 @@ def build_hardened_stack(
     else:
         raise ValueError(f"unknown morphology {morphology!r}; expected quadruped/humanoid/bimanual")
 
+    from .unitree_safety_bridge import UNITREE_ROBOT_SPECS
+
+    profile = execution_profile if execution_profile is not None else (
+        "measured" if transport is not None else "simulation"
+    )
+    if profile not in ("simulation", "measured") or not _finite(max_state_age_ms) or max_state_age_ms <= 0:
+        raise ValueError("Invalid execution profile or observation age")
+    spec = UNITREE_ROBOT_SPECS.get(robot.strip().lower()) if key in ("humanoid", "quadruped") else None
+    if profile == "measured" and spec is None:
+        raise ValueError("Measured execution requires a known joint profile")
     notes: Dict[str, str] = {}
     pipeline.arbiter = SafetyArbiter()
     # Safety deployment: an empty constraint set must escalate, not admit.
@@ -361,7 +477,7 @@ def build_hardened_stack(
     if enable_power_cbf:
         from .actuator_bus_power_cbf import ActuatorBusPowerCBF, ActuatorCurrentParams
 
-        n_joints = 12 if key in {"quadruped", "humanoid"} else 7
+        n_joints = spec.n_dof if spec is not None else 7
         default_joint = ActuatorCurrentParams("default", a=0.02, n=2.0, eta=0.85)
         power_cbf = ActuatorBusPowerCBF(
             [default_joint] * n_joints,
@@ -485,6 +601,13 @@ def build_hardened_stack(
         notes["extensions"] = f"resolved {', '.join(sorted(extensions_map))}"
 
     return HardenedRoboticsStack(
+        execution_profile=profile, robot=robot, fixture_id=fixture_id,
+        joint_order=tuple(spec.joint_names) if spec else (),
+        nominal_q=tuple(spec.nominal_stand_q) if spec else (),
+        max_state_age_ms=max_state_age_ms, require_power=enable_power_cbf,
+        configuration=dict(mpc=enable_mpc, reachability=enable_reachability,
+                           obstacle_centers=list(reachability_obstacle_centers),
+                           obstacle_radius=reachability_obstacle_radius, extensions=list(extensions)),
         pipeline=pipeline,
         vla_gate=vla_gate,
         reachability=reachability,

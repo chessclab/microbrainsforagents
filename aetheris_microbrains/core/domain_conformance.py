@@ -300,3 +300,64 @@ class EngineConformanceAdapter:
 
 def run_conformance(engine: Any, cases: Iterable[ConformanceCase], domain: str = "unknown") -> ConformanceReport:
     return ConformanceReport(domain=domain, results=[c.run(engine) for c in cases])
+
+
+def domain_inventory(name=None, *, local=False):
+    """Probe the development registry without executing tool calls or installing extras."""
+    import hashlib
+    import importlib.util
+    from pathlib import Path
+    from .domain_gateway import BUILTIN_DOMAIN_TOOL_PREFIXES, DomainEnvelopeGateway, detect_domain_for_tool
+    from .domain_cartridges import build_builtin_domain_specs
+    from .universal_runtime import verify_domain_spec
+
+    if name is not None and name not in BUILTIN_DOMAIN_TOOL_PREFIXES:
+        raise ValueError(f"Unknown domain: {name}")
+    gateway = DomainEnvelopeGateway()
+    specs = {spec.domain: spec for spec in build_builtin_domain_specs()}
+    revision = hashlib.sha256()
+    for module in ("domain_gateway", "domain_envelopes", "domain_envelopes_extended",
+                   "domain_cartridges", "domain_conformance", "universal_runtime"):
+        revision.update(Path(__file__).with_name(module + ".py").read_bytes())
+    rows = []
+    for key, prefixes in sorted(BUILTIN_DOMAIN_TOOL_PREFIXES.items()):
+        if name is not None and key != name:
+            continue
+        engine = gateway.envelopes.get(key)
+        probe = prefixes[0] + "probe"
+        routed = detect_domain_for_tool(probe) == key and engine is not None
+        row = dict(domain=key, example=probe, routed=routed, prefixes=prefixes,
+                   validator=type(engine).__name__ if engine is not None else None,
+                   readiness="REGISTERED" if routed else "UNAVAILABLE",
+                   checks="unsupported", ok=routed, simulation=None, integration=None, field=None,
+                   doctor=f"aetheris domains doctor {key}",
+                   evidence_source="core/domain_cartridges.py" if key in specs else
+                                   "core/domain_gateway.py")
+        if key in specs and routed:
+            spec = specs[key]
+            static = verify_domain_spec(spec)
+            adapter = EngineConformanceAdapter(engine, key)
+            suite = run_conformance(adapter, generate_cases(key, spec), domain=key).to_dict()
+            passed = static["ok"] and suite["ok"]
+            row.update(checks="passed" if passed else "failed", ok=passed,
+                       static=static, conformance=suite)
+            if passed:
+                row["readiness"] = "VALIDATED"
+        row["missing_evidence"] = (
+            ([] if routed else ["REGISTERED"])
+            + ([] if row["readiness"] == "VALIDATED" else ["VALIDATED"])
+            + ["SIMULATED", "INTEGRATED", "FIELD_TESTED"]
+        )
+        if key == "mobility":
+            row.update(adapter="hosts/rmf_fleet_adapter.py", example_command="aetheris fleet-gate --json")
+        if local:
+            extras = {
+                "mobility": ("numpy", "rclpy", "rosbag2_py", "mujoco", "isaaclab", "pyarrow"),
+                "browser": ("playwright",), "gpu": ("pynvml",),
+            }.get(key, ())
+            row["optional_dependencies"] = {m: importlib.util.find_spec(m) is not None for m in extras}
+        rows.append(row)
+    return dict(ok=all(r["ok"] for r in rows), profile=gateway.profile,
+                registry_sha256=revision.hexdigest(), total=len(rows),
+                validated=sum(r["checks"] == "passed" for r in rows),
+                scope="local routing, static specs and generated cases only", domains=rows)

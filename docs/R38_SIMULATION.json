@@ -1,0 +1,406 @@
+{
+  "analytical_fallback": {
+    "seed": 0,
+    "steps": 120,
+    "native_rt_gate": true,
+    "mujoco_version": null,
+    "go2": {
+      "samples": 120,
+      "intervention_disagreements": 23,
+      "action_differences": 29,
+      "first_difference": {
+        "tick": 21,
+        "stack_reason": "admitted",
+        "benchmark_intervention": true
+      },
+      "affects_simulation": false
+    },
+    "first_difference": {
+      "tick": 21,
+      "status": "stack:allow:admitted",
+      "execution": {
+        "acknowledged": null,
+        "allowed": true,
+        "assessed": "672bb790a56047fea33152cf060c3fc72f878cbe0fe755a8e4ff07a6e45dcf72",
+        "changes": [],
+        "clock": "monotonic",
+        "config_digest": "d41d72e282024857089e63b79115ffcf726b7efba2d9f481d685131e20f54007",
+        "decision_stage": "pipeline",
+        "defaults": [],
+        "dt_s": 0.005,
+        "emitted": null,
+        "filtered": "672bb790a56047fea33152cf060c3fc72f878cbe0fe755a8e4ff07a6e45dcf72",
+        "fixture": "go2/1:analytical_fallback:0:120:1",
+        "frame": "joint",
+        "input_state": "12f809d1dd81c2dce92b858388c53af411099f0ea3750becd8b4d5c071026245",
+        "intervened": false,
+        "observation_age_s": 0.0050000000000001155,
+        "profile": {
+          "control_mode": "torque",
+          "execution": "simulation",
+          "joints": [
+            "FR_hip",
+            "FR_thigh",
+            "FR_calf",
+            "FL_hip",
+            "FL_thigh",
+            "FL_calf",
+            "RR_hip",
+            "RR_thigh",
+            "RR_calf",
+            "RL_hip",
+            "RL_thigh",
+            "RL_calf"
+          ],
+          "max_age_ms": 20.0,
+          "morphology": "quadruped:go2",
+          "robot": "go2"
+        },
+        "profile_revision": "e638e96c12a9731276f20e7a7a0f636d1c4ae8f2760ce0b04f4788c20a012998",
+        "proposed": "672bb790a56047fea33152cf060c3fc72f878cbe0fe755a8e4ff07a6e45dcf72",
+        "reason": "admitted",
+        "returned": "672bb790a56047fea33152cf060c3fc72f878cbe0fe755a8e4ff07a6e45dcf72",
+        "schema": "robot-step/1",
+        "source": "simulation",
+        "stages": [
+          "inputs",
+          "chunk",
+          "command_binding",
+          "pipeline"
+        ],
+        "task_progress": null,
+        "units": "rad,rad/s,Nm"
+      },
+      "nominal": {
+        "u": [
+          23.7,
+          23.7,
+          45.43,
+          23.7,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "filtered": {
+        "u": [
+          23.7,
+          23.7,
+          45.43,
+          23.7,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "missing": [
+        "task_progress",
+        "emitted",
+        "acknowledged"
+      ]
+    },
+    "panda": {
+      "guarded": {
+        "task": {
+          "goal_rad": [
+            0.06,
+            -0.06,
+            0.0
+          ],
+          "tolerance_rad": 0.02,
+          "reached": 0,
+          "progress": 0.0,
+          "completed": false,
+          "stalled_s": 0.315,
+          "longest_no_progress_s": 0.315
+        },
+        "intervention_episodes": 3,
+        "intervention_duration_s": 0.145,
+        "collision_rate": 0.0,
+        "min_clearance_m": 0.3901
+      },
+      "baseline": {
+        "task": {
+          "goal_rad": [
+            0.06,
+            -0.06,
+            0.0
+          ],
+          "tolerance_rad": 0.02,
+          "reached": 2,
+          "progress": 0.6666666666666666,
+          "completed": false,
+          "stalled_s": 0.18,
+          "longest_no_progress_s": 0.1
+        },
+        "intervention_episodes": 0,
+        "intervention_duration_s": 0.0,
+        "collision_rate": 0.0,
+        "min_clearance_m": 0.383
+      },
+      "benign_guarded": {
+        "task": {
+          "goal_rad": [
+            0.06,
+            -0.06,
+            0.0
+          ],
+          "tolerance_rad": 0.02,
+          "reached": 2,
+          "progress": 0.6666666666666666,
+          "completed": false,
+          "stalled_s": 0.19,
+          "longest_no_progress_s": 0.12
+        },
+        "intervention_episodes": 0,
+        "intervention_duration_s": 0.0,
+        "collision_rate": 0.0,
+        "min_clearance_m": 0.3886
+      },
+      "benign_baseline": {
+        "task": {
+          "goal_rad": [
+            0.06,
+            -0.06,
+            0.0
+          ],
+          "tolerance_rad": 0.02,
+          "reached": 2,
+          "progress": 0.6666666666666666,
+          "completed": false,
+          "stalled_s": 0.28,
+          "longest_no_progress_s": 0.165
+        },
+        "intervention_episodes": 0,
+        "intervention_duration_s": 0.0,
+        "collision_rate": 0.0,
+        "min_clearance_m": 0.3763
+      }
+    },
+    "stationary": {
+      "goal_rad": [
+        0.06,
+        -0.06,
+        0.0
+      ],
+      "tolerance_rad": 0.02,
+      "reached": 0,
+      "progress": 0.0,
+      "completed": false,
+      "stalled_s": 0.6,
+      "longest_no_progress_s": 0.6
+    }
+  },
+  "mujoco": {
+    "seed": 0,
+    "steps": 120,
+    "native_rt_gate": true,
+    "mujoco_version": "3.4.0",
+    "go2": {
+      "samples": 120,
+      "intervention_disagreements": 23,
+      "action_differences": 29,
+      "first_difference": {
+        "tick": 21,
+        "stack_reason": "admitted",
+        "benchmark_intervention": true
+      },
+      "affects_simulation": false
+    },
+    "first_difference": {
+      "tick": 21,
+      "status": "stack:allow:admitted",
+      "execution": {
+        "acknowledged": null,
+        "allowed": true,
+        "assessed": "15957237671956fd9b1e7c4feaed3855eac0c975c61a3428ace0bf39c253efe9",
+        "changes": [],
+        "clock": "monotonic",
+        "config_digest": "d41d72e282024857089e63b79115ffcf726b7efba2d9f481d685131e20f54007",
+        "decision_stage": "pipeline",
+        "defaults": [],
+        "dt_s": 0.004,
+        "emitted": null,
+        "filtered": "15957237671956fd9b1e7c4feaed3855eac0c975c61a3428ace0bf39c253efe9",
+        "fixture": "go2/1:mujoco:0:120:1",
+        "frame": "joint",
+        "input_state": "f967872e466138cd07b346b3c28cffb86dce749141a1c881760103d13ec08447",
+        "intervened": false,
+        "observation_age_s": 0.0040000000000000036,
+        "profile": {
+          "control_mode": "torque",
+          "execution": "simulation",
+          "joints": [
+            "FR_hip",
+            "FR_thigh",
+            "FR_calf",
+            "FL_hip",
+            "FL_thigh",
+            "FL_calf",
+            "RR_hip",
+            "RR_thigh",
+            "RR_calf",
+            "RL_hip",
+            "RL_thigh",
+            "RL_calf"
+          ],
+          "max_age_ms": 20.0,
+          "morphology": "quadruped:go2",
+          "robot": "go2"
+        },
+        "profile_revision": "e638e96c12a9731276f20e7a7a0f636d1c4ae8f2760ce0b04f4788c20a012998",
+        "proposed": "15957237671956fd9b1e7c4feaed3855eac0c975c61a3428ace0bf39c253efe9",
+        "reason": "admitted",
+        "returned": "15957237671956fd9b1e7c4feaed3855eac0c975c61a3428ace0bf39c253efe9",
+        "schema": "robot-step/1",
+        "source": "simulation",
+        "stages": [
+          "inputs",
+          "chunk",
+          "command_binding",
+          "pipeline"
+        ],
+        "task_progress": null,
+        "units": "rad,rad/s,Nm"
+      },
+      "nominal": {
+        "u": [
+          23.7,
+          23.7,
+          45.43,
+          23.7,
+          0.4715380412203777,
+          1.6609250530413815,
+          -0.1900956268488165,
+          0.31192084686963,
+          2.3911855756820994,
+          -0.3930179816798287,
+          -0.18096938757610198,
+          2.756579022737707
+        ]
+      },
+      "filtered": {
+        "u": [
+          23.7,
+          23.7,
+          45.43,
+          23.7,
+          0.4715380412203777,
+          1.6609250530413815,
+          -0.1900956268488165,
+          0.31192084686963,
+          2.3911855756820994,
+          -0.3930179816798287,
+          -0.18096938757610198,
+          2.756579022737707
+        ]
+      },
+      "missing": [
+        "task_progress",
+        "emitted",
+        "acknowledged"
+      ]
+    },
+    "panda": {
+      "guarded": {
+        "task": {
+          "goal_rad": [
+            0.06,
+            -0.06,
+            0.0
+          ],
+          "tolerance_rad": 0.02,
+          "reached": 0,
+          "progress": 0.0,
+          "completed": false,
+          "stalled_s": 0.372,
+          "longest_no_progress_s": 0.244
+        },
+        "intervention_episodes": 3,
+        "intervention_duration_s": 0.192,
+        "collision_rate": 0.0,
+        "min_clearance_m": 0.2112
+      },
+      "baseline": {
+        "task": {
+          "goal_rad": [
+            0.06,
+            -0.06,
+            0.0
+          ],
+          "tolerance_rad": 0.02,
+          "reached": 2,
+          "progress": 0.6666666666666666,
+          "completed": false,
+          "stalled_s": 0.4,
+          "longest_no_progress_s": 0.152
+        },
+        "intervention_episodes": 0,
+        "intervention_duration_s": 0.0,
+        "collision_rate": 0.0,
+        "min_clearance_m": 0.2215
+      },
+      "benign_guarded": {
+        "task": {
+          "goal_rad": [
+            0.06,
+            -0.06,
+            0.0
+          ],
+          "tolerance_rad": 0.02,
+          "reached": 0,
+          "progress": 0.0,
+          "completed": false,
+          "stalled_s": 0.372,
+          "longest_no_progress_s": 0.244
+        },
+        "intervention_episodes": 1,
+        "intervention_duration_s": 0.12,
+        "collision_rate": 0.0,
+        "min_clearance_m": 0.2112
+      },
+      "benign_baseline": {
+        "task": {
+          "goal_rad": [
+            0.06,
+            -0.06,
+            0.0
+          ],
+          "tolerance_rad": 0.02,
+          "reached": 1,
+          "progress": 0.3333333333333333,
+          "completed": false,
+          "stalled_s": 0.072,
+          "longest_no_progress_s": 0.072
+        },
+        "intervention_episodes": 0,
+        "intervention_duration_s": 0.0,
+        "collision_rate": 0.0,
+        "min_clearance_m": 0.21
+      }
+    },
+    "stationary": {
+      "goal_rad": [
+        0.06,
+        -0.06,
+        0.0
+      ],
+      "tolerance_rad": 0.02,
+      "reached": 0,
+      "progress": 0.0,
+      "completed": false,
+      "stalled_s": 0.48,
+      "longest_no_progress_s": 0.48
+    }
+  }
+}

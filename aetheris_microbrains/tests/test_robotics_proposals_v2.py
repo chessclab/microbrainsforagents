@@ -24,6 +24,7 @@ def test_proposal1_unified_hardened_robotics_stack_and_step(tmp_path):
         enable_conformal_margin=True,
         enable_flight_recorder=True,
         transport="canopen",
+        execution_profile="simulation",
     )
     desc = stack.describe()
     assert desc["contracts_ok"] is True

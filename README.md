@@ -157,7 +157,7 @@ See the [fleet evaluation guide](docs/FLEET_EVALUATION.md) for reproducible free
 
 ```bash
 aetheris install <claude|grok|devin|cline|mcode|ouroboros|prime|kimi|zcode|openhands|codex|antigravity|hermes|qoder|qwen|openclaw|opencode|kilocode|pi|omp|dsh|auto>
-aetheris verify-core --strict                                        # Verify pure-stdlib core isolation (146 core / 96 lab)
+aetheris verify-core --strict                                        # Verify pure-stdlib core isolation (146 core / 97 lab)
 aetheris verify-domains --strict --json                              # Statically check declarative domain cartridges (10/10)
 aetheris verify-bundle ./embodied_bundle --strict --json             # Hardware-offline ONNX/manifest policy bundle gate (M1)
 aetheris policy-ir-check                                             # Verify single-source policy_ir.json parity (Python & Rust)
@@ -1187,6 +1187,8 @@ aetheris-mcp-proxy --http --sandbox-downstream auto --sandbox-max-cpu-pct 50 --s
 ---
 
 ## 🤖 Embodied AI & Robotics Safety Kernel (VLA, ROS 2, Humanoids & Unitree)
+
+See the [R37-R41 robotics and domain guide](docs/R37_R41.md) for measured-state contracts, incident replay, Panda task progress, offline trajectories and fleet scenarios.
 
 Beyond LLM coding agents, Aetheris Microbrains provides deterministic **software-layer robotics kinematics, CBF/QP filters, and adapter scaffolds** sitting between vision-language-action policies (`OpenVLA`, `π₀`, `GR00T`, RL) and downstream robot controllers. Pure-stdlib and Rust components are unit-tested via `pytest` and `cargo test`, while synthetic closed-loop scenarios run in `aetheris robo-bench` (`6/6` synthetic scenarios, `0/560` safety violations) and `aetheris robo-hil-bench` (analytical fallback or optional MuJoCo). Live physical robot hardware validation ($T_0 \to T_1 \to T_2$), GPU Isaac Sim tests, and safety certification remain open (see [DISCLAIMER.md](DISCLAIMER.md)):
 

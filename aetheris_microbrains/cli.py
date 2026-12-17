@@ -1041,7 +1041,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_rp.add_argument("--json", action="store_true", help="Output replay report as JSON")
 
     p_rr = sub.add_parser("robo-replay", help="Verify and counterfactually replay a JSONL robot flight log")
-    p_rr.add_argument("--log", required=True, help="Path to JSONL flight recorder dump")
+    p_rr.add_argument("--log", help="Path to JSONL flight recorder dump")
+    p_rr.add_argument("--explain-tick", type=int)
+    p_rr.add_argument("--compare", nargs=2, metavar=("BASELINE", "CANDIDATE"))
+    p_rr.add_argument("--trajectory", help="Offline LeRobot directory, Parquet file or normalized JSONL")
     p_rr.add_argument("--max-vel", type=float, default=None, help="Optional counterfactual max linear velocity (m/s)")
     p_rr.add_argument("--max-ke", type=float, default=None, help="Optional counterfactual max kinetic energy (J)")
     p_rr.add_argument("--max-force", type=float, default=None, help="Optional counterfactual max contact force (N)")
@@ -1071,6 +1074,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         default="all",
         help="Robot morphology to benchmark (default: all)",
     )
+    p_rhb.add_argument("--seed", type=int, default=0)
+    p_rhb.add_argument("--stack-log", help="Audit Go2 through the assembled stack and save JSONL")
     p_rhb.add_argument("--steps", type=int, default=120, help="Closed-loop simulation steps (default: 120)")
     p_rhb.add_argument(
         "--backend",
@@ -1081,6 +1086,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_rhb.add_argument("--json", action="store_true", help="Output full HIL benchmark report as JSON")
 
     p_hs = sub.add_parser("hardened-stack", help="Assemble the hardened robotics stack from real components and run one synthetic step")
+    p_hs.add_argument("--dump", help="Save a synthetic verified-stack JSONL trace")
     p_hs.add_argument("--robot", default="go2", help="Robot spec name (go2, g1_29dof, ...)")
     p_hs.add_argument("--morphology", default="quadruped", choices=["quadruped", "humanoid", "bimanual"], help="Morphology preset")
     p_hs.add_argument("--json", action="store_true", help="Output the stack summary as JSON")
@@ -1165,6 +1171,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_bm.add_argument("--key-env", default="AETHERIS_CAPABILITY_ROOT_SECRET", help="Env var holding root secret")
     p_bm.add_argument("--json", action="store_true", help="Output verification result as JSON")
 
+    domains = sub.add_parser("domains", help="Inspect domain routing and evidence")
+    views = domains.add_subparsers(dest="view", required=True)
+    for view in ("list", "doctor"):
+        page = views.add_parser(view)
+        page.add_argument("--json", action="store_true")
+        page.add_argument("--local", action="store_true")
+        if view == "doctor":
+            page.add_argument("domain")
+
     p_vd = sub.add_parser("verify-domains", help="Statically verify declarative domain cartridges (Mini-OS 21)")
     p_vd.add_argument("--json", action="store_true", help="Output domain verification report as JSON")
     p_vd.add_argument("--strict", action="store_true", help="Exit non-zero if any domain spec fails formal verification")
@@ -1217,6 +1232,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_ebpf.add_argument("--output", default=None, help="Write output to this path instead of stdout")
 
     p_mcap = sub.add_parser("replay-mcap", help="Verify MCAP v0 hash chain and audit counterfactual slack/effort limits")
+    p_mcap.add_argument("--explain-tick", type=int)
     p_mcap.add_argument("mcap_path", help="Path to MCAP v0 flight telemetry log")
     p_mcap.add_argument("--slack-threshold", type=float, default=0.05, help="Near-miss barrier slack threshold (default: 0.05)")
     p_mcap.add_argument("--max-effort", type=float, default=None, help="Optional counterfactual max effort limit")
@@ -1337,8 +1353,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             known.mcap_path,
             slack_warning_threshold=float(known.slack_threshold),
             hard_limits=limits,
+            tick=known.explain_tick,
         )
-        if known.json:
+        if known.json or known.explain_tick is not None:
             print(json.dumps(rep, indent=2))
         else:
             print(
@@ -1357,6 +1374,12 @@ def main(argv: Optional[List[str]] = None) -> int:
                 sc = json.loads(Path(known.scenario_file).read_text(encoding="utf-8"))
                 if not isinstance(sc, dict):
                     raise ValueError("scenario file root must be a JSON object")
+                if "events" in sc or "event_schema" in sc:
+                    from .hosts.rmf_fleet_adapter import replay_corridor
+
+                    replay = replay_corridor(sc)
+                    print(json.dumps(replay, indent=2))
+                    return 0
                 robots = [
                     FleetRobot(
                         str(r["name"]),
@@ -1532,6 +1555,28 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     if known.command == "robo-replay":
+        if sum(bool(x) for x in (known.log, known.compare, known.trajectory)) != 1:
+            parser.error("Choose one of --log, --compare or --trajectory")
+        if known.compare or known.trajectory:
+            if (known.explain_tick is not None or known.synthesize_safety_patch or known.conformal_margin
+                    or any(x is not None for x in (known.max_vel, known.max_ke, known.max_force))):
+                parser.error("Flight replay options require --log")
+            try:
+                if known.trajectory:
+                    from .trajectory_lab import inspect_trajectory
+
+                    report = inspect_trajectory(known.trajectory)
+                else:
+                    from .core.flight_recorder import compare_flights
+
+                    report = compare_flights(*known.compare)
+                print(json.dumps(report, indent=2))
+                return 0
+            except (OSError, ValueError, KeyError, TypeError, OverflowError) as exc:
+                print(f"Replay unavailable: {exc}", file=sys.stderr)
+                return 2
+        if known.explain_tick is not None and known.synthesize_safety_patch:
+            parser.error("Use --explain-tick separately from --synthesize-safety-patch")
         if bool(getattr(known, "synthesize_safety_patch", False)):
             from .core.robotics_policy_synthesizer import synthesize_safety_patch_from_flight_log
 
@@ -1569,8 +1614,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             known.log,
             hard_limits=hard_limits or None,
             conformal_margin=float(known.conformal_margin),
+            explain_at=known.explain_tick,
         )
-        if known.json:
+        if known.json or known.explain_tick is not None:
             print(json.dumps(rep, indent=2, ensure_ascii=False))
         else:
             print(
@@ -1643,11 +1689,17 @@ def main(argv: Optional[List[str]] = None) -> int:
     if known.command == "robo-hil-bench":
         from .core.hil_robotics_bench import format_hil_report, run_hil_benchmark
 
-        rep = run_hil_benchmark(
-            robot=known.robot,
-            steps=max(1, int(known.steps)),
-            backend=None if known.backend == "auto" else known.backend,
-        )
+        try:
+            rep = run_hil_benchmark(
+                robot=known.robot,
+                steps=max(1, int(known.steps)),
+                seed=known.seed,
+                stack_log=known.stack_log,
+                backend=None if known.backend == "auto" else known.backend,
+            )
+        except (ValueError, RuntimeError, ImportError, OSError) as exc:
+            print(f"Benchmark unavailable: {exc}", file=sys.stderr)
+            return 2
         if known.json:
             print(json.dumps(rep, indent=2, ensure_ascii=False))
         else:
@@ -1657,7 +1709,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     if known.command == "hardened-stack":
         from .core.robotics_runtime_factory import build_hardened_stack
 
-        stack = build_hardened_stack(known.robot, morphology=known.morphology)
+        if known.dump and known.morphology != "quadruped":
+            parser.error("--dump currently requires a quadruped profile")
+        try:
+            stack = build_hardened_stack(known.robot, morphology=known.morphology, fixture_id="synthetic-stand/1")
+        except ImportError as exc:
+            print(f"Hardened stack requires the robotics extra: {exc}", file=sys.stderr)
+            return 2
         summary = stack.describe()
         if known.morphology == "quadruped":
             from .core.unitree_safety_bridge import UNITREE_ROBOT_SPECS
@@ -1666,18 +1724,23 @@ def main(argv: Optional[List[str]] = None) -> int:
             if spec is None:
                 print(f"Unknown Unitree robot profile: {known.robot}", file=sys.stderr)
                 return 2
-            out = stack.pipeline.step(
-                {"q": list(spec.nominal_stand_q), "dq": [0.0] * spec.n_dof,
-                 "tau": [0.0] * spec.n_dof, "tilt_rad": 0.0},
+            decision = stack.step(
+                [0.0, 0.0, 0.3], [[0.0] * spec.n_dof],
                 state_observed_at_s=100.0,
                 now_s=100.0,
-                confidence=0.9,
-                dcm_state_xy_vxy=[0.0, 0.0, 0.0, 0.0],
-                nominal_zmp_xy=[0.0, 0.0],
-                active_feet=[[-0.19, -0.13], [-0.19, 0.13], [0.19, -0.13], [0.19, 0.13]],
+                pipeline_kwargs=dict(
+                    confidence=0.9,
+                    dcm_state_xy_vxy=[0.0, 0.0, 0.0, 0.0],
+                    nominal_zmp_xy=[0.0, 0.0],
+                    active_feet=[[-0.19, -0.13], [-0.19, 0.13], [0.19, -0.13], [0.19, 0.13]],
+                ),
             )
+            out = decision["pipeline_result"] or {}
+            if known.dump:
+                stack.flight_recorder.trigger_dump(known.dump)
             summary["step"] = {
-                "admitted": out.get("admitted"),
+                "execution": decision["execution"],
+                "admitted": decision["allowed"],
                 "arbitration": out.get("arbitration"),
                 "dcm_plan": out.get("dcm_plan"),
             }
@@ -2095,6 +2158,23 @@ def main(argv: Optional[List[str]] = None) -> int:
         else:
             print(f"boot_manifest_ok={rep.get('ok')} reason={rep.get('reason')}")
         return 0 if rep.get("ok") else 2
+
+    if known.command == "domains":
+        from .core.domain_conformance import domain_inventory
+
+        try:
+            report = domain_inventory(getattr(known, "domain", None),
+                                      local=known.local or known.view == "doctor")
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        if known.json or known.view == "doctor":
+            print(json.dumps(report, indent=2))
+        else:
+            for row in report["domains"]:
+                print(row["domain"], row["readiness"], row["checks"], row["validator"],
+                      row.get("optional_dependencies", {}))
+        return 0 if report["ok"] else 2
 
     if known.command == "verify-domains":
         from .core.domain_cartridges import build_builtin_domain_specs

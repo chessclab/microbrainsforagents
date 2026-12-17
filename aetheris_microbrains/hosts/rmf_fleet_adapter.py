@@ -164,3 +164,76 @@ def resolve_conflicts(
         Delay(robot=r, steps=delays[r], reason="; ".join(reasons[r]))
         for r in sorted(delays)
     ]
+
+
+def replay_corridor(scenario):
+    """Read-only single-door reservation replay. Telemetry never grants ownership."""
+    if scenario.get("event_schema") != "corridor/1":
+        raise ValueError("Unsupported fleet event schema")
+    names = [robot["name"] for robot in scenario["robots"]]
+    if (len(names) < 2 or not all(isinstance(n, str) and n for n in names)
+            or len(set(names)) != len(names)):
+        raise ValueError("Expected distinct robot names")
+    events = scenario["events"]
+    age = scenario.get("max_age_s")
+    if type(age) not in (int, float) or not math.isfinite(age) or age <= 0:
+        raise ValueError("Expected positive finite max_age_s")
+    if not isinstance(events, list) or not events:
+        raise ValueError("Expected nonempty events")
+    telemetry = {}
+    door = None
+    owner = None
+    reserved_at = None
+    seen = set()
+    last_time = -1
+    trace = []
+    for event in events:
+        if not isinstance(event, dict):
+            raise ValueError("Expected fleet event object")
+        now, kind, ident = event["time_s"], event["kind"], event["id"]
+        if (type(now) not in (int, float) or not math.isfinite(now) or now < 0
+                or now < last_time or not isinstance(ident, str) or not ident):
+            raise ValueError("Invalid event time or identifier")
+        last_time = now
+        robot = event.get("robot")
+        if kind != "door" and robot not in names:
+            raise ValueError("Unknown robot")
+        if kind not in ("door", "telemetry", "request", "release"):
+            raise ValueError("Unknown fleet event")
+        if ident in seen:
+            reason = "duplicate"
+        elif kind in ("door", "telemetry"):
+            stamp = event["observed_s"]
+            if type(stamp) not in (float, int) or not math.isfinite(stamp) or not 0 <= stamp <= now:
+                raise ValueError("Invalid observation time")
+            value = event["open" if kind == "door" else "inside"]
+            if type(value) is not bool:
+                raise ValueError("Expected boolean observation")
+            prior = door if kind == "door" else telemetry.get(robot)
+            if prior and stamp <= prior[0]:
+                reason = "out_of_order"
+            else:
+                if kind == "door":
+                    door = (stamp, value)
+                else:
+                    telemetry[robot] = (stamp, value)
+                reason = "observed"
+        elif any(n not in telemetry or now - telemetry[n][0] > age for n in names):
+            reason = "uncertain_occupancy"
+        elif kind == "release":
+            if owner != robot or telemetry[robot][1] or telemetry[robot][0] <= reserved_at:
+                reason = "release_denied"
+            else:
+                owner = None
+                reason = "released"
+        elif not door or now - door[0] > age or not door[1]:
+            reason = "door_unavailable"
+        elif owner is not None or any(value for _, value in telemetry.values()):
+            reason = "reserved_or_occupied"
+        else:
+            owner = robot
+            reserved_at = now
+            reason = "reserved"
+        seen.add(ident)
+        trace.append(dict(id=ident, time_s=now, reason=reason, owner=owner))
+    return dict(schema="corridor/1", events=trace, final_owner=owner, dispatch=False)

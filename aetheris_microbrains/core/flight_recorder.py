@@ -402,7 +402,10 @@ _REQUIRED_FRAME_KEYS = (
 
 def verify_flight_log(path: Union[str, Path]) -> Dict[str, Any]:
     """Verify SHA-256 hash chain integrity and completeness of a dumped JSONL flight log."""
-    header, frames, parse_error = _load_flight_log(path)
+    return _verify_json_frames(*_load_flight_log(path))
+
+
+def _verify_json_frames(header, frames, parse_error):
     if parse_error is not None or header is None:
         return {
             "verified": False,
@@ -601,7 +604,10 @@ def load_mcap_flight_log(path: Union[str, Path]) -> Tuple[List[Dict[str, Any]], 
 
 def verify_mcap_flight_log(path: Union[str, Path]) -> Dict[str, Any]:
     """Verify hash-chain integrity of frames extracted from an MCAP v0 container."""
-    frames, parse_err = load_mcap_flight_log(path)
+    return _verify_mcap_frames(*load_mcap_flight_log(path))
+
+
+def _verify_mcap_frames(frames, parse_err):
     if parse_err is not None:
         return {
             "verified": False,
@@ -698,10 +704,12 @@ def replay_mcap_flight_log(
     path: Union[str, Path],
     *,
     slack_warning_threshold: float = 0.05,
+    tick: Optional[int] = None,
     hard_limits: Optional[Mapping[str, float]] = None,
 ) -> Dict[str, Any]:
     """Forensic verification and counterfactual slack/effort audit over an MCAP flight log."""
-    verdict = verify_mcap_flight_log(path)
+    frames, err = load_mcap_flight_log(path)
+    verdict = _verify_mcap_frames(frames, err)
     if not verdict["verified"]:
         return {
             **verdict,
@@ -711,7 +719,6 @@ def replay_mcap_flight_log(
             "hard_limit_violations": [],
         }
 
-    frames, _ = load_mcap_flight_log(path)
     near_miss_ticks: List[int] = []
     min_slack: Optional[float] = None
     violations: List[Dict[str, Any]] = []
@@ -740,6 +747,7 @@ def replay_mcap_flight_log(
 
     return {
         **verdict,
+        **({"explanation": explain_tick(frames, tick)} if tick is not None else {}),
         "near_miss_count": len(near_miss_ticks),
         "near_miss_ticks": near_miss_ticks[:50],
         "min_observed_slack": min_slack,
@@ -1040,9 +1048,11 @@ def replay_flight_log(
     log_path: Union[str, Path],
     hard_limits: Optional[Mapping[str, Any]] = None,
     conformal_margin: float = 0.0,
+    explain_at: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Verify hash-chain integrity and counterfactually replay a dumped JSONL flight log."""
-    verification = verify_flight_log(log_path)
+    header, frames, err = _load_flight_log(log_path)
+    verification = _verify_json_frames(header, frames, err)
     margin = float(conformal_margin)
     if not math.isfinite(margin) or margin < 0.0:
         raise ValueError("conformal_margin must be finite and non-negative")
@@ -1057,7 +1067,6 @@ def replay_flight_log(
             "conformal_margin": margin,
         }
 
-    _, frames, _ = _load_flight_log(log_path)
     limits = dict(hard_limits or {})
     violations: List[Dict[str, Any]] = []
     intervene_ticks = set()
@@ -1171,6 +1180,7 @@ def replay_flight_log(
 
     return {
         "verified_integrity": True,
+        **({"explanation": explain_tick(frames, explain_at)} if explain_at is not None else {}),
         "integrity_reason": verification["reason"],
         "total_frames": len(frames),
         "would_intervene": len(intervene_ticks),
@@ -1185,3 +1195,68 @@ __all__ = [
     "replay_flight_log",
     "verify_flight_log",
 ]
+
+
+def _execution(frame):
+    state = frame.get("state")
+    value = state.get("execution") if isinstance(state, dict) else None
+    return value if isinstance(value, dict) and value.get("schema") == "robot-step/1" else {}
+
+
+def explain_tick(frames, tick):
+    found = [frame for frame in frames if frame["tick"] == tick]
+    if len(found) != 1:
+        return dict(tick=tick, error="tick_not_found_or_ambiguous")
+    frame = found[0]
+    trace = _execution(frame)
+    return dict(tick=tick, status=frame["status"], execution=trace or None,
+                nominal=frame["u_nominal"], filtered=frame["u_filtered"],
+                missing=[k for k in ("reason", "stages", "observation_age_s", "task_progress",
+                                      "assessed", "emitted", "acknowledged") if trace.get(k) is None])
+
+
+def compare_flights(baseline, candidate):
+    """Compare two independently verified traces, without executing recorded commands."""
+    def read(path):
+        if Path(path).suffix.lower() == ".mcap":
+            frames, error = load_mcap_flight_log(path)
+            check = _verify_mcap_frames(frames, error)
+        else:
+            header, frames, error = _load_flight_log(path)
+            check = _verify_json_frames(header, frames, error)
+        if not check["verified"] or not frames:
+            raise ValueError("Invalid or empty flight log")
+        return frames
+
+    left, right = read(baseline), read(candidate)
+    if len(left) != len(right):
+        raise ValueError("Different trace lengths")
+    first = None
+    for a, b in zip(left, right):
+        x, y = _execution(a), _execution(b)
+        if (a["tick"] != b["tick"] or not x.get("fixture")
+                or any(x.get(k) is None or x[k] != y.get(k)
+                       for k in ("fixture", "profile_revision", "clock", "dt_s"))
+                or x["fixture"] != _execution(left[0])["fixture"]):
+            raise ValueError("Unaligned tick, fixture, profile or clock")
+        changed = [key for key in ("reason", "allowed", "proposed", "filtered", "returned",
+                                   "intervened", "task_progress", "changes") if x.get(key) != y.get(key)]
+        if first is None and changed:
+            first = dict(tick=a["tick"], baseline=x["reason"], candidate=y["reason"], fields=changed)
+    if (left[0]["state"]["obs"] != right[0]["state"]["obs"]
+            or _execution(left[0]).get("input_state") != _execution(right[0]).get("input_state")):
+        raise ValueError("Different initial observations")
+
+    def summarize(frames):
+        traces = [_execution(frame) for frame in frames]
+        configs = {r["config_digest"] for r in traces}
+        if len({r["profile_revision"] for r in traces}) != 1:
+            raise ValueError("Profile changed within a run")
+        if len(configs) != 1:
+            raise ValueError("Configuration changed within a run")
+        return dict(config_digest=configs.pop(), final_progress=traces[-1].get("task_progress"),
+                    intervention_ticks=sum(bool(r["intervened"]) for r in traces),
+                    intervention_s=sum(r["dt_s"] for r in traces if r["intervened"]))
+
+    return dict(verified_integrity=True, frames=len(left), first_change=first,
+                baseline=summarize(left), candidate=summarize(right))
