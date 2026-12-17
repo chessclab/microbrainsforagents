@@ -11,8 +11,7 @@ from ..core.runtime_paths import file_lock
 from .events import Event
 
 
-class ChainError(RuntimeError):
-    """Raised when a log has been tampered with or is internally inconsistent."""
+from ..evidence_snapshot import ChainError as ChainError, iter_events, verify_chain
 
 
 def _serialized_append_lock(log_path: Path):
@@ -77,7 +76,10 @@ class EventLog:
                 }
             ).sealed()
             with self.path.open("a", encoding="utf-8", newline="\n") as fh:
-                fh.write(json.dumps(sealed.model_dump(mode="json"), ensure_ascii=False) + "\n")
+                fh.write(
+                    json.dumps(sealed.model_dump(mode="json"), ensure_ascii=False)
+                    + "\n"
+                )
                 fh.flush()
             st_after = self.path.stat()
             self._last = sealed
@@ -85,37 +87,7 @@ class EventLog:
             return sealed
 
     def iter_events(self) -> Iterator[Event]:
-        with self.path.open("r", encoding="utf-8") as fh:
-            for line_no, line in enumerate(fh, start=1):
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    yield Event.model_validate_json(line)
-                except ValueError as exc:  # pragma: no cover - corrupted input
-                    raise ChainError(f"{self.path}:{line_no}: invalid event") from exc
+        yield from iter_events(self.path, Event)
 
     def verify(self) -> int:
-        """Check hashes and linkage; return the number of verified events."""
-        prev: Event | None = None
-        count = 0
-        for event in self.iter_events():
-            if prev is None:
-                if event.seq != 0:
-                    raise ChainError(f"first event has seq {event.seq}, expected 0")
-                if event.prev_hash is not None:
-                    raise ChainError("first event has a prev_hash")
-            else:
-                if event.run_id != prev.run_id:
-                    raise ChainError(
-                        f"run_id mismatch at seq {event.seq}: expected {prev.run_id!r}, got {event.run_id!r}"
-                    )
-                if event.seq != prev.seq + 1:
-                    raise ChainError(f"seq gap after {prev.seq}: got {event.seq}")
-                if event.prev_hash != prev.hash:
-                    raise ChainError(f"broken chain at seq {event.seq}")
-            if not event.verify():
-                raise ChainError(f"hash mismatch at seq {event.seq}")
-            prev = event
-            count += 1
-        return count
+        return verify_chain(self.iter_events())

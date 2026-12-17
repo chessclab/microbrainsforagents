@@ -44,6 +44,15 @@ def execute(a):
                 simulation.fixtures(a.out, a.scenario, a.size, a.steps, a.backend)
             )
         )
+    if op == "coverage":
+        from .coverage import report, sampling_probe
+
+        result = report(a.manifest, a.scenario, a.model)
+        if a.budget is not None:
+            if a.model is not None:
+                raise ValueError("sampling probe requires model-free inventory")
+            result["sampling"] = sampling_probe(result["traces"], a.budget)
+        return result
     if op == "inspect":
         rows = ev.parse(a.episodes.read_bytes())
         return dict(
@@ -115,6 +124,7 @@ def main(argv=None):
     subs = parser.add_subparsers(dest="op", required=True)
     for name in (
         "fixtures",
+        "coverage",
         "inspect",
         "import",
         "restore",
@@ -136,7 +146,7 @@ def main(argv=None):
 
         if name in ("fixtures", "restore", "train", "import"):
             path("out")
-        if name in ("fixtures", "shadow"):
+        if name in ("fixtures", "shadow", "coverage"):
             p.add_argument(
                 "--scenario",
                 choices=["panda", "go2"] + (["toy"] if name == "fixtures" else []),
@@ -167,7 +177,10 @@ def main(argv=None):
             p.add_argument("--parent")
         if name not in ("fixtures", "inspect", "import", "restore", "current"):
             path("manifest")
-            if name != "train":
+            if name == "coverage":
+                p.add_argument("--budget", type=int)
+                path("model", False)
+            elif name != "train":
                 path("candidate" if name == "compare" else "model")
         if name in ("activate", "rollback"):
             p.add_argument("--generation", type=int, required=True)

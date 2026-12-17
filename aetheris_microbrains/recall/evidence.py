@@ -3,31 +3,16 @@
 from contextlib import closing
 from hashlib import sha256
 import json
-import math
-from pathlib import Path
 import re
 import sqlite3
-from tempfile import TemporaryDirectory
 
 from ..blackbox import consolidate
 from ..blackbox.events import Actor, EventKind
-from ..blackbox.log import EventLog
+from ..blackbox.events import Event
 from ..blackbox.verdicts import evaluate_evolution_run, _verdict_events
-from ..core.secrets import redact_secrets
+from ..evidence_snapshot import HEX, inside, clean, snapshot as verified_snapshot
 
-HEX = re.compile("[0-9a-f]{64}")
 VERSION = 1
-
-
-def inside(root, path):
-    resolved = (root / path).resolve(strict=True)
-    if not resolved.is_relative_to(root):
-        raise ValueError("outside workspace")
-    return resolved
-
-
-def clean(text):
-    return " ".join(redact_secrets(text).split())[:300]
 
 
 def fingerprint(value):
@@ -37,63 +22,12 @@ def fingerprint(value):
 
 
 def snapshot(root):
-    raw = inside(root, "events.jsonl").read_bytes()
-    manifest = json.loads(inside(root, "manifest.json").read_bytes())
-    with TemporaryDirectory() as tmp:
-        folder = Path(tmp)
-        path = folder / "events.jsonl"
-        path.write_bytes(raw)
-        log = EventLog(path)
-        log.verify()
-        events = list(log.iter_events())
-        if len(events) < 2 or events[0].kind != EventKind.RUN_START:
-            raise ValueError("missing start")
-        run = events[0].run_id
-        if (
-            not re.fullmatch(r"[a-zA-Z0-9._:-]{1,128}", run)
-            or clean(run) != run
-            or manifest["run_id"] != run
-            or events[0].actor != Actor.SYSTEM
-        ):
-            raise ValueError("wrong identity")
-        ended = False
-        ids = set()
-        for e in events:
-            if not math.isfinite(e.ts) or e.event_id in ids or e.run_id != run:
-                raise ValueError("duplicate or invalid event")
-            ids.add(e.event_id)
-            if e.seq and e.kind == EventKind.RUN_START:
-                if not ended or e.actor != Actor.SYSTEM:
-                    raise ValueError("repeated start")
-                ended = False
-                continue
-            if ended and (e.kind != EventKind.GATE_DECISION or e.actor != Actor.JUDGE):
-                raise ValueError("unexpected post-run event")
-            if e.kind == EventKind.RUN_END:
-                if e.actor != Actor.SYSTEM or e.payload.get("status") not in (
-                    "completed",
-                    "failed",
-                ):
-                    raise ValueError("invalid end")
-                ended = True
-        if not ended:
-            raise ValueError("incomplete")
-        for ref in {r for e in events for r in e.refs}:
-            if not HEX.fullmatch(ref):
-                raise ValueError("invalid blob reference")
-            relative = Path("blobs") / ref[:2] / ref[2:]
-            blob = inside(root, relative).read_bytes()
-            if sha256(blob).hexdigest() != ref:
-                raise ValueError("corrupt artifact")
-            (folder / relative).parent.mkdir(parents=True, exist_ok=True)
-            (folder / relative).write_bytes(blob)
-        # Advisory context only. A verdict never endorses all the run's memories.
-        verdict = (
-            evaluate_evolution_run(folder, require_evidence=True)
-            if _verdict_events(events)
-            else None
-        )
-        return events, sha256(raw).hexdigest(), verdict.decision if verdict else None
+    def inspect(folder, events):
+        if _verdict_events(events):
+            return evaluate_evolution_run(folder, require_evidence=True).decision
+        return None
+
+    return verified_snapshot(root, event_type=Event, inspect=inspect)
 
 
 def unmatched(root, run, expected):

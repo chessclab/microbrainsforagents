@@ -20,6 +20,10 @@ aetheris models world models
 
 Use `go2` for the quadruped. Use `toy` with `world plan --model ... --manifest ...` instead of shadow. The optional MuJoCo backend requires `.[world,mujoco]` and `fixtures --backend mujoco`. Gymnasium adapters are independently optional. The analytical backend uses the existing stdlib benchmark. The CLI writes raw fixture data locally. Keep those directories private and outside version control.
 
+## Scenario coverage
+
+For new Panda or Go2 fixture manifests use `aetheris world coverage --manifest panda/split.json --scenario panda`. Optional `--budget 2` compares two equal-size retrospective selections. Optional `--model PATH` adds forecasts on evaluation episodes only. See [coverage and limitations](TRIALS.md#am3-robotics-coverage).
+
 ## Evidence contract
 
 Each JSONL line contains one complete Record. Use a generated row as the schema example. The contract binds environment and revision, robot, ordered joint names, state and action axes, units, clock, time step, policy revision and action semantics. The envelope contains the source SHA-256, trajectory family, count and episode with original ID and seed. Each transition has pre/post observations, an action and info with zero-based step, time and applied semantics. Null reward, termination and truncation remain unknown. Unknown reward and termination have no gradient. The low-level legacy predictor still returns numeric heads, so use the report's label counts before interpreting them.

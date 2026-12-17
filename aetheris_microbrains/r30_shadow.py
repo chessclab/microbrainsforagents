@@ -62,6 +62,7 @@ def make_trial(revision, opened):
         end=opened + r31_stats.WINDOW,
         reference=baseline_reference(),
     )
+    trial["plan_id"] = r30.digest([revision, trial["reference"], opened, trial["end"], "r31-cluster-v1"])
     trial["digest"] = r30.digest([revision, trial])
     return trial
 

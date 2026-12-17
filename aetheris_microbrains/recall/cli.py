@@ -26,6 +26,8 @@ def main(argv=None):
         if name == "index":
             p.add_argument("--run", type=Path, required=True)
             p.add_argument("--dry-run", action="store_true")
+        if name == "trial":
+            p.add_argument("--plan-id")
         if name in ("benchmark", "trial"):
             p.add_argument("--cases", type=Path, required=True)
         if name in ("search", "benchmark"):
@@ -92,11 +94,16 @@ def main(argv=None):
                 for line in file.read_text(encoding="utf8").splitlines()
                 if line.strip()
             ]
-            result = (
-                benchmark.replay(rows, a.tokens)
-                if a.op == "benchmark"
-                else benchmark.paired(rows)
-            )
+            if a.op == "trial" and a.plan_id:
+                from ..trials.registry import decide
+
+                result = decide(root, a.plan_id, rows)
+            else:
+                result = (
+                    benchmark.replay(rows, a.tokens)
+                    if a.op == "benchmark"
+                    else benchmark.paired(rows)
+                )
         print(json.dumps(result, allow_nan=False))
         return 1 if result.get("reason") else 0
     except ImportError:

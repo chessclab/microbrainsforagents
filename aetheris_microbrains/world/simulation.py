@@ -73,7 +73,7 @@ def collect(
             )
         )
 
-    runner(
+    outcome = runner(
         spec,
         steps=steps,
         include_adversarial_vla=disturbed,
@@ -114,6 +114,20 @@ def collect(
                 ),
             )
         )
+    ts[0].info["scenario"] = dict(
+        version=1,
+        initial_offset=offset,
+        disturbed=disturbed,
+        outcomes={
+            k: outcome[k]
+            for k in (
+                "falls",
+                "collisions",
+                "joint_limit_violations",
+                "min_clearance_m",
+            )
+        },
+    )
     family = ("disturbed" if disturbed else "healthy") + f"-offset-{offset}"
     ep = Episode(
         episode_id=f"{name}-{c.policy}-{seed}", env=c.env, seed=seed, transitions=ts
@@ -149,6 +163,10 @@ def fixtures(path, scenario, size, steps, backend):
                 )
             )
             groups[name].append(r)
+    if scenario in ("panda", "go2"):
+        from .coverage import design
+
+        return save_split(path, groups, coverage=design(scenario, backend, steps))
     return save_split(path, groups)
 
 

@@ -218,6 +218,8 @@ def register_analysis(sub):
             actions.add_parser("prune").add_argument("--older-than", required=True)
         if name == "lab":
             actions = p.add_subparsers(dest="action", required=True)
+            from .trials.cli import register as register_trials
+            register_trials(actions)
             actions.add_parser("tournament").add_argument(
                 "domain", nargs="?", default="error_diagnosis",
                 choices=["error_diagnosis", "tool_routing", "task_decomposer", "all"],
@@ -267,6 +269,9 @@ def register_analysis(sub):
 
 
 def analysis(args):
+    if args.command=="lab" and args.action=="trial":
+        from .trials.cli import run as run_trial
+        return run_trial(args)
     from . import experience as exp
 
     ws = args.workspace

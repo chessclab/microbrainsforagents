@@ -7,54 +7,19 @@ in a content-addressed blob store and are referenced by hash.
 
 from __future__ import annotations
 
-import hashlib
-import json
 import time
 import uuid
-from enum import Enum
 from typing import Any
 
 from pydantic import BaseModel, Field
 
-SCHEMA_VERSION = "0.1.0"
-
-
-class EventKind(str, Enum):
-    RUN_START = "run.start"
-    RUN_END = "run.end"
-    RUN_ERROR = "run.error"
-    MODEL_REQUEST = "model.request"
-    MODEL_RESPONSE = "model.response"
-    TOOL_CALL = "tool.call"
-    TOOL_RESULT = "tool.result"
-    ACTION = "action"
-    OBSERVATION = "observation"
-    STATE_SNAPSHOT = "state.snapshot"
-    CODE_DIFF = "code.diff"
-    EVAL_RESULT = "eval.result"
-    GATE_DECISION = "gate.decision"
-    ROLLBACK = "rollback"
-    FAILURE = "failure.record"
-    APPROVAL = "approval"
-    BUDGET = "budget.update"
-    NOTE = "note"
-
-
-class Actor(str, Enum):
-    AGENT = "agent"
-    HUMAN = "human"
-    JUDGE = "judge"
-    SANDBOX = "sandbox"
-    SYSTEM = "system"
-
-
-def canonical_json(data: Any) -> str:
-    """Stable serialization used for hashing and signing."""
-    return json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-
-
-def sha256_text(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+from ..evidence_snapshot import (
+    Actor as Actor,
+    EventKind as EventKind,
+    SCHEMA_VERSION as SCHEMA_VERSION,
+    canonical_json,
+    sha256_text,
+)
 
 
 class Event(BaseModel):

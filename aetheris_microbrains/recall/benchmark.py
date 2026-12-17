@@ -55,9 +55,9 @@ def paired(rows):
         improvements=sum(d > 0 for g in groups.values() for d in g),
         violations=violations,
         token_delta=mean(costs),
-        review_candidate=bool(
-            len(groups) >= 30 and ci and ci[0] > 0 and not violations
-        ),
+        verified=False,
+        review_candidate=False,
+        verdict="DESCRIPTIVE",
     )
 
 

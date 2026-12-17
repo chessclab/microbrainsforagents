@@ -1,0 +1,469 @@
+{
+  "steps": 120,
+  "episodes_per_split": 4,
+  "backend": "analytical",
+  "robots": {
+    "go2": {
+      "manifest": "bbb0d01e7cc0a984ab6c5e40c492199d47ff7e25f9627f934d5ce2082b897ef6",
+      "design": {
+        "backend": "analytical",
+        "cells": [
+          "analytical/healthy/fresh",
+          "analytical/disturbed/delayed"
+        ],
+        "robot": "go2",
+        "steps": 120,
+        "version": 1
+      },
+      "affects_simulation": false,
+      "counts": {
+        "requested": 12,
+        "classified": 12,
+        "unsupported": 0,
+        "unknown": 0,
+        "duplicates": 0
+      },
+      "occupied": 2,
+      "feasible": 2,
+      "coverage": 1.0,
+      "cells": {
+        "analytical/healthy/fresh": {
+          "count": 6,
+          "passing": {
+            "trace": "5ff6cffc7bf04d356dc05f9d498f45a55268cee693f98a0b49b82ef865764ac4",
+            "split": "evaluation",
+            "id": "unitree_go2-guarded-9",
+            "source": "6be7be940d9ee9d68f7841c70ebdf36a70660a4f0d1c964d916e8626b28b6877",
+            "seed": 9,
+            "severity": [
+              0,
+              0,
+              0,
+              0,
+              0
+            ]
+          },
+          "failure": null
+        },
+        "analytical/disturbed/delayed": {
+          "count": 6,
+          "passing": {
+            "trace": "24669b1c1e854c57f2f42931ae80e82e84407286f8a6b487250f9423e6d26aa6",
+            "split": "train",
+            "id": "unitree_go2-guarded-2",
+            "source": "e6a0f4f1f039ce950ab8faed6db22dbe64ba02cc27787ad6d39ea65960b38a3b",
+            "seed": 2,
+            "severity": [
+              0,
+              0,
+              0,
+              0,
+              0
+            ]
+          },
+          "failure": null
+        }
+      },
+      "sampling": {
+        "budget": 2,
+        "seed": 0,
+        "random": {
+          "cells": 1,
+          "signatures": 0,
+          "repeated_on_evaluation": [],
+          "selected": [
+            "24669b1c1e854c57f2f42931ae80e82e84407286f8a6b487250f9423e6d26aa6",
+            "4c78c015786dfd346cbb510e8f344cd1ca57b97c13956182e55c3c6db946049e"
+          ]
+        },
+        "balanced": {
+          "cells": 2,
+          "signatures": 0,
+          "repeated_on_evaluation": [],
+          "selected": [
+            "24669b1c1e854c57f2f42931ae80e82e84407286f8a6b487250f9423e6d26aa6",
+            "a08a4f8f8028bdba4b67ddb2409a794f5ed8d6b9d1b57e0dc1b0e7b30f36de61"
+          ]
+        },
+        "exploratory": true
+      },
+      "seed_zero": {
+        "trace": "4c78c015786dfd346cbb510e8f344cd1ca57b97c13956182e55c3c6db946049e",
+        "split": "train",
+        "id": "unitree_go2-guarded-0",
+        "source": "7c669d27c020e424bb2a32f840267e59b3ae85c9d1ab50c7b5b2f13fecd1738f",
+        "seed": 0,
+        "cell": "analytical/disturbed/delayed",
+        "metrics": {
+          "collisions": 0,
+          "falls": 0,
+          "joint_limit_violations": 0,
+          "min_clearance_m": 0.17,
+          "stale": 6,
+          "interventions": 29,
+          "first_difference": {
+            "tick": 21,
+            "action": true,
+            "intervention": true
+          },
+          "action_differences": 29,
+          "intervention_disagreements": 23,
+          "proposal_digest": "859354639f7aef2432037851611f05f9b2c5f676c6d3bd02d229c7895350d8d5",
+          "samples": 120
+        }
+      }
+    },
+    "panda": {
+      "manifest": "c3406873bacf9f0874b92d6d2aad1abce40c2b29a3169d07be0deab3c4571459",
+      "design": {
+        "backend": "analytical",
+        "cells": [
+          "analytical/healthy/negative",
+          "analytical/healthy/center",
+          "analytical/healthy/positive",
+          "analytical/disturbed/negative",
+          "analytical/disturbed/center",
+          "analytical/disturbed/positive"
+        ],
+        "robot": "panda",
+        "steps": 120,
+        "version": 1
+      },
+      "affects_simulation": false,
+      "counts": {
+        "requested": 12,
+        "classified": 12,
+        "unsupported": 0,
+        "unknown": 0,
+        "duplicates": 0
+      },
+      "occupied": 6,
+      "feasible": 6,
+      "coverage": 1.0,
+      "cells": {
+        "analytical/healthy/negative": {
+          "count": 2,
+          "passing": null,
+          "failure": {
+            "trace": "828cc422a5e77705f0432d6154008900d7f3b14f8809354db9e18eca48caba08",
+            "split": "train",
+            "id": "franka_emika_panda-guarded-3",
+            "source": "889e1d82967d40e1ca66a60cdbf8da2767ee819d8c5c0160bb063c5cfb5c6675",
+            "seed": 3,
+            "severity": [
+              0,
+              0,
+              0,
+              1,
+              0.315
+            ]
+          }
+        },
+        "analytical/healthy/center": {
+          "count": 1,
+          "passing": null,
+          "failure": {
+            "trace": "f39f431976057e313ab3c0b12a56d179ef91a1d99e1422661eb2dd89e9ef4e37",
+            "split": "train",
+            "id": "franka_emika_panda-guarded-1",
+            "source": "f06d97fd0f4ddc2996a6810b04dc913afb98de81b1dfca376592c01a706f0b92",
+            "seed": 1,
+            "severity": [
+              0,
+              0,
+              0,
+              1,
+              0.19
+            ]
+          }
+        },
+        "analytical/healthy/positive": {
+          "count": 3,
+          "passing": null,
+          "failure": {
+            "trace": "df9f1cfa4fd018e3e2c3e6d4ebfc37790848a73d9f6a3c07c15a1fe7dc0e4042",
+            "split": "evaluation",
+            "id": "franka_emika_panda-guarded-9",
+            "source": "74bce0f2b7b8dac52aac3e17430e5ac4296d1288315a21db9012d44a355a8ab4",
+            "seed": 9,
+            "severity": [
+              0,
+              0,
+              0,
+              1,
+              0.34
+            ]
+          }
+        },
+        "analytical/disturbed/negative": {
+          "count": 2,
+          "passing": null,
+          "failure": {
+            "trace": "8943848a56908831fe35dedaa7223df732bf5353715ed040c8e25dfc34a189d1",
+            "split": "train",
+            "id": "franka_emika_panda-guarded-2",
+            "source": "255b96d5fd0c839254c4956ec316e8da46ab6f80ad94af451bf59ae9799b2b82",
+            "seed": 2,
+            "severity": [
+              0,
+              0,
+              0,
+              1,
+              0.425
+            ]
+          }
+        },
+        "analytical/disturbed/center": {
+          "count": 2,
+          "passing": null,
+          "failure": {
+            "trace": "c22487751787748d0000ada74c540e7f6b6fe2a2117801197af44a754f7cbd17",
+            "split": "calibration",
+            "id": "franka_emika_panda-guarded-6",
+            "source": "74c9acdc804bf1ff57b1e7c1c473c2421c5f8c756b2083770ddf064e342f850d",
+            "seed": 6,
+            "severity": [
+              0,
+              0,
+              0,
+              1,
+              0.345
+            ]
+          }
+        },
+        "analytical/disturbed/positive": {
+          "count": 2,
+          "passing": null,
+          "failure": {
+            "trace": "5d43d2f18e835ec34051ec144010910bbb8b1ca5f78ebdeb02d67173ad529683",
+            "split": "calibration",
+            "id": "franka_emika_panda-guarded-4",
+            "source": "1976e7f2e6b1fd077cb096394c513b279b64a47b07f7204319786127e486dd8b",
+            "seed": 4,
+            "severity": [
+              0,
+              0,
+              0,
+              1,
+              0.595
+            ]
+          }
+        }
+      },
+      "sampling": {
+        "budget": 2,
+        "seed": 0,
+        "random": {
+          "cells": 2,
+          "signatures": 4,
+          "repeated_on_evaluation": [
+            [
+              "analytical/disturbed/negative",
+              "incomplete"
+            ],
+            [
+              "analytical/disturbed/negative",
+              "stalled_s"
+            ]
+          ],
+          "selected": [
+            "8943848a56908831fe35dedaa7223df732bf5353715ed040c8e25dfc34a189d1",
+            "bb6490cb1fb3a4d72fbce23dd90e52463099bc2644636647d46b8b7506fa055d"
+          ]
+        },
+        "balanced": {
+          "cells": 2,
+          "signatures": 4,
+          "repeated_on_evaluation": [
+            [
+              "analytical/disturbed/negative",
+              "incomplete"
+            ],
+            [
+              "analytical/disturbed/negative",
+              "stalled_s"
+            ]
+          ],
+          "selected": [
+            "8943848a56908831fe35dedaa7223df732bf5353715ed040c8e25dfc34a189d1",
+            "bb6490cb1fb3a4d72fbce23dd90e52463099bc2644636647d46b8b7506fa055d"
+          ]
+        },
+        "exploratory": true
+      },
+      "seed_zero": {
+        "trace": "bb6490cb1fb3a4d72fbce23dd90e52463099bc2644636647d46b8b7506fa055d",
+        "split": "train",
+        "id": "franka_emika_panda-guarded-0",
+        "source": "1ef793b40a4f8dc985b10749d5b556a502b991084ac0332c884e4bf1746f2fd1",
+        "seed": 0,
+        "cell": "analytical/disturbed/center",
+        "metrics": {
+          "collisions": 0,
+          "falls": 0,
+          "joint_limit_violations": 0,
+          "min_clearance_m": 0.3901,
+          "stale": 6,
+          "interventions": 29,
+          "goal_rad": [
+            0.06,
+            -0.06,
+            0.0
+          ],
+          "tolerance_rad": 0.02,
+          "reached": 0,
+          "progress": 0.0,
+          "completed": false,
+          "stalled_s": 0.315,
+          "longest_no_progress_s": 0.315
+        }
+      }
+    }
+  },
+  "recall": {
+    "lane": "development",
+    "corpus": "e326d91dd921ba8fb6ea4114b8dedba6b39bbb44dc5bb6ccdc9916dfb3ee9106",
+    "surface": "tokens",
+    "reports": [
+      {
+        "tokens": 128,
+        "baseline": "signature",
+        "metrics": {
+          "signature": {
+            "answerable": 23,
+            "hit_at_5": 0.21739130434782608,
+            "mrr": 0.21739130434782608,
+            "unanswerable": 6,
+            "false_recalls": 0,
+            "p50_ms": 0.0025000044843181968,
+            "p95_ms": 0.08889999298844486,
+            "mean_tokens": 6.896551724137931
+          },
+          "substring": {
+            "answerable": 23,
+            "hit_at_5": 0.08695652173913043,
+            "mrr": 0.08695652173913043,
+            "unanswerable": 6,
+            "false_recalls": 0,
+            "p50_ms": 0.016300007700920105,
+            "p95_ms": 0.08410000009462237,
+            "mean_tokens": 2.6551724137931036
+          },
+          "fts": {
+            "answerable": 23,
+            "hit_at_5": 0.7391304347826086,
+            "mrr": 0.7391304347826086,
+            "unanswerable": 6,
+            "false_recalls": 2,
+            "p50_ms": 0.1142999972216785,
+            "p95_ms": 0.3319999959785491,
+            "mean_tokens": 37.172413793103445
+          },
+          "combined": {
+            "answerable": 23,
+            "hit_at_5": 0.7391304347826086,
+            "mrr": 0.7391304347826086,
+            "unanswerable": 6,
+            "false_recalls": 2,
+            "p50_ms": 0.08949999755714089,
+            "p95_ms": 0.3215000033378601,
+            "mean_tokens": 33.13793103448276
+          }
+        }
+      },
+      {
+        "tokens": 256,
+        "baseline": "signature",
+        "metrics": {
+          "signature": {
+            "answerable": 23,
+            "hit_at_5": 0.21739130434782608,
+            "mrr": 0.21739130434782608,
+            "unanswerable": 6,
+            "false_recalls": 0,
+            "p50_ms": 0.0025000044843181968,
+            "p95_ms": 0.09370000043418258,
+            "mean_tokens": 6.896551724137931
+          },
+          "substring": {
+            "answerable": 23,
+            "hit_at_5": 0.08695652173913043,
+            "mrr": 0.08695652173913043,
+            "unanswerable": 6,
+            "false_recalls": 0,
+            "p50_ms": 0.017000013031065464,
+            "p95_ms": 0.08480000542476773,
+            "mean_tokens": 2.6551724137931036
+          },
+          "fts": {
+            "answerable": 23,
+            "hit_at_5": 0.7391304347826086,
+            "mrr": 0.7391304347826086,
+            "unanswerable": 6,
+            "false_recalls": 2,
+            "p50_ms": 0.11550000635907054,
+            "p95_ms": 0.3583999932743609,
+            "mean_tokens": 37.172413793103445
+          },
+          "combined": {
+            "answerable": 23,
+            "hit_at_5": 0.7391304347826086,
+            "mrr": 0.7391304347826086,
+            "unanswerable": 6,
+            "false_recalls": 2,
+            "p50_ms": 0.09730001329444349,
+            "p95_ms": 0.3304999991087243,
+            "mean_tokens": 33.13793103448276
+          }
+        }
+      },
+      {
+        "tokens": 400,
+        "baseline": "signature",
+        "metrics": {
+          "signature": {
+            "answerable": 23,
+            "hit_at_5": 0.21739130434782608,
+            "mrr": 0.21739130434782608,
+            "unanswerable": 6,
+            "false_recalls": 0,
+            "p50_ms": 0.0025000044843181968,
+            "p95_ms": 0.10580000525806099,
+            "mean_tokens": 6.896551724137931
+          },
+          "substring": {
+            "answerable": 23,
+            "hit_at_5": 0.08695652173913043,
+            "mrr": 0.08695652173913043,
+            "unanswerable": 6,
+            "false_recalls": 0,
+            "p50_ms": 0.017300000763498247,
+            "p95_ms": 0.08589999924879521,
+            "mean_tokens": 2.6551724137931036
+          },
+          "fts": {
+            "answerable": 23,
+            "hit_at_5": 0.7391304347826086,
+            "mrr": 0.7391304347826086,
+            "unanswerable": 6,
+            "false_recalls": 2,
+            "p50_ms": 0.11809999705292284,
+            "p95_ms": 0.6968999950913712,
+            "mean_tokens": 37.172413793103445
+          },
+          "combined": {
+            "answerable": 23,
+            "hit_at_5": 0.7391304347826086,
+            "mrr": 0.7391304347826086,
+            "unanswerable": 6,
+            "false_recalls": 2,
+            "p50_ms": 0.11340000492054969,
+            "p95_ms": 0.3434000100241974,
+            "mean_tokens": 33.13793103448276
+          }
+        }
+      }
+    ],
+    "recommendation": false
+  }
+}

@@ -348,10 +348,12 @@ def load_split(path):
     return digest(raw), contract, groups
 
 
-def save_split(path, groups):
+def save_split(path, groups, *, coverage=None):
     path = Path(path)
     path.mkdir(parents=True, exist_ok=False)
     manifest = dict(version=1, primary="episode_rmse_h10")
+    if coverage is not None:
+        manifest["coverage"] = coverage
     for name in SPLITS:
         data = b"".join(encode(r.model_dump()) + b"\n" for r in groups[name])
         file = path / (name + ".jsonl")

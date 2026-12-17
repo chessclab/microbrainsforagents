@@ -76,7 +76,8 @@ def test_replay_and_trials():
         )
         for i in range(30)
     ]
-    assert benchmark.paired(rows)["review_candidate"]
+    assert benchmark.paired(rows)["verified"] is False
+    assert not benchmark.paired(rows)["review_candidate"]
     rows[0]["critical"] = True
     assert not benchmark.paired(rows)["review_candidate"]
     assert benchmark.paired([dict(r, family="same") for r in rows])["ci95"] is None

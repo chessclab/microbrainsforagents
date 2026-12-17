@@ -113,3 +113,6 @@ spec/states/
 
 # Local advisory evidence and review history
 .aetheris/recall/
+
+# Local experiment manifests, evidence receipts and index
+.aetheris/trials/
