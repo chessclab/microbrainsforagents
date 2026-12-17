@@ -139,6 +139,7 @@ def test_lab(tmp_path):
     report = registry.evaluate_candidate(tmp_path, key, path)
     assert not report["eligible"]
     run_dir = tmp_path / "runs" / report["run"]
+    from aetheris_microbrains.blackbox.consolidate import consolidate_run
     from aetheris_microbrains.blackbox.events import EventKind
     from aetheris_microbrains.blackbox.failuredb import FailureDB
     from aetheris_microbrains.blackbox.store import Index
@@ -151,8 +152,14 @@ def test_lab(tmp_path):
     assert len(failure_events) == 1
     assert failure_events[0].payload["candidate"] == key
 
+    # Consolidating the same run repeatedly must not duplicate into an 'unknown' entry
+    consolidate_run(run_dir)
+    consolidate_run(run_dir)
     with Index(run_dir / "index.db") as idx:
         fdb = FailureDB(idx)
+        all_records = fdb.all()
+        assert len(all_records) == 1
+        assert all_records[0].count == 1
         matches = fdb.search(key)
         assert len(matches) == 1
         assert matches[0].taxonomy == "world.insufficient_evidence"

@@ -218,10 +218,15 @@ def _load_events(run_dir: Path, errors: list[str]) -> tuple[str, list[Event]]:
 def _taxonomy(payload: dict[str, Any]) -> str:
     """Classify a failure payload into one of the FailureDB taxonomies.
 
-    Rules apply in this order (first match wins): crash events, regression
-    events, timeout wording, reward/eval-gaming wording, security/permission
-    wording, budget/resource wording, else ``unknown``.
+    Honors an explicit ``taxonomy`` field when present; otherwise falls back to
+    heuristic rules in priority order: crash events, regression events, timeout
+    wording, reward/eval-gaming wording, security/permission wording,
+    budget/resource wording, else ``unknown``.
     """
+    explicit = payload.get("taxonomy")
+    if isinstance(explicit, str) and explicit.strip():
+        return explicit.strip()
+
     event = _as_text(payload.get("event")).lower()
     failure_class = _as_text(payload.get("failure_class")).lower()
     disposition = _as_text(payload.get("disposition")).lower()
@@ -255,7 +260,7 @@ def _taxonomy(payload: dict[str, Any]) -> str:
 
 
 def _summary(payload: dict[str, Any]) -> str:
-    for key in ("reason", "error", "message", "event"):
+    for key in ("summary", "reason", "error", "message", "event"):
         text = _as_text(payload.get(key)).strip()
         if text:
             return _clip(text, 300)
@@ -263,6 +268,9 @@ def _summary(payload: dict[str, Any]) -> str:
 
 
 def _key_fields(payload: dict[str, Any], summary: str) -> dict[str, Any]:
+    explicit = payload.get("key_fields")
+    if isinstance(explicit, dict) and explicit:
+        return dict(explicit)
     fields = {key: payload[key] for key in _KEY_FIELDS if payload.get(key) is not None}
     # A failure with no identifying payload still deserves its own identity
     # rather than sharing one bucket with every other anonymous failure.
@@ -271,7 +279,13 @@ def _key_fields(payload: dict[str, Any], summary: str) -> dict[str, Any]:
 
 def _detail(payload: dict[str, Any]) -> dict[str, Any]:
     detail: dict[str, Any] = {}
+    explicit = payload.get("detail")
+    if isinstance(explicit, dict):
+        for key, value in explicit.items():
+            detail[str(key)] = _clip(value, 500) if isinstance(value, str) else value
     for key in (*_KEY_FIELDS, "task_id"):
+        if key in detail:
+            continue
         value = payload.get(key)
         if value is None:
             continue

@@ -101,13 +101,31 @@ def evaluate_events(events: list[Event], run_id: str = "") -> VerdictGateReport:
     verdicts = [str(event.payload.get("verdict") or "UNKNOWN").upper() for event in reports]
     baseline = {"tests_passed": 0.0, "tests_failed": 0.0, "regressions": 0.0}
     candidate = {"tests_passed": 0.0, "tests_failed": 0.0, "regressions": 0.0}
-    for event in reports:
+    per_report_reject = False
+    per_report_reasons: list[str] = []
+    for idx, event in enumerate(reports, start=1):
         payload = event.payload
-        baseline["tests_passed"] += _as_float(payload.get("tests_passed_before"))
-        baseline["tests_failed"] += _as_float(payload.get("tests_failed_before"))
-        candidate["tests_passed"] += _as_float(payload.get("tests_passed_after"))
-        candidate["tests_failed"] += _as_float(payload.get("tests_failed_after"))
+        passed_before = _as_float(payload.get("tests_passed_before"))
+        failed_before = _as_float(payload.get("tests_failed_before"))
+        passed_after = _as_float(payload.get("tests_passed_after"))
+        failed_after = _as_float(payload.get("tests_failed_after"))
+        baseline["tests_passed"] += passed_before
+        baseline["tests_failed"] += failed_before
+        candidate["tests_passed"] += passed_after
+        candidate["tests_failed"] += failed_after
         candidate["regressions"] += _as_float(payload.get("regressions"))
+
+        suite_label = str(payload.get("name") or payload.get("suite") or f"report#{idx}")
+        if failed_after > failed_before:
+            per_report_reject = True
+            per_report_reasons.append(
+                f"test failures increased in {suite_label} ({failed_before:.0f} -> {failed_after:.0f})"
+            )
+        if passed_after < passed_before:
+            per_report_reject = True
+            per_report_reasons.append(
+                f"passing tests decreased in {suite_label} ({passed_before:.0f} -> {passed_after:.0f})"
+            )
 
     reasons: list[str] = []
     rollback = False
@@ -122,16 +140,9 @@ def evaluate_events(events: list[Event], run_id: str = "") -> VerdictGateReport:
     if any(event.payload.get("rollback_recommended") is True for event in reports):
         rollback = True
         reasons.append("report explicitly recommends rollback")
-    if candidate["tests_failed"] > baseline["tests_failed"]:
+    if per_report_reject:
         reject = True
-        reasons.append(
-            f"test failures increased ({baseline['tests_failed']:.0f} -> {candidate['tests_failed']:.0f})"
-        )
-    if candidate["tests_passed"] < baseline["tests_passed"]:
-        reject = True
-        reasons.append(
-            f"passing tests decreased ({baseline['tests_passed']:.0f} -> {candidate['tests_passed']:.0f})"
-        )
+        reasons.extend(per_report_reasons)
     if candidate["regressions"] > 0:
         reject = True
         reasons.append(f"recorded regression(s): {candidate['regressions']:.0f}")

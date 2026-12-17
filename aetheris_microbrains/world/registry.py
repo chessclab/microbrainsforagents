@@ -194,9 +194,12 @@ def evaluate_candidate(root, key, manifest):
             failure_event = rec.record(
                 EventKind.FAILURE,
                 dict(
+                    taxonomy="world.insufficient_evidence",
+                    key_fields={"candidate": key},
                     reason="world.insufficient_evidence",
                     failure_class="world.insufficient_evidence",
                     summary=summary,
+                    detail=detail,
                     **detail,
                 ),
                 refs=[report_ref],

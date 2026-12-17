@@ -644,3 +644,36 @@ def test_archived_legacy_migration_with_new_failure_and_verdict_bound_evidence(t
     assert strict_unrelated.evidence_available is False
     assert strict_unrelated.replayable is False
     assert any("bound to verdict event" in r for r in strict_unrelated.reasons)
+
+    # 3. Aggregate totals improving in Suite B must not hide a regression in Suite A
+    multi_dir = tmp_path / "multi_suite_run"
+    with Recorder.open(multi_dir, agent="go2", run_id="multi-1") as rec:
+        rec.record(
+            EventKind.EVAL_RESULT,
+            {
+                "suite": "suite_a",
+                "verdict": "IMPROVED",
+                "tests_passed_before": 10,
+                "tests_passed_after": 9,
+                "tests_failed_before": 0,
+                "tests_failed_after": 1,
+            },
+            actor=Actor.JUDGE,
+        )
+        rec.record(
+            EventKind.EVAL_RESULT,
+            {
+                "suite": "suite_b",
+                "verdict": "IMPROVED",
+                "tests_passed_before": 10,
+                "tests_passed_after": 12,
+                "tests_failed_before": 2,
+                "tests_failed_after": 0,
+            },
+            actor=Actor.JUDGE,
+        )
+
+    multi_rep = evaluate_evolution_run(multi_dir)
+    assert multi_rep.decision == "reject"
+    assert any("suite_a" in r and "test failures increased" in r for r in multi_rep.reasons)
+    assert any("suite_a" in r and "passing tests decreased" in r for r in multi_rep.reasons)
