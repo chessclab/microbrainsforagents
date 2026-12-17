@@ -251,3 +251,32 @@ def test_fleet_release_requires_new_measurement():
     data["events"].append(dict(id="premature", kind="release", robot="r1", time_s=.15))
     result = replay_corridor(data)
     assert result["final_owner"] == "r1" and result["events"][-1]["reason"] == "release_denied"
+
+
+def test_trajectory_natural_chunk_order(tmp_path):
+    from aetheris_microbrains.trajectory_lab import _natural_key
+
+    unordered = [
+        Path("data/chunk-10/file-0.parquet"),
+        Path("data/chunk-2/file-10.parquet"),
+        Path("data/chunk-2/file-2.parquet"),
+    ]
+    assert sorted(unordered, key=_natural_key) == [
+        Path("data/chunk-2/file-2.parquet"),
+        Path("data/chunk-2/file-10.parquet"),
+        Path("data/chunk-10/file-0.parquet"),
+    ]
+
+    pa = pytest.importorskip("pyarrow")
+    pq = pytest.importorskip("pyarrow.parquet")
+    rows = trajectory_rows()
+    (tmp_path / "meta").mkdir()
+    (tmp_path / "meta/info.json").write_text(json.dumps(dict(
+        codebase_version="v3.0", total_frames=6, total_episodes=2,
+    )))
+    (tmp_path / "data/chunk-2").mkdir(parents=True)
+    (tmp_path / "data/chunk-10").mkdir(parents=True)
+    pq.write_table(pa.Table.from_pylist(rows[:3]), tmp_path / "data/chunk-2/file-0.parquet")
+    pq.write_table(pa.Table.from_pylist(rows[3:]), tmp_path / "data/chunk-10/file-0.parquet")
+    out = inspect_trajectory(tmp_path)
+    assert out["episodes"] == 2 and out["frames"] == 6

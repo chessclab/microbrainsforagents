@@ -2,6 +2,7 @@
 import hashlib
 import json
 import math
+import re
 from pathlib import Path
 
 FIELDS = ("episode_index", "frame_index", "timestamp", "observation.state", "action")
@@ -31,6 +32,13 @@ def _number(x):
     return type(x) in (float, int) and math.isfinite(x)
 
 
+def _natural_key(path):
+    return tuple(
+        (0, int(part)) if part.isdigit() else (1, part)
+        for part in re.split(r"(\d+)", str(path))
+    )
+
+
 def inspect_trajectory(source):
     root = Path(source)
     metadata = {}
@@ -38,7 +46,7 @@ def inspect_trajectory(source):
         metadata = json.loads((root / "meta" / "info.json").read_text(encoding="utf-8"))
         if metadata.get("codebase_version") != "v3.0":
             raise ValueError("Expected LeRobot v3.0 metadata")
-        files = sorted((root / "data").glob("chunk-*/*.parquet"))
+        files = sorted((root / "data").glob("chunk-*/*.parquet"), key=_natural_key)
     else:
         files = [root]
     digest = hashlib.sha256()
