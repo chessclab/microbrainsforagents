@@ -175,51 +175,98 @@ def reviewed(item, history, now):
     )
 
 
-def search(workspace_path, query, *, tokens=400, limit=5, approved=False, scope=None, lexical=None, signature=None):
+def search(
+    workspace_path,
+    query,
+    *,
+    tokens=400,
+    limit=5,
+    approved=False,
+    scope=None,
+    lexical=None,
+    signature=None,
+):
+    return batch_search(
+        workspace_path,
+        [query],
+        tokens=tokens,
+        limit=limit,
+        approved=approved,
+        scope=scope,
+        lexical=lexical,
+        signature=signature,
+    )[0]
+
+
+def batch_search(
+    workspace_path,
+    queries,
+    *,
+    tokens=400,
+    limit=5,
+    approved=False,
+    scope=None,
+    lexical=None,
+    signature=None,
+):
+    """One offline read transaction. Pin each complete verified source on first use."""
+    if not isinstance(queries, (tuple, list)) or not 1 <= len(queries) <= 64:
+        raise ValueError("expected 1..64 queries")
     root, path, identity = workspace(workspace_path)
     with connection(path, identity) as db:
         history = reviews(path, identity)
         now = time.time()
         cache = {}
-        counts = dict(invalid=0, hidden=0)
-        if lexical not in (None,"substring","fts"):
-            raise ValueError("invalid backend")
-        exact = db.execute("SELECT 1 FROM items WHERE signature=?", (signature or query,)).fetchone()
-        if exact and signature:
-            query=signature
-        if lexical=="fts" and not ranking.has_fts(db):
-            raise ValueError("missing FTS5")
-        backend = (
-            "signature" if exact else (lexical or ("fts" if ranking.has_fts(db) else "substring"))
-        )
 
-        def visible(item_id, source, data):
-            raw = json.loads(data)
-            item = reviewed(raw, history, now)
-            if (
-                item["expired"]
-                or item["status"] in ("revoked", "superseded")
-                or (approved and item["status"] != "approved")
-                or (scope and any(item["scope"].get(k) != v for k, v in scope.items()))
-            ):
-                counts["hidden"] += 1
-                return 0
-            live = verified(root, identity, source, cache).get(item_id)
-            if not live or live != raw:
-                counts["invalid"] += 1
-                return 0
-            return 1
+        def lookup(query):
+            counts = dict(invalid=0, hidden=0)
+            if lexical not in (None, "substring", "fts"):
+                raise ValueError("invalid backend")
+            exact = db.execute(
+                "SELECT 1 FROM items WHERE signature=?", (signature or query,)
+            ).fetchone()
+            if exact and signature:
+                query = signature
+            if lexical == "fts" and not ranking.has_fts(db):
+                raise ValueError("missing FTS5")
+            backend = (
+                "signature"
+                if exact
+                else (lexical or ("fts" if ranking.has_fts(db) else "substring"))
+            )
 
-        def candidates():
-            for row in ranking.ranked(db, query, backend, visible=visible):
-                item = resolve(row, root, identity, cache, history, now)
-                if not item:
-                    continue
-                yield dict(item, matched_by=backend)
+            def visible(item_id, source, data):
+                raw = json.loads(data)
+                item = reviewed(raw, history, now)
+                if (
+                    item["expired"]
+                    or item["status"] in ("revoked", "superseded")
+                    or (approved and item["status"] != "approved")
+                    or (
+                        scope
+                        and any(item["scope"].get(k) != v for k, v in scope.items())
+                    )
+                ):
+                    counts["hidden"] += 1
+                    return 0
+                live = verified(root, identity, source, cache).get(item_id)
+                if not live or live != raw:
+                    counts["invalid"] += 1
+                    return 0
+                return 1
 
-        return dict(
-            ranking.pack(candidates(), tokens, limit), backend=backend, **counts
-        )
+            def candidates():
+                for row in ranking.ranked(db, query, backend, visible=visible):
+                    item = resolve(row, root, identity, cache, history, now)
+                    if not item:
+                        continue
+                    yield dict(item, matched_by=backend)
+
+            return dict(
+                ranking.pack(candidates(), tokens, limit), backend=backend, **counts
+            )
+
+        return [lookup(q) for q in queries]
 
 
 def explain(workspace_path, key):

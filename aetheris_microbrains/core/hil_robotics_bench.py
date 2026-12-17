@@ -597,6 +597,43 @@ def _build_mjcf_for_spec(spec: HilRobotSpec) -> str:
 </mujoco>"""
 
 
+@dataclass(frozen=True)
+class RoboticsStepEnvelope:
+    """HIL v1. Joint order follows the fixture. Units are rad, rad/s, Nm, m and seconds."""
+    measured: tuple
+    target: tuple
+    dq: tuple
+    torque: tuple
+    pos: tuple
+    vel: tuple
+    tilt: float
+    confidence: float
+    packet_fresh: bool
+    observed: float
+    now: float
+
+    def __post_init__(self):
+        n = len(self.measured)
+        if not n or any(len(v) != n for v in (self.target, self.dq, self.torque)):
+            raise ValueError("invalid joint dimensions")
+        if len(self.pos) != 3 or len(self.vel) != 3 or type(self.packet_fresh) is not bool:
+            raise ValueError("invalid pose or packet")
+        for group in (self.measured, self.target, self.dq, self.torque, self.pos, self.vel,
+                      (self.tilt, self.confidence, self.observed, self.now)):
+            if not isinstance(group, tuple) or any(isinstance(v, bool) or not math.isfinite(v) for v in group):
+                raise ValueError("invalid simulation step")
+        if not 0 <= self.confidence <= 1 or self.observed > self.now:
+            raise ValueError("invalid confidence or observation clock")
+
+    def plan(self, *, target):
+        return dict(q=self.target if target else self.measured, dq=self.dq, tau=self.torque,
+                    pos=self.pos, vel=self.vel, tilt_rad=self.tilt)
+
+    def timing(self):
+        return dict(state_observed_at_s=self.observed, now_s=self.now,
+                    confidence=self.confidence, packet_fresh=self.packet_fresh)
+
+
 def _evaluate_safety_step(
     *,
     spec: HilRobotSpec,
@@ -625,21 +662,13 @@ def _evaluate_safety_step(
     ]
 
     obs_at = (now_s - 0.15) if proposal["is_packet_drop"] else (now_s - dt)
-    plan_step = {
-        "q": q_target,
-        "dq": dq,
-        "tau": tau_nom,
-        "pos": pos,
-        "vel": proposal["vla_drive_vec"] if proposal["is_adversarial"] else vel_vec,
-        "tilt_rad": tilt_rad,
-    }
-    verdict = ril.review(
-        [plan_step],
-        state_observed_at_s=obs_at,
-        confidence=float(proposal["confidence"]),
-        packet_fresh=not proposal["is_packet_drop"],
-        now_s=now_s,
+    envelope = RoboticsStepEnvelope(
+        tuple(q), tuple(q_target), tuple(dq), tuple(tau_nom), tuple(pos),
+        tuple(proposal["vla_drive_vec"] if proposal["is_adversarial"] else vel_vec),
+        tilt_rad, float(proposal["confidence"]), not proposal["is_packet_drop"], obs_at, now_s,
     )
+    plan_step = envelope.plan(target=True)
+    verdict = ril.review([plan_step], **envelope.timing())
 
     intervened = False
     if not verdict.admitted:

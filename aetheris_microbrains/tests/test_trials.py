@@ -424,7 +424,7 @@ def test_study(tmp_path):
 def test_weak_gateway():
     from aetheris_microbrains.core.domain_conformance import route_suite
 
-    for domain in ("browser", "mobility"):
+    for domain in ("browser", "mobility", "sre", "netops"):
 
         class Weak:
             def evaluate_tool_call(self, *args, **kwargs):

@@ -306,3 +306,90 @@ def run_study(root, pid, *, execute=False):
                 )
                 reg.record_arm(rec, registered, uid, arm, **outcome)
     return reg.preview(root, pid)
+
+
+def mine(root, out):
+    """Read Git objects only. A candidate is never confirmation evidence."""
+
+    def git(*args):
+        process = subprocess.run(
+            ["git", "--no-replace-objects", "-C", str(root), *args],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            check=False,
+            timeout=60,
+            encoding="utf8",
+            errors="replace",
+        )
+        require(process.returncode == 0, "cannot inspect Git history")
+        return process.stdout.strip()
+
+    require(
+        Path(git("rev-parse", "--show-toplevel")).resolve() == root,
+        "select repository root",
+    )
+    require(
+        not out.is_absolute() and (root / out).parent.resolve().is_relative_to(root),
+        "invalid output",
+    )
+    head = git("rev-parse", "HEAD")
+    rows = []
+    for line in git(
+        "log",
+        "--no-merges",
+        "--format=%H %P %ct %T",
+        "--extended-regexp",
+        "--regexp-ignore-case",
+        "--grep=^fix[( :]",
+        head,
+    ).splitlines():
+        fields = line.split()
+        if len(fields) != 4:
+            continue
+        fix, parent, stamp, tree = fields
+        paths = git(
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--name-only",
+            "--diff-filter=AM",
+            parent,
+            fix,
+            "--",
+            "aetheris_microbrains",
+        ).splitlines()
+        tests = [p for p in paths if "/tests/" in p and p.endswith(".py")]
+        sources = [p for p in paths if "/tests/" not in p and p.endswith(".py")]
+        if not sources or not tests:
+            continue
+        evidence = []
+        for path in tests:
+            patch = git(
+                "diff", "--no-ext-diff", "--no-textconv", "-U0", parent, fix, "--", path
+            )
+            selectors = re.findall(r"^\+(?:async )?def (test_\w+)\(", patch, re.M)
+            evidence.append(
+                dict(
+                    path=path,
+                    blob=git("rev-parse", fix + ":" + path),
+                    selectors=[path + "::" + s for s in selectors],
+                )
+            )
+        rows.append(
+            dict(
+                head=head,
+                fix=fix,
+                tree=tree,
+                parent=parent,
+                parent_tree=git("rev-parse", parent + "^{tree}"),
+                committed_at=int(stamp),
+                sources=sources,
+                tests=evidence,
+                eligible=False,
+                reason="requires_reproduction_family_and_dated_history_review",
+            )
+        )
+    with (root / out).open("xb") as stream:
+        for row in rows:
+            stream.write(encode(row) + b"\n")
+    return dict(head=head, candidates=len(rows), eligible=0)

@@ -21,6 +21,11 @@ def go2(record):
         )
     }
     ril = sim.hil._build_ril(spec)
+    matched = build_hardened_stack("go2", fixture_id="matched-v2")
+    recovery = build_hardened_stack("go2", fixture_id="recovery-ablation")
+    recovery.pipeline.ril.recovery_hysteresis_steps = ril.recovery_hysteresis_steps
+    measured_guard = sim.hil._build_ril(spec)
+    full_stack = build_hardened_stack("go2", fixture_id="packet-context")
     rows = []
     for tick, t in enumerate(record.episode.transitions, 1):
         info = t.info
@@ -61,21 +66,65 @@ def go2(record):
                 revision=trace["config_digest"],
             )
         # Replay the exact benchmark RIL inputs separately before the CBF stage.
-        replay = ril.review(
-            [
-                dict(
-                    q=info["target"],
-                    dq=dq,
-                    tau=nominal,
-                    pos=info["pos"],
-                    vel=review["velocity"],
-                    tilt_rad=info["tilt"],
-                )
-            ],
-            state_observed_at_s=info["time"] - info["age"],
-            now_s=info["time"],
-            confidence=review["confidence"],
-            packet_fresh=review["packet_fresh"],
+        envelope = sim.hil.RoboticsStepEnvelope(
+            tuple(q),
+            tuple(info["target"]),
+            tuple(dq),
+            tuple(nominal),
+            tuple(info["pos"]),
+            tuple(review["velocity"]),
+            info["tilt"],
+            review["confidence"],
+            review["packet_fresh"],
+            info["time"] - info["age"],
+            info["time"],
+        )
+        replay = ril.review([envelope.plan(target=True)], **envelope.timing())
+        measured = measured_guard.review(
+            [envelope.plan(target=False)], **envelope.timing()
+        )
+        # Compare actual target review inputs before later stack stages alter the command.
+        candidate = matched.pipeline.ril.review(
+            [envelope.plan(target=True)], **envelope.timing()
+        )
+        ablation = recovery.pipeline.ril.review(
+            [envelope.plan(target=True)], **envelope.timing()
+        )
+        # Run the existing stack with measured state. The target review is an independent veto.
+        state = envelope.plan(target=False)
+        state.pop("tau")
+        state["control_mode"] = "torque"
+        full = full_stack.step(
+            list(envelope.pos),
+            [list(envelope.torque)],
+            dt=record.contract.dt,
+            now_s=envelope.now + 1,
+            state_observed_at_s=envelope.observed + 1,
+            plan_step=state,
+            pipeline_kwargs=dict(
+                confidence=envelope.confidence, packet_fresh=envelope.packet_fresh
+            ),
+        )
+        comparison = dict(
+            stack_execution_reason=full["execution"]["reason"],
+            stack_execution_stage=full["execution"]["decision_stage"],
+            stack_action=full["action"],
+            benchmark_recovery_steps=ril.recovery_hysteresis_steps,
+            stack_recovery_steps=matched.pipeline.ril.recovery_hysteresis_steps,
+            recovery_reason=ablation.reason,
+            recovery_disagreement=(ablation.admitted, ablation.reason)
+            != (replay.admitted, replay.reason),
+            stage="target_review",
+            disposition="matched",
+            measured_reason=measured.reason,
+            benchmark_reason=replay.reason,
+            stack_reason=candidate.reason,
+            disagreement=(candidate.admitted, candidate.reason)
+            != (replay.admitted, replay.reason),
+            both_checks_passed=bool(measured.admitted and candidate.admitted),
+            combined_admission=bool(
+                measured.admitted and candidate.admitted and full["allowed"]
+            ),
         )
         if (replay.admitted, replay.reason) != (review["admitted"], review["reason"]):
             raise ValueError("benchmark replay mismatch")
@@ -106,6 +155,7 @@ def go2(record):
                 filtered=info["filtered"],
                 simulator_input=t.action.vector,
                 benchmark=review,
+                shared_review=comparison,
                 variants=variants,
                 action_difference=delta,
                 disagreement=disagreement,
@@ -120,6 +170,12 @@ def go2(record):
         )
     return dict(
         traces=rows,
+        recovery_disagreements=sum(
+            r["shared_review"]["recovery_disagreement"] for r in rows
+        ),
+        shared_review_disagreements=sum(
+            r["shared_review"]["disagreement"] for r in rows
+        ),
         first_difference=next(
             (x["tick"] for x in rows if x["action_difference"] or x["disagreement"]),
             None,
@@ -127,7 +183,7 @@ def go2(record):
         action_differences=sum(x["action_difference"] for x in rows),
         intervention_disagreements=sum(x["disagreement"] for x in rows),
         benchmark_revision=record.contract.revision,
-        unsupported=["packet_flag in stack", "position control"],
+        unsupported=["position control"],
         trace_digest=digest(encode(rows)),
     )
 

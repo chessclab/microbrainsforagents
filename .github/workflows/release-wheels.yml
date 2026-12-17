@@ -32,11 +32,18 @@ jobs:
           targets: wasm32-unknown-unknown
       - name: Build and stage native + WASM artifacts
         run: python scripts/build_native_dist.py
-      - name: Upload staged native binary artifacts
-        uses: actions/upload-artifact@v4
+      - name: Build platform wheel from staged package
+        shell: bash
+        run: |
+          python -m pip install build wheel
+          python -m build --wheel --outdir native-dist
+          PLATFORM=$(python -c "import sysconfig; print(sysconfig.get_platform().replace('-', '_').replace('.', '_'))")
+          python -m wheel tags --platform-tag "$PLATFORM" --remove native-dist/*.whl
+      - uses: actions/upload-artifact@v4
         with:
           name: aetheris-native-${{ matrix.label }}
-          path: aetheris_microbrains/_bin/*
+          path: native-dist/*.whl
+          if-no-files-found: error
 
   build-dist-and-sbom:
     needs: build-native
@@ -78,17 +85,11 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - name: Download built wheel
-        uses: actions/download-artifact@v4
-        with:
-          name: aetheris-dist-and-sbom
-          path: dist
-      - name: Download platform native binaries
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
           name: aetheris-native-${{ matrix.label }}
-          path: native-bin
-      - name: Install wheel and native shim in fresh venv, then verify Python + native runtime
+          path: dist
+      - name: Verify installed platform wheel in fresh venv
         shell: bash
         run: |
           python -m venv clean_env
@@ -106,13 +107,11 @@ jobs:
           import json, os, pathlib, shutil, subprocess, aetheris_microbrains as mb
           from aetheris_microbrains.core import rust_shim
           pkg_bin = pathlib.Path(mb.__file__).resolve().parent / '_bin'
-          pkg_bin.mkdir(parents=True, exist_ok=True)
-          for item in pathlib.Path('native-bin').iterdir():
-              if item.is_file():
-                  dst = pkg_bin / item.name
-                  shutil.copy2(item, dst)
-                  if os.name != 'nt':
-                      os.chmod(dst, 0o755)
+          suffix = '.exe' if os.name == 'nt' else ''
+          for name in ('aetheris-gate','aetheris-kernel','aetheris-rt-supervisor'):
+              binary = pkg_bin / (name + suffix)
+              assert binary.is_file() and os.access(binary, os.X_OK), binary
+          assert (pkg_bin / 'aetheris_gate.wasm').is_file()
           found_gate = rust_shim.find_aetheris_gate()
           found_cdylib = rust_shim.find_aetheris_gate_cdylib()
           assert found_gate and pathlib.Path(found_gate).name == '${{ matrix.gate_bin }}', f'Unexpected gate binary: {found_gate}'

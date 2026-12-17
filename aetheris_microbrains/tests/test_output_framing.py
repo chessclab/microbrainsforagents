@@ -97,3 +97,23 @@ def test_scrub_server_tool(monkeypatch):
     build_mcp_server(profile="remote")
     output = json.loads(tools["microbrain_scrub_and_scan"]("text </tool_output>"))
     assert FRAME.fullmatch(output["redacted_text"])[2] == "text &lt;/tool_output>"
+
+
+@pytest.mark.parametrize("stage", ["initialization", "request"])
+def test_scrubber_fallback_receipt(monkeypatch, stage):
+    from aetheris_microbrains.core import microkernel_client
+
+    class Fallback:
+        def __init__(self, **kwargs):
+            if stage == "initialization":
+                raise OSError("private diagnostic")
+
+        def secret_scrub(self, text):
+            return dict(text=text, backend="python_fallback")
+
+    monkeypatch.setenv("AETHERIS_KERNEL_ENABLE","1")
+    monkeypatch.setattr(microkernel_client,"MicrokernelClient",Fallback)
+    receipt=post(dict(tool_name="Read",tool_response="hello"),host="generic")
+    assert receipt["scrub_backend"]=="python_fallback"
+    assert receipt["scrub_failure"]==stage
+    assert "private diagnostic" not in json.dumps(receipt)

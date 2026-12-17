@@ -13,6 +13,13 @@ from typing import Protocol, Callable
 from .core.runtime_paths import get_state_dir
 
 
+def preflight(payload: dict, *, profile="strict", host="generic"):
+    """Evaluate host tool calls with the same pre-execution path as MCP and the CLI."""
+    from .hook import evaluate_hook_payload
+
+    return evaluate_hook_payload(payload, profile=profile, host=host)
+
+
 class MicroBrain(Protocol):
     name: str
     revision: str

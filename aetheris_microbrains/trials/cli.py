@@ -22,12 +22,15 @@ def register(actions):
         "sweep",
         "rehearse",
         "study",
+        "mine",
     ):
         parser = sub.add_parser(op)
         parser.add_argument("--workspace", type=Path, default=argparse.SUPPRESS)
         if op == "register":
             parser.add_argument("--plan", type=Path, required=True)
             parser.add_argument("--release", action="store_true")
+        if op == "mine":
+            parser.add_argument("--out", type=Path, required=True)
         if op == "reserve":
             parser.add_argument("--retry", action="store_true")
         if op == "explain":
@@ -55,6 +58,9 @@ def run(args):
         if op == "register":
             plan = json.loads(registry.inside(root, args.plan).read_bytes())
             return registry.register(root, plan, release=args.release)
+        if op == "mine":
+            from .study import mine
+            return mine(root, args.out)
         if op == "migration-report":
             with registry.ledger(root, readonly=True) as (db, _):
                 return {

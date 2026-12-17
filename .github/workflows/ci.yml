@@ -102,6 +102,10 @@ jobs:
         working-directory: spec
         run: |
           java -cp /tmp/tla2tools.jar tlc2.TLC -workers 1 -config SafetyArbiter.cfg SafetyArbiter.tla
+          java -cp /tmp/tla2tools.jar tlc2.TLC -workers 1 -config ArbiterRecovery.cfg ArbiterRecovery.tla
+          sed 's/Weak = FALSE/Weak = TRUE/' ArbiterRecovery.cfg > weak.cfg
+          if java -cp /tmp/tla2tools.jar tlc2.TLC -workers 1 -config weak.cfg ArbiterRecovery.tla > weak.log; then exit 1; fi
+          grep -F 'Invariant Safe is violated' weak.log
           java -cp /tmp/tla2tools.jar tlc2.TLC -workers 1 -config DelegationAttenuation.cfg DelegationAttenuation.tla
           java -cp /tmp/tla2tools.jar tlc2.TLC -workers 1 -config CompositionalSafety.cfg CompositionalSafety.tla
 
@@ -245,6 +249,15 @@ jobs:
         run: cargo build --release --manifest-path rust/aetheris-gate/Cargo.toml
       - name: Build Rust WASM library
         run: cargo build --release --target wasm32-unknown-unknown --lib --manifest-path rust/aetheris-gate/Cargo.toml
+      - name: Verify packed SDK outside checkout
+        shell: bash
+        run: |
+          mkdir -p wasm-sdk/dist
+          cp rust/aetheris-gate/target/wasm32-unknown-unknown/release/aetheris_gate.wasm wasm-sdk/dist/
+          npm pack ./wasm-sdk --pack-destination "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP"
+          npm install --prefix "$RUNNER_TEMP" --ignore-scripts --offline ./aetheris-gate-wasm-*.tgz
+          node --input-type=module -e "import {loadAetherisWasm} from '@aetheris/gate-wasm'; await loadAetherisWasm()"
       - name: Run Node.js WASM SDK tests
         run: node --test wasm-sdk/test_wasm_sdk.mjs
       - name: Run Rust/WASM Python verification tests
@@ -343,3 +356,18 @@ jobs:
         run: |
           python -m pytest -m hil -q
           python -m pytest aetheris_microbrains/tests/test_robotics_r11_r16_and_minios.py aetheris_microbrains/tests/test_robotics_proposals_v2.py -q
+
+  test-full-extras:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - run: python -m pip install -e ".[dev,ast,blackbox,recall,world,server,mcp,guard-ml,mujoco]"
+      - run: python -m pip check
+      - run: python scripts/build_native_dist.py
+      - run: python -m pytest -q aetheris_microbrains/tests/test_architecture_conformance.py aetheris_microbrains/tests/test_native_rt_ffi_and_wasm_teleop.py aetheris_microbrains/tests/test_trials.py aetheris_microbrains/tests/test_recall.py aetheris_microbrains/tests/world

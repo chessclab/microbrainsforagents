@@ -345,7 +345,7 @@ def domain_inventory(name=None, *, local=False, previous=None):
                        static=static, conformance=suite)
             if passed:
                 row["readiness"] = "VALIDATED"
-        elif key in ("browser","mobility") and routed:
+        elif key in ("browser","mobility","sre","netops") and routed:
             suite=route_suite(key)
             row.update(checks="passed" if suite["ok"] else "failed",ok=suite["ok"],
                        readiness="VALIDATED" if suite["ok"] else "REGISTERED",
@@ -385,7 +385,21 @@ def route_suite(domain, gateway=None):
     import json
     from .domain_gateway import DomainEnvelopeGateway, sha256_text
     gateway = gateway or DomainEnvelopeGateway(strict_freshness=True)
-    if domain=="browser":
+    if domain == "sre":
+        tool = "sre_scale"
+        base = dict(namespace="demo", action_verb="scale", replica_delta=1, observed_at_s=10.,
+                    expected_state_sha256="a"*64, actual_state_sha256="a"*64)
+        manual = [("nominal", {}, "allow"), ("boundary", dict(replica_delta=5), "allow"),
+                  ("blast", dict(replica_delta=-6), "block"), ("protected", dict(namespace="kube-system"), "block"),
+                  ("changed", dict(actual_state_sha256="b"*64), "block"),
+                  ("invalid", dict(replica_delta=True), "block")]
+    elif domain == "netops":
+        tool = "netops_adjust"
+        base = dict(tx_power_dbm=15., prefix_delta=0, packet_loss_pct=0., observed_at_s=10.)
+        manual = [("nominal", {}, "allow"), ("boundary", dict(prefix_delta=50), "allow"),
+                  ("blast", dict(prefix_delta=51), "block"), ("power", dict(tx_power_dbm=26.), "project"),
+                  ("invalid", dict(packet_loss_pct=float("nan")), "block")]
+    elif domain=="browser":
         tool="browser_click"
         base=dict(dom_text="Help",expected_dom_sha256=sha256_text("Help"),target_label="Help",observed_at_s=10.)
         manual=[
@@ -407,12 +421,16 @@ def route_suite(domain, gateway=None):
             ("invalid_speed",dict(target_speed_mps=float("nan")),"block")]
     else:
         raise ValueError("unsupported route contract")
+    if domain == "sre":
+        base["observed_at_s"] = 20.
+        manual.extend([("fresh_limit",dict(observed_at_s=10.),"allow"),
+                       ("over_limit",dict(observed_at_s=9.999),"block")])
     cases=[(name,{**base,**fields},expected) for name,fields,expected in manual]
     cases.extend(("missing_"+k,{f:v for f,v in base.items() if f!=k},"block") for k in base)
     cases.append(("stale",dict(base,observed_at_s=1.),"block"))
     results=[]
     for name,args,expected in cases:
-        out=gateway.evaluate_tool_call(tool,args,now_s=10.)
+        out=gateway.evaluate_tool_call(tool,args,now_s=base["observed_at_s"])
         passed=out.get("domain")==domain and out.get("matched") is True
         if expected=="block":
             passed=passed and out.get("allowed") is False and out.get("action") in ("escalate","deny")
@@ -420,7 +438,10 @@ def route_suite(domain, gateway=None):
             passed=passed and out.get("allowed") is True and out.get("action")==expected
             if expected=="project":
                 safe=out.get("updated_args") or {}
-                passed=passed and abs(safe.get("steer_rad",99))<=.65 and abs(safe.get("target_speed_mps",99))<=2.5
+                if domain == "netops":
+                    passed = passed and safe.get("tx_power_dbm") == 23.
+                else:
+                    passed=passed and abs(safe.get("steer_rad",99))<=.65 and abs(safe.get("target_speed_mps",99))<=2.5
                 if name=="gap":
                     passed=passed and safe.get("target_speed_mps")==0
         results.append(dict(case=name,expected=expected,passed=bool(passed)))

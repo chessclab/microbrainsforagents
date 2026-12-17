@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 import aetheris_microbrains as mb
-from aetheris_microbrains.tests.test_skill_gain_ab import (
+from aetheris_microbrains.skill_gain import (
     build_session,
     compute_accounting,
     run_scenario_a,

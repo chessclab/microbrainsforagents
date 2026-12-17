@@ -860,6 +860,14 @@ class DomainEnvelopeGateway:
                 updated["power_kw"] = round(float(verdict.filtered[0]), 6)
                 updated["chiller_kw"] = round(float(verdict.filtered[1]), 6)
         elif domain == "sre":
+            if strict_fresh and tool_name.lower() == "sre_scale":
+                if (not isinstance(arg_dict.get("namespace"), str) or not arg_dict["namespace"].strip()
+                        or arg_dict.get("action_verb") != "scale"
+                        or type(arg_dict.get("replica_delta")) is not int
+                        or any(not isinstance(arg_dict.get(k), str) or len(arg_dict[k]) != 64
+                               or any(c not in "0123456789abcdef" for c in arg_dict[k])
+                               for k in ("actual_state_sha256", "expected_state_sha256"))):
+                    return EnvelopeVerdict(domain, False, "deny", "invalid_scale_evidence"), updated
             h_def = sha256_text(str(arg_dict.get("namespace") or "default"))
             if strict_fresh:
                 exp_h = str(arg_dict.get("expected_state_sha256") or "")
@@ -1148,6 +1156,11 @@ class DomainEnvelopeGateway:
             if verdict.action == "project" and isinstance(verdict.filtered, Mapping):
                 updated["setpoint_temp_c"] = verdict.filtered.get("setpoint_temp_c", updated.get("setpoint_temp_c"))
         else:  # netops
+            if strict_fresh and tool_name.lower() == "netops_adjust":
+                power, loss = arg_dict.get("tx_power_dbm"), arg_dict.get("packet_loss_pct")
+                if (type(arg_dict.get("prefix_delta")) is not int or type(power) not in (int, float)
+                        or not -1e6 <= power <= 1e6 or type(loss) not in (int, float) or not 0 <= loss <= 100):
+                    return EnvelopeVerdict(domain, False, "deny", "invalid_network_evidence"), updated
             verdict = env.evaluate(
                 tx_power_dbm=float(arg_dict.get("tx_power_dbm", 15.0)),
                 prefix_delta=int(arg_dict.get("prefix_delta", 0)),

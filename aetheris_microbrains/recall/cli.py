@@ -15,6 +15,7 @@ def main(argv=None):
     for name in (
         "index",
         "search",
+        "batch",
         "explain",
         "review",
         "maintain",
@@ -30,7 +31,9 @@ def main(argv=None):
             p.add_argument("--plan-id")
         if name in ("benchmark", "trial"):
             p.add_argument("--cases", type=Path, required=True)
-        if name in ("search", "benchmark"):
+        if name == "batch":
+            p.add_argument("--query", action="append", required=True)
+        if name in ("search", "benchmark", "batch"):
             p.add_argument("--tokens", type=int, default=400)
         if name == "search":
             p.add_argument("--query", required=True)
@@ -57,6 +60,8 @@ def main(argv=None):
         root = a.workspace.resolve(strict=True)
         if a.op == "index":
             result = store.index(root, a.run, dry_run=a.dry_run)
+        elif a.op == "batch":
+            result = dict(results=store.batch_search(root, a.query, tokens=a.tokens))
         elif a.op == "search":
             scope = {
                 k: getattr(a, k)

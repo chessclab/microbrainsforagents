@@ -45,77 +45,84 @@ def detect_installed_hosts(workspace: Optional[Path] = None) -> List[str]:
     """Detect AI agent harnesses present on this workstation or workspace."""
     home = Path.home()
     ws = Path(workspace) if workspace else Path.cwd()
+    def visible(path: Path) -> bool:
+        # Discovery is best effort. A restricted home must not hide workspace hosts.
+        try:
+            return path.exists()
+        except PermissionError:
+            return False
+
     detected: List[str] = []
-    if (home / ".gemini").exists() or (ws / ".agents").exists():
+    if visible(home / ".gemini") or (ws / ".agents").exists():
         detected.append("antigravity")
-    if (home / ".claude").exists() or (ws / ".claude").exists():
+    if visible(home / ".claude") or (ws / ".claude").exists():
         detected.append("claude")
-    if (home / ".codex").exists() or (ws / ".codex").exists():
+    if visible(home / ".codex") or (ws / ".codex").exists():
         detected.append("codex")
-    if (home / ".hermes").exists():
+    if visible(home / ".hermes"):
         detected.append("hermes")
-    if (home / ".cursor").exists() or (ws / ".cursor").exists():
+    if visible(home / ".cursor") or (ws / ".cursor").exists():
         detected.append("grok")
-    if (home / ".openclaw").exists():
+    if visible(home / ".openclaw"):
         detected.append("openclaw")
-    if (home / ".qoder").exists() or (ws / ".qoder").exists():
+    if visible(home / ".qoder") or (ws / ".qoder").exists():
         detected.append("qoder")
-    if (home / ".qwen").exists() or (ws / ".qwen").exists():
+    if visible(home / ".qwen") or (ws / ".qwen").exists():
         detected.append("qwen")
     if (
-        (home / ".config" / "opencode").exists()
-        or (home / ".opencode").exists()
+        visible(home / ".config" / "opencode")
+        or visible(home / ".opencode")
         or (ws / ".opencode").exists()
         or (ws / "opencode.json").exists()
     ):
         detected.append("opencode")
     if (
-        (home / ".config" / "kilo").exists()
-        or (home / ".kilo").exists()
+        visible(home / ".config" / "kilo")
+        or visible(home / ".kilo")
         or (ws / ".kilo").exists()
         or (ws / "kilo.json").exists()
     ):
         detected.append("kilocode")
     if (
-        (home / ".pi").exists()
-        or (home / ".pi" / "agent").exists()
+        visible(home / ".pi")
+        or visible(home / ".pi" / "agent")
         or (ws / ".pi").exists()
     ):
         detected.append("pi")
     if (
-        (home / ".omp").exists()
-        or (home / ".omp" / "agent").exists()
+        visible(home / ".omp")
+        or visible(home / ".omp" / "agent")
         or (ws / ".omp").exists()
         or (ws / "omp.json").exists()
     ):
         detected.append("omp")
-    if (home / ".zcode").exists() or (ws / ".zcode").exists():
+    if visible(home / ".zcode") or (ws / ".zcode").exists():
         detected.append("zcode")
-    if (home / ".openhands").exists() or (ws / ".openhands").exists():
+    if visible(home / ".openhands") or (ws / ".openhands").exists():
         detected.append("openhands")
     devin_user = (
         (Path(os.environ["APPDATA"]) / "devin")
         if os.name == "nt" and os.environ.get("APPDATA")
         else (home / ".config" / "devin")
     )
-    if (ws / ".devin").exists() or devin_user.exists():
+    if (ws / ".devin").exists() or visible(devin_user):
         detected.append("devin")
     if (
         (ws / ".clinerules").exists()
         or (ws / ".cline").exists()
-        or (home / ".cline").exists()
-        or (home / "Documents" / "Cline").exists()
+        or visible(home / ".cline")
+        or visible(home / "Documents" / "Cline")
         or bool(os.environ.get("CLINE_DIR"))
         or bool(os.environ.get("CLINE_HOOKS_DIR"))
     ):
         detected.append("cline")
-    if (home / ".minimax").exists() or (ws / ".minimax").exists():
+    if visible(home / ".minimax") or (ws / ".minimax").exists():
         detected.append("mcode")
-    if (home / ".ouroboros").exists() or (ws / ".ouroboros").exists() or (ws / "ouroboros" / "tools").is_dir():
+    if visible(home / ".ouroboros") or (ws / ".ouroboros").exists() or (ws / "ouroboros" / "tools").is_dir():
         detected.append("ouroboros")
-    if (home / ".prime").exists() or (ws / ".prime").exists():
+    if visible(home / ".prime") or (ws / ".prime").exists():
         detected.append("prime")
-    if (home / ".kimi-code").exists() or (ws / ".kimi-plugin").exists() or (ws / "kimi.plugin.json").exists():
+    if visible(home / ".kimi-code") or (ws / ".kimi-plugin").exists() or (ws / "kimi.plugin.json").exists():
         detected.append("kimi")
     return detected
 
@@ -2204,7 +2211,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 adapter = EngineConformanceAdapter(UniversalDomainEngine(spec), spec.domain)
                 reports.append(run_conformance(adapter, generate_cases(spec.domain, spec), domain=spec.domain).to_dict())
             from .core.domain_conformance import route_suite
-            reports.extend(route_suite(d) for d in ("browser","mobility"))
+            reports.extend(route_suite(d) for d in ("browser","mobility","sre","netops"))
             conf_ok = all(r["ok"] for r in reports)
             rep["conformance"] = {"ok": conf_ok, "domains": reports}
             if not conf_ok and known.strict:

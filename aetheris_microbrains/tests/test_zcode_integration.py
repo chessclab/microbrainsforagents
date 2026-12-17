@@ -149,7 +149,17 @@ def test_zcode_gate_wrapper_subprocess_probes(tmp_path):
                 logging.getLogger(__name__).debug("Daemon shutdown cleanup skipped: %s", exc)
 
 
-def test_zcode_installer_and_cli_integration(tmp_path, capsys):
+def test_zcode_installer_and_cli_integration(tmp_path, capsys, monkeypatch):
+    home = tmp_path / "restricted-home"
+    monkeypatch.setattr(Path, "home", lambda: home)
+    exists = Path.exists
+
+    def restricted(path):
+        if home in path.parents:
+            raise PermissionError("restricted home")
+        return exists(path)
+
+    monkeypatch.setattr(Path, "exists", restricted)
     zcode_dir = tmp_path / ".zcode"
     zcode_dir.mkdir(parents=True)
     assert "zcode" in detect_installed_hosts(tmp_path)

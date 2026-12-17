@@ -555,6 +555,7 @@ class WholeBodySafetyPipeline:
         *,
         state_observed_at_s: Optional[float],
         confidence: float = 0.9,
+        packet_fresh: bool = True,
         now_s: Optional[float] = None,
         dcm_state_xy_vxy: Optional[Sequence[float]] = None,
         nominal_zmp_xy: Optional[Sequence[float]] = None,
@@ -575,6 +576,7 @@ class WholeBodySafetyPipeline:
             [plan_step],
             state_observed_at_s=state_observed_at_s,
             confidence=confidence,
+            packet_fresh=packet_fresh is True,
             now_s=now_s,
         )
         mass_ratio = self.nominal_mass_kg / (self.nominal_mass_kg + max(0.0, self.estimated_payload_mass_kg))

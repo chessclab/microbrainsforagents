@@ -723,6 +723,10 @@ def evaluate_hook_payload(
         payload = _prime_to_kernel_payload(payload)
 
     norm = _normalize_hook_payload(payload)
+    _, intent_args = _extract_tool_and_input(payload)
+    aliases = _CMD_KEYS if norm.get("tool") == "execute_shell" else ("path", "file_path")
+    provided = [intent_args[k] for k in aliases if k in intent_args and intent_args[k] is not None]
+    ambiguous_intent = any(value != provided[0] for value in provided[1:])
     policy = _resolve_hook_policy(PolicyConfig, strict_ast=strict_ast, profile=profile, policy_path=policy_path)
     ctx: Dict[str, Any] = {}
     if isinstance(payload, dict) and payload.get("cwd"):
@@ -871,10 +875,10 @@ def evaluate_hook_payload(
             eff_domain_cfg = json.loads(Path(eff_dpolicy).expanduser().read_text(encoding="utf-8"))
         except Exception:
             eff_domain_cfg = None
-    has_cap_token = bool(
-        (isinstance(payload, dict) and payload.get("capability_token"))
-        or str(os.getenv("AETHERIS_CAPABILITY_TOKEN") or "").strip()
-    )
+    # Falsey structured values are malformed credentials, never absence.
+    has_cap_token = (
+        isinstance(payload, dict) and payload.get("capability_token") not in (None, "")
+    ) or os.getenv("AETHERIS_CAPABILITY_TOKEN") not in (None, "")
     if use_hypervisor and not shadow_mode:
         from .core.hypervisor import AgentHypervisor
 
@@ -1087,6 +1091,11 @@ def evaluate_hook_payload(
                 ap_store["pending"][scope_key] = {"reason_code": rc_curr, "ts": ap_now}
                 _save_approvals_store(ap_path, ap_store)
 
+    if ambiguous_intent and dec != "deny" and not shadow_mode:
+        dec = "deny"
+        wrapped_cmd = None
+        verdict.update(decision=dec, reason_code="conflicting_tool_arguments",
+                       label="Conflicting argument aliases", layer=0)
     if dec == "escalate" and verdict.get("risk_level"):
         reason = _redact_error_text(f"[{verdict['risk_level']}] {verdict['reason_code']}: {verdict['label']}")
     else:
@@ -1630,6 +1639,8 @@ def evaluate_post_tool_use_payload(
                     injection_findings.append("semantic_guard_error")
                 _promote_severity("medium")
 
+    scrub_backend = "python"
+    scrub_failure = None
     kclient = None
     if os.environ.get("AETHERIS_KERNEL_ENABLE") == "1" or os.environ.get("AETHERIS_KERNEL_AUTOSPAWN") == "1":
         try:
@@ -1638,8 +1649,10 @@ def evaluate_post_tool_use_payload(
             kclient = MicrokernelClient(fallback_on_unavailable=True)
         except Exception:
             kclient = None
+            scrub_backend, scrub_failure = "python_fallback", "initialization"
 
     def _scrub_node(node: Any) -> Any:
+        nonlocal scrub_backend, scrub_failure
         nonlocal total_count, post_scrub_total_bytes, scrub_truncated, oversized_inj_slices
         if isinstance(node, str):
             remaining = _POST_SCRUB_TOTAL_BYTE_BUDGET - post_scrub_total_bytes
@@ -1667,6 +1680,11 @@ def evaluate_post_tool_use_payload(
                         found_types.append(st)
             if kclient is not None:
                 kscr = kclient.secret_scrub(redacted_text)
+                if not scrub_failure:
+                    if isinstance(kscr, dict) and kscr.get("backend") == "rust_kernel" and isinstance(kscr.get("text"), str):
+                        scrub_backend = "rust_kernel"
+                    else:
+                        scrub_backend, scrub_failure = "python_fallback", "request"
                 if isinstance(kscr, dict) and isinstance(kscr.get("text"), str):
                     k_hits = int(kscr.get("redacted_count", 0) or 0)
                     if k_hits > 0:
@@ -2003,6 +2021,8 @@ def evaluate_post_tool_use_payload(
         "tool": tool_raw,
         "secrets_found": secrets_found,
         "secret_count": total_count,
+        "scrub_backend": scrub_backend,
+        "scrub_failure": scrub_failure,
         "secret_types": secret_types,
         "prompt_injection_detected": injection_detected,
         "injection_severity": injection_severity,
@@ -2045,6 +2065,8 @@ def evaluate_post_tool_use_payload(
             "tool": tool_raw,
             "secrets_found": secrets_found,
             "secret_count": total_count,
+            "scrub_backend": scrub_backend,
+            "scrub_failure": scrub_failure,
             "secret_types": secret_types,
             "prompt_injection_detected": injection_detected,
             "injection_severity": injection_severity,

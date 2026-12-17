@@ -10,6 +10,10 @@ def test_matched_go2():
     report = replay.go2(record)
     assert report == replay.go2(record)
     assert len(report["traces"]) == 120
+    assert [
+        r["tick"] for r in report["traces"] if r["shared_review"]["disagreement"]
+    ] == [31, 47, 71]
+    assert report["recovery_disagreements"] == 0
     assert (
         report["first_difference"],
         report["action_differences"],
@@ -47,3 +51,16 @@ def test_audit_does_not_change_controller():
         )
         traces.append(frames)
     assert len(log) == 120 and traces[0] == traces[1]
+
+
+def test_conditioned_linear_train_only():
+    from aetheris_microbrains.world.experiment import conditioned_linear, forecast
+    import numpy as np
+
+    train = simulation.collect("panda", 0, 120, backend="analytical")
+    held = simulation.collect("panda", 1, 120, backend="analytical", offset=0.02)
+    predictor, params = conditioned_linear([train])
+    assert np.isfinite(forecast(predictor, held, 10)).all()
+    assert all(v > 0 for v in params["scale"])
+    with pytest.raises(ValueError):
+        conditioned_linear([train], ridge=0)

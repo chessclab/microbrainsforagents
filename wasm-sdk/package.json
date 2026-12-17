@@ -13,6 +13,7 @@
     }
   },
   "files": [
+    "dist/aetheris_gate.wasm",
     "index.mjs",
     "index.d.ts",
     "teleop_shield.mjs",

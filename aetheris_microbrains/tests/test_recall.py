@@ -378,3 +378,15 @@ def test_resumed_runs_stale_crowding_and_split_fix_levels(tmp_path):
     assert len(split_hit["supported_fix"]) == 1
     assert split_hit["supported_fix"][0]["evidence_level"] == "dataset_split"
     assert split_hit["supported_fix"][0]["split"] == split_hex
+
+
+def test_batch_revalidates_all_blobs(tmp_path):
+    make(tmp_path)
+    store.index(tmp_path,"run")
+    queries=["Windows","lock"]
+    expected=[store.search(tmp_path,q)["hits"] for q in queries]
+    assert all(expected)
+    assert [r["hits"] for r in store.batch_search(tmp_path,queries)]==expected
+    blob=next(p for p in (tmp_path/"run"/"blobs").rglob("*") if p.is_file())
+    blob.write_bytes(b"changed")
+    assert all(not r["hits"] for r in store.batch_search(tmp_path,queries))

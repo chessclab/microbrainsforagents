@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
@@ -25,6 +26,8 @@ export function resolveDefaultWasmPath() {
   if (typeof process !== "undefined" && process?.env?.AETHERIS_WASM_PATH) {
     return process.env.AETHERIS_WASM_PATH;
   }
+  const bundled = fileURLToPath(new URL("./dist/aetheris_gate.wasm", import.meta.url));
+  if (existsSync(bundled)) return bundled;
   return fileURLToPath(
     new URL(
       "../rust/aetheris-gate/target/wasm32-unknown-unknown/release/aetheris_gate.wasm",

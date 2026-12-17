@@ -7,18 +7,32 @@ on:
 
 jobs:
   kani-full-nightly:
+    strategy:
+      fail-fast: false
+      matrix:
+        harness:
+          - proof_cbf_nan_fail_closed_and_zero_panic
+          - proof_quota_monotonic_preemption_fail_closed
+          - proof_iso15066_ssm_pfl_fail_closed_and_monotonic
+          - proof_best_sample_index_is_minimal
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v6
-      - name: Run the 4 non-push Kani harnesses on nightly
+      - name: Check one nightly harness
         uses: model-checking/kani-github-action@v1.1
         with:
           working-directory: rust/aetheris-rt-core
           command: |
-            cargo kani --harness proof_cbf_nan_fail_closed_and_zero_panic \
-              --harness proof_quota_monotonic_preemption_fail_closed \
-              --harness proof_iso15066_ssm_pfl_fail_closed_and_monotonic \
-              --harness proof_best_sample_index_is_minimal
+            cargo kani --version > kani-version.txt
+            cargo kani --harness ${{ matrix.harness }} > kani-result.txt 2>&1 || { cat kani-result.txt; exit 1; }
+            cat kani-result.txt
+            grep -F 'VERIFICATION:- SUCCESSFUL' kani-result.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kani-${{ github.sha }}-${{ matrix.harness }}
+          path: rust/aetheris-rt-core/kani-*.txt
 
   coverage-and-evidence:
     runs-on: ubuntu-latest

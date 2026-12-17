@@ -956,7 +956,8 @@ def _simple_intent_classify(text: str) -> str:
     return "general"
 
 
-@app.post("/microbrain/validate", response_model=ValidationResponse)
+@app.post("/microbrain/lint", response_model=ValidationResponse)
+@app.post("/microbrain/validate", response_model=ValidationResponse, deprecated=True)
 async def validate_code(req: ValidationRequest):
     """Validate Python code (syntax + AST type/handler inspection)."""
     import ast
@@ -1539,8 +1540,14 @@ async def domains_evaluate(req: Dict[str, Any]):
 
 # --- Main ---
 
-if __name__ == "__main__":
+def main(argv=None):
+    import argparse
     import uvicorn
+
+    parser = argparse.ArgumentParser(description="Run the Microbrains server")
+    parser.add_argument("--host")
+    parser.add_argument("--port", type=int)
+    args = parser.parse_args(argv)
     
     # Setup logging
     logging.basicConfig(
@@ -1551,7 +1558,12 @@ if __name__ == "__main__":
     # Read host/port from config or environment
     microbrain_cfg = _microbrain_config
     host = microbrain_cfg.get("host", os.environ.get("MICROBRAIN_HOST", "127.0.0.1"))
-    port = microbrain_cfg.get("port", int(os.environ.get("MICROBRAIN_PORT", "8080")))
+    if args.host is not None:
+        host = args.host
+    port = args.port if args.port is not None else microbrain_cfg.get("port", os.environ.get("MICROBRAIN_PORT", "8080"))
+    if not isinstance(port, (int, str)) or not str(port).isascii() or not str(port).isdigit() or len(str(port)) > 5 or not 1 <= int(port) <= 65535:
+        parser.error("port must be an integer in 1..65535")
+    port = int(port)
 
     if os.getenv("AETHERIS_ALLOW_UNAUTHENTICATED") == "1":
         log.warning(
@@ -1573,3 +1585,7 @@ if __name__ == "__main__":
 
     log.info(f"Starting Microbrain HTTP Server on {host}:{port}")
     uvicorn.run(app, host=host, port=port, log_level="info")
+
+
+if __name__ == "__main__":
+    main()

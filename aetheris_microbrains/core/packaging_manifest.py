@@ -173,6 +173,7 @@ LAB_RESEARCH_MODULES: Tuple[str, ...] = (
     "evidence_snapshot",
     "trials/__init__",
     "trials/registry",
+    "skill_gain",
     "operator_overview",
     "world/replay",
     "trials/study",

@@ -380,3 +380,20 @@ def test_hook_checkpoint_path_traversal_protection(tmp_path: Path) -> None:
     assert rb["ok"] is False
     assert any("path_traversal_detected" in err for err in rb["errors"])
     assert outside.read_text(encoding="utf-8") == "top-secret"
+
+
+def test_sdk_and_hook_reject_falsey_credentials_and_conflicts(monkeypatch, tmp_path):
+    from aetheris_microbrains import sdk, evaluate_hook_payload
+    monkeypatch.setenv("AETHERIS_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("AETHERIS_CAPABILITY_SECRET", "test-token-root" * 4)
+    for payload in [
+        {"tool": "Bash", "cmd":"ls", "capability_token": {}},
+        {"tool_name":"Bash","tool_input":{"cmd":"ls","command":"pwd"}},
+        {"tool_name":"Read","args":{"path":"README.md","file_path":".env"}},
+    ]:
+        direct = evaluate_hook_payload(payload,host="generic",profile="strict")
+        assert direct["decision"] == "deny"
+        assert sdk.preflight(payload)["reason_code"] == direct["reason_code"]
+    for payload in ({"tool":"Bash","cmd":"ls -la"},{"tool_name":"Read","tool_input":{"file_path":".env"}}):
+        direct = evaluate_hook_payload(payload,host="generic",profile="strict")
+        assert sdk.preflight(payload)["decision"] == direct["decision"]

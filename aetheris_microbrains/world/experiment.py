@@ -20,6 +20,46 @@ def arrays(records):
     )
 
 
+def conditioned_linear(training, ridge=1.0):
+    """Fit standardized state increments with an unpenalized intercept on train only."""
+    x, u, y = arrays(training)
+    features = np.hstack((x, u))
+    delta = y - x
+    if (
+        not np.isfinite(ridge)
+        or ridge <= 0
+        or not np.isfinite(features).all()
+        or not np.isfinite(delta).all()
+    ):
+        raise ValueError("invalid calibration inputs")
+    center, offset = features.mean(0), delta.mean(0)
+    scale, output_scale = features.std(0), delta.std(0)
+    scale[scale < 1e-10] = 1.0
+    output_scale[output_scale < 1e-10] = 1.0
+    z = (features - center) / scale
+    target = (delta - offset) / output_scale
+    weights = np.linalg.lstsq(
+        np.vstack((z, np.sqrt(ridge) * np.eye(z.shape[1]))),
+        np.vstack((target, np.zeros((z.shape[1], target.shape[1])))),
+        rcond=None,
+    )[0]
+
+    def predict(state, action):
+        values = (np.hstack((state, action)) - center) / scale
+        return state + offset + (values @ weights) * output_scale
+
+    metadata = dict(
+        ridge=ridge,
+        center=center.tolist(),
+        scale=scale.tolist(),
+        delta_mean=offset.tolist(),
+        delta_scale=output_scale.tolist(),
+        weights=weights.tolist(),
+        rank=int(np.linalg.matrix_rank(z)),
+    )
+    return predict, metadata
+
+
 def predictors(contract, training, model):
     linear = LinearLatentModel.fit(*arrays(training))
     methods = dict(
