@@ -1244,7 +1244,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_fleet.add_argument("--zenoh-prefix", default="aetheris/fleet", help="Zenoh topic prefix")
     p_fleet.add_argument("--json", action="store_true", help="Emit fleet coordination report as JSON")
 
-    for passthrough in ("audit", "doctor", "mcp-proxy", "meta-proxy", "pr-gate", "blackbox", "bb", "world"):
+    for passthrough in ("audit", "doctor", "mcp-proxy", "meta-proxy", "pr-gate", "blackbox", "bb", "world", "recall"):
         sub.add_parser(passthrough, add_help=False, help=f"Forward arguments to {passthrough}")
 
     known, unknown = parser.parse_known_args(argv)
@@ -2325,6 +2325,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         from .pr_gate import main as sub_main
 
         return sub_main(unknown)
+    if known.command == "recall":
+        from .recall.cli import main as recall_main
+        return recall_main(unknown)
+
     if known.command == "world":
         try:
             from .world.cli import main as world_main

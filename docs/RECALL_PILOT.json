@@ -1,0 +1,48 @@
+{
+  "documents": 15,
+  "budget": 400,
+  "index_bytes": 40960,
+  "insert_ms": 0.5363999880501069,
+  "methods": {
+    "signature": {
+      "answerable": 23,
+      "hit_at_5": 0.21739130434782608,
+      "mrr": 0.21739130434782608,
+      "unanswerable": 6,
+      "false_recalls": 0,
+      "p50_ms": 0.0024000037228688598,
+      "p95_ms": 0.09100000170292333,
+      "mean_tokens": 6.896551724137931
+    },
+    "substring": {
+      "answerable": 23,
+      "hit_at_5": 0.08695652173913043,
+      "mrr": 0.08695652173913043,
+      "unanswerable": 6,
+      "false_recalls": 0,
+      "p50_ms": 0.01649999467190355,
+      "p95_ms": 0.08689999958733097,
+      "mean_tokens": 2.6551724137931036
+    },
+    "fts": {
+      "answerable": 23,
+      "hit_at_5": 0.7391304347826086,
+      "mrr": 0.7391304347826086,
+      "unanswerable": 6,
+      "false_recalls": 2,
+      "p50_ms": 0.112599998828955,
+      "p95_ms": 0.36980000004405156,
+      "mean_tokens": 37.172413793103445
+    },
+    "combined": {
+      "answerable": 23,
+      "hit_at_5": 0.7391304347826086,
+      "mrr": 0.7391304347826086,
+      "unanswerable": 6,
+      "false_recalls": 2,
+      "p50_ms": 0.09750000026542693,
+      "p95_ms": 0.33990000520134345,
+      "mean_tokens": 33.13793103448276
+    }
+  }
+}

@@ -110,3 +110,6 @@ aetheris_microbrains/memory/store/neuro_brains/_versions/
 scratch/
 
 spec/states/
+
+# Local advisory evidence and review history
+.aetheris/recall/

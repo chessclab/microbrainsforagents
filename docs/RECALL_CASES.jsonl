@@ -1,0 +1,44 @@
+{"id": "0", "body": "world.insufficient_evidence world candidate failed eligibility on split", "signature": "sig0"}
+{"id": "1", "body": "robotics.go2 torque mismatch at tick 21", "signature": "sig1"}
+{"id": "2", "body": "robotics.panda waypoint stalled during guarded run", "signature": "sig2"}
+{"id": "3", "body": "chain_break event hash mismatch on replay", "signature": "sig3"}
+{"id": "4", "body": "failure db legacy occurrence count lost on migration", "signature": "sig4"}
+{"id": "5", "body": "windows file_lock deadlock during nested append", "signature": "sig5"}
+{"id": "6", "body": "frame_count_mismatch missing flight frames", "signature": "sig6"}
+{"id": "7", "body": "workspace prune archived epoch anchor missing", "signature": "sig7"}
+{"id": "8", "body": "pytest assertion failed in test_split", "signature": "sig8"}
+{"id": "9", "body": "timeout waiting for sqlite writer", "signature": "sig9"}
+{"id": "10", "body": "permission denied opening index.db", "signature": "sig10"}
+{"id": "11", "body": "train calibration evaluation split overlap", "signature": "sig11"}
+{"id": "12", "body": "missing evidence artifact bound to verdict", "signature": "sig12"}
+{"id": "13", "body": "stale observation rejected by freshness gate", "signature": "sig13"}
+{"id": "14", "body": "world candidate checksum mismatch after rollback", "signature": "sig14"}
+{"query": "candidate eligibility failed", "family": "world", "expected": ["0"], "signature": "sig0"}
+{"query": "Go2 torque_mismatch", "family": "go2", "expected": ["1"]}
+{"query": "Panda waypoint stalls", "family": "panda", "expected": ["2"]}
+{"query": "eventHashMismatch", "family": "chain", "expected": ["3"], "signature": "sig3"}
+{"query": "legacy migration count", "family": "migration", "expected": ["4"]}
+{"query": "fileLock deadlock", "family": "windows", "expected": ["5"]}
+{"query": "flight frame count", "family": "frames", "expected": ["6"], "signature": "sig6"}
+{"query": "missing archived anchor", "family": "archive", "expected": ["7"]}
+{"query": "testSplit assertion", "family": "tests", "expected": ["8"]}
+{"query": "sqlite writer timeout", "family": "db", "expected": ["9"], "signature": "sig9"}
+{"query": "permission denied", "family": "permissions", "expected": ["10"]}
+{"query": "calibration split overlap", "family": "world", "expected": ["11"]}
+{"query": "verdict artifact missing", "family": "verdict", "expected": ["12"], "signature": "sig12"}
+{"query": "stale observation", "family": "freshness", "expected": ["13"]}
+{"query": "rollback checksum", "family": "world", "expected": ["14"]}
+{"query": "gpu oom", "family": "negative", "expected": []}
+{"query": "unrelated DNS resolver", "family": "negative", "expected": []}
+{"query": "invalid tls certificate", "family": "negative", "expected": []}
+{"query": "unknown schema", "family": "negative", "expected": []}
+{"query": "actuator output disagrees", "family": "challenge", "expected": ["1"]}
+{"query": "arm stopped progressing", "family": "challenge", "expected": ["2"]}
+{"query": "filelok deadlok", "family": "challenge", "expected": ["5"]}
+{"query": "insufficient samples", "family": "challenge", "expected": ["0"]}
+{"query": "sqlite write contention", "family": "challenge", "expected": ["9"]}
+{"query": "expired sensor input", "family": "challenge", "expected": ["13"]}
+{"query": "access refused", "family": "challenge", "expected": ["10"]}
+{"query": "unavailable proof", "family": "challenge", "expected": ["12"]}
+{"query": "world candidate evaluation timeout", "family": "challenge", "expected": []}
+{"query": "windows gpu crash", "family": "challenge", "expected": []}
