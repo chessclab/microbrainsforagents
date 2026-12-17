@@ -120,45 +120,67 @@ class HardenedRoboticsStack:
                 allowed = False
 
         pipeline_res: Optional[Dict[str, Any]] = None
-        if self.pipeline is not None and hasattr(self.pipeline, "step"):
-            step_now = time.monotonic() if now_s is None else float(now_s)
-            obs_ts = step_now if state_observed_at_s is None else float(state_observed_at_s)
-            if plan_step is not None:
-                eff_plan_step: Dict[str, Any] = dict(plan_step)
+        if self.pipeline is not None:
+            if not hasattr(self.pipeline, "step"):
+                allowed = False
+                act = [0.0 for _ in act]
+                pipeline_res = {"admitted": False, "error": "invalid_pipeline_missing_step"}
             else:
-                eff_plan_step = {"action": "vla_chunk_step", "u": list(act), "obs": [float(v) for v in obs]}
-                morph = str(getattr(self.pipeline, "morphology", "")).lower()
-                if ":" in morph:
-                    from .unitree_safety_bridge import UNITREE_ROBOT_SPECS
+                step_now = time.monotonic() if now_s is None else float(now_s)
+                obs_ts = step_now if state_observed_at_s is None else float(state_observed_at_s)
+                if plan_step is not None:
+                    eff_plan_step: Dict[str, Any] = dict(plan_step)
+                else:
+                    eff_plan_step = {"action": "vla_chunk_step", "u": list(act), "obs": [float(v) for v in obs]}
+                    morph = str(getattr(self.pipeline, "morphology", "")).lower()
+                    if ":" in morph:
+                        from .unitree_safety_bridge import UNITREE_ROBOT_SPECS
 
-                    spec_key = morph.split(":", 1)[1]
-                    spec = UNITREE_ROBOT_SPECS.get(spec_key)
-                    if spec is not None:
-                        eff_plan_step.update({
-                            "q": list(spec.nominal_stand_q),
-                            "dq": (
-                                [float(v) for v in joint_velocities]
-                                if joint_velocities is not None and len(joint_velocities) == spec.n_dof
-                                else [0.0] * spec.n_dof
-                            ),
-                            "tau": (
-                                [float(v) for v in act]
-                                if len(act) == spec.n_dof
-                                else [0.0] * spec.n_dof
-                            ),
-                            "tilt_rad": 0.0,
-                        })
-            raw_pipe_res = self.pipeline.step(
-                eff_plan_step,
-                state_observed_at_s=obs_ts,
-                now_s=step_now,
-                **dict(pipeline_kwargs or {}),
-            )
-            if isinstance(raw_pipe_res, Mapping):
-                pipeline_res = dict(raw_pipe_res)
-                if not bool(pipeline_res.get("admitted", True)):
+                        spec_key = morph.split(":", 1)[1]
+                        spec = UNITREE_ROBOT_SPECS.get(spec_key)
+                        if spec is not None:
+                            eff_plan_step.update({
+                                "q": list(spec.nominal_stand_q),
+                                "dq": (
+                                    [float(v) for v in joint_velocities]
+                                    if joint_velocities is not None and len(joint_velocities) == spec.n_dof
+                                    else [0.0] * spec.n_dof
+                                ),
+                                "tau": (
+                                    [float(v) for v in act]
+                                    if len(act) == spec.n_dof
+                                    else [0.0] * spec.n_dof
+                                ),
+                                "tilt_rad": 0.0,
+                            })
+                try:
+                    raw_pipe_res = self.pipeline.step(
+                        eff_plan_step,
+                        state_observed_at_s=obs_ts,
+                        now_s=step_now,
+                        **dict(pipeline_kwargs or {}),
+                    )
+                except Exception as exc:
                     allowed = False
                     act = [0.0 for _ in act]
+                    pipeline_res = {
+                        "admitted": False,
+                        "error": f"pipeline_step_exception:{type(exc).__name__}",
+                    }
+                else:
+                    if isinstance(raw_pipe_res, Mapping) and type(raw_pipe_res.get("admitted")) is bool:
+                        pipeline_res = dict(raw_pipe_res)
+                        if pipeline_res["admitted"] is not True:
+                            allowed = False
+                            act = [0.0 for _ in act]
+                    else:
+                        allowed = False
+                        act = [0.0 for _ in act]
+                        pipeline_res = {
+                            "admitted": False,
+                            "error": "invalid_pipeline_result_contract",
+                            "raw_type": type(raw_pipe_res).__name__,
+                        }
 
         frame_hash: Optional[str] = None
         if self.flight_recorder is not None:

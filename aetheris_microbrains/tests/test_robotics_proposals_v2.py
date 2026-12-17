@@ -335,3 +335,37 @@ def test_contract_book_rejects_cyclic_and_self_loop_guarantees():
     grounded.register(Contract("a", assumptions=frozenset({"init"}), guarantees=frozenset({"mid"})))
     grounded.register(Contract("b", assumptions=frozenset({"mid"}), guarantees=frozenset({"done"})))
     assert grounded.check() == (True, {})
+
+
+def test_hardened_stack_step_fails_closed_on_invalid_pipeline_result():
+    from types import SimpleNamespace
+    from aetheris_microbrains.core.robotics_runtime_factory import build_hardened_stack
+
+    chunk = [[0.1] * 12 for _ in range(2)]
+
+    for bad_return in (None, {}, {"admitted": "false"}, {"admitted": 1}, {"admitted": None}, ("ok",)):
+        stack = build_hardened_stack("go2", enable_reachability=False)
+        stack.pipeline = SimpleNamespace(morphology="unitree:go2", step=lambda *a, **kw: bad_return)
+        res = stack.step([0.0, 0.0, 0.3], chunk)
+        assert res["allowed"] is False
+        assert all(v == 0.0 for v in res["action"])
+        assert res["pipeline_result"]["admitted"] is False
+        assert res["pipeline_result"]["error"] == "invalid_pipeline_result_contract"
+
+    stack_exc = build_hardened_stack("go2", enable_reachability=False)
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("planner crashed")
+
+    stack_exc.pipeline = SimpleNamespace(morphology="unitree:go2", step=_boom)
+    res_exc = stack_exc.step([0.0, 0.0, 0.3], chunk)
+    assert res_exc["allowed"] is False
+    assert all(v == 0.0 for v in res_exc["action"])
+    assert res_exc["pipeline_result"] == {"admitted": False, "error": "pipeline_step_exception:RuntimeError"}
+
+    stack_nostep = build_hardened_stack("go2", enable_reachability=False)
+    stack_nostep.pipeline = SimpleNamespace(morphology="unitree:go2")
+    res_nostep = stack_nostep.step([0.0, 0.0, 0.3], chunk)
+    assert res_nostep["allowed"] is False
+    assert all(v == 0.0 for v in res_nostep["action"])
+    assert res_nostep["pipeline_result"] == {"admitted": False, "error": "invalid_pipeline_missing_step"}

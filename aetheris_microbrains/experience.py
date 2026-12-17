@@ -36,7 +36,10 @@ def database(workspace, *, timeout=5.0):
             db.execute("""CREATE TABLE IF NOT EXISTS shadow_observations(
                 event TEXT PRIMARY KEY, ts REAL, session TEXT, revision TEXT,
                 architecture TEXT, prediction TEXT, reason TEXT, baseline TEXT,
-                latency REAL, truth TEXT)""")
+                latency REAL, truth TEXT, trial_id TEXT NOT NULL DEFAULT '')""")
+            cols = {row[1] for row in db.execute("PRAGMA table_info(shadow_observations)")}
+            if "trial_id" not in cols:
+                db.execute("ALTER TABLE shadow_observations ADD COLUMN trial_id TEXT NOT NULL DEFAULT ''")
             db.execute("""CREATE TABLE IF NOT EXISTS shadow_reviews(
                 event TEXT PRIMARY KEY, reviewed_at REAL NOT NULL)""")
             yield db

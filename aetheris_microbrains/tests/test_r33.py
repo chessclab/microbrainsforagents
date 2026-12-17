@@ -121,3 +121,52 @@ def test_cli(monkeypatch):
     monkeypatch.setattr(r34, "benchmark", lambda: "strategies")
     assert fleet_cli.run(parser.parse_args("lab observer --rows 3".split())) == (3, 33)
     assert fleet_cli.run(parser.parse_args(["lab", "strategies"])) == "strategies"
+
+
+def test_observe_rejects_cross_trial_race_and_isolates_field_review(trial, tmp_path, monkeypatch):
+    first_status, _ = trial
+    first_tid = first_status["trial"]["id"]
+    orig_infer = r30.infer
+    restarted = []
+
+    def racing_infer(model, text):
+        res = orig_infer(model, text)
+        if not restarted:
+            restarted.append(True)
+            shadow.stop(tmp_path)
+            shadow.start(tmp_path)
+        return res
+
+    monkeypatch.setattr(r30, "infer", racing_infer)
+    counts = Counter()
+    shadow.observe(
+        dict(cwd=str(tmp_path), session_id="s1", tool_use_id="race-1", stderr="timeout"),
+        failure=True,
+        counts=counts,
+    )
+    assert counts == {"trial_changed": 1}
+
+    second_status = shadow.status(tmp_path)
+    assert second_status["trial"]["id"] != first_tid
+    assert shadow.field_review(tmp_path)["observations"] == 0
+
+    # Even if an old-trial row has a timestamp inside the new trial window, field_review excludes it
+    with experience.database(tmp_path) as db:
+        db.execute(
+            """INSERT INTO shadow_observations
+               (event,ts,session,revision,architecture,prediction,reason,baseline,latency,trial_id)
+               VALUES(?,?,?,?,?,?,?,?,?,?)""",
+            (
+                "stale-row",
+                second_status["trial"]["start"] + 1.0,
+                "s1",
+                second_status["revision"],
+                second_status["architecture"],
+                "timeout",
+                "TEST",
+                "timeout",
+                1.0,
+                first_tid,
+            ),
+        )
+    assert shadow.field_review(tmp_path)["observations"] == 0

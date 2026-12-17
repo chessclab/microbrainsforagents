@@ -36,8 +36,24 @@ def baseline_reference():
     )
 
 
+def trial_identity(revision, trial):
+    """Return the immutable identifier for one started shadow trial."""
+    if not isinstance(trial, dict):
+        return ""
+    tid = trial.get("id")
+    if isinstance(tid, str) and tid:
+        return tid
+    meta = {k: v for k, v in trial.items() if k != "digest"}
+    return r30.digest([revision, meta])
+
+
 def make_trial(revision, opened):
-    trial = dict(start=opened, end=opened + r31_stats.WINDOW, reference=baseline_reference())
+    trial = dict(
+        id=uuid.uuid4().hex,
+        start=opened,
+        end=opened + r31_stats.WINDOW,
+        reference=baseline_reference(),
+    )
     trial["digest"] = r30.digest([revision, trial])
     return trial
 
@@ -166,8 +182,10 @@ def _observe(payload, *, failure=False):
         baseline = BASELINE.get(OutcomeClassifier.classify({"stderr": text})["category"])
         failure_reason = "snapshot_error"
         start_ns = time.perf_counter_ns()
+        st_before = path.stat()
         model, trial = load_snapshot(path)
         revision = model["revision"]
+        tid = trial_identity(revision, trial)
         if not matches_trial(trial):
             return "obsolete"
         failure_reason = "inference_error"
@@ -180,10 +198,19 @@ def _observe(payload, *, failure=False):
         with experience.database(workspace, timeout=0.05) as db:
             if not path.is_file():
                 return "stopped"
+            st_now = path.stat()
+            if (st_now.st_ino, st_now.st_mtime_ns, st_now.st_size) != (
+                st_before.st_ino,
+                st_before.st_mtime_ns,
+                st_before.st_size,
+            ):
+                cur_model, cur_trial = load_snapshot(path)
+                if trial_identity(cur_model["revision"], cur_trial) != tid or not matches_trial(cur_trial):
+                    return "trial_changed"
             inserted = db.execute(
                 """INSERT OR IGNORE INTO shadow_observations
-              (event,ts,session,revision,architecture,prediction,reason,baseline,latency)
-              VALUES(?,?,?,?,?,?,?,?,?)""",
+              (event,ts,session,revision,architecture,prediction,reason,baseline,latency,trial_id)
+              VALUES(?,?,?,?,?,?,?,?,?,?)""",
                 (
                     event,
                     time.time(),
@@ -194,6 +221,7 @@ def _observe(payload, *, failure=False):
                     prediction["reason"],
                     baseline,
                     elapsed,
+                    tid,
                 ),
             ).rowcount
         return "inserted" if inserted else "duplicate"
@@ -294,14 +322,15 @@ def field_review(workspace, active=None):
             insufficient_for_promotion=True,
             failed_checks=["no_matching_trial"],
         )
+    tid = trial_identity(active["revision"], trial)
     now = time.time()
     end = min(now, trial["end"])
     with experience.database(workspace) as db:
         records = db.execute(
             """SELECT session,prediction,baseline,truth,reviewed_at
             FROM shadow_observations LEFT JOIN shadow_reviews USING(event)
-            WHERE revision=? AND ts>=? AND ts<? ORDER BY event""",
-            (active["revision"], trial["start"], end),
+            WHERE revision=? AND trial_id=? AND ts>=? AND ts<? ORDER BY event""",
+            (active["revision"], tid, trial["start"], end),
         ).fetchall()
 
     def labelled(row):
