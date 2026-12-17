@@ -1,5 +1,6 @@
 """Opt-in post-failure measurement. No prompts, outputs or user paths in observations."""
 
+import inspect
 import json
 import os
 import time
@@ -12,6 +13,7 @@ from .core.runtime_paths import get_state_dir
 
 DOMAIN = "error_diagnosis"
 NAME = r30.DOMAINS[DOMAIN]
+SHADOW_PROTOCOL_VERSION = "r31_shadow_protocol_v1"
 BASELINE = dict(
     syntax="syntax_error",
     timeout="timeout",
@@ -19,6 +21,19 @@ BASELINE = dict(
     not_found="missing_file",
     test_failure="assertion",
 )
+
+
+def baseline_reference():
+    """Bind trial window reference to baseline table, OutcomeClassifier implementation, and inference/protocol versions."""
+    from .core.lifecycle_engine import OutcomeClassifier
+
+    try:
+        classifier_sig = inspect.getsource(OutcomeClassifier)
+    except (OSError, TypeError):
+        classifier_sig = repr(sorted(getattr(OutcomeClassifier, "__dict__", {}).keys()))
+    return r30.digest(
+        [BASELINE, classifier_sig, r30.VERSION, r31_stats.WINDOW, SHADOW_PROTOCOL_VERSION]
+    )
 
 
 def marker(workspace):
@@ -62,12 +77,12 @@ def start(workspace):
         if (
             trial
             and previous["revision"] == model["revision"]
-            and trial["reference"] == r30.digest(BASELINE)
+            and trial["reference"] == baseline_reference()
         ):
             return status(workspace)
     opened = time.time()
     model["trial"] = dict(
-        start=opened, end=opened + r31_stats.WINDOW, reference=r30.digest(BASELINE)
+        start=opened, end=opened + r31_stats.WINDOW, reference=baseline_reference()
     )
     model["trial"]["digest"] = r30.digest([model["revision"], model["trial"]])
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -141,7 +156,7 @@ def observe(payload, *, failure=False):
         start_ns = time.perf_counter_ns()
         model, trial = load_snapshot(path)
         revision = model["revision"]
-        if trial and trial["reference"] != r30.digest(BASELINE):
+        if trial and trial["reference"] != baseline_reference():
             return
         prediction = r30.infer(model, text)
         elapsed = (time.perf_counter_ns() - start_ns) / 1e6
@@ -254,7 +269,7 @@ def report(workspace, since="30d", pending=False):
 def field_review(workspace, active=None):
     active = active or status(workspace)
     trial = active.get("trial")
-    if not trial or not active["enabled"] or trial["reference"] != r30.digest(BASELINE):
+    if not trial or not active["enabled"] or trial["reference"] != baseline_reference():
         return dict(
             status="UNVERIFIED",
             insufficient_for_promotion=True,

@@ -21,7 +21,7 @@ from __future__ import annotations
 import math
 import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, Optional, Sequence
+from typing import Any, Dict, Mapping, Optional, Sequence
 
 
 @dataclass
@@ -68,8 +68,12 @@ class HardenedRoboticsStack:
         prev_action: Optional[Sequence[float]] = None,
         joint_velocities: Optional[Sequence[float]] = None,
         safety_score: Optional[float] = None,
+        plan_step: Optional[Mapping[str, Any]] = None,
+        state_observed_at_s: Optional[float] = None,
+        now_s: Optional[float] = None,
+        pipeline_kwargs: Optional[Mapping[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """Run unified VLA chunk verification, optional conformal/power/RTA safety stages, and MCAP telemetry."""
+        """Run unified VLA chunk verification, whole-body pipeline, optional conformal/power/RTA stages, and MCAP telemetry."""
         self._step_tick += 1
         chunk_res = self.vla_gate.verify_action_chunk(
             obs,
@@ -115,6 +119,47 @@ class HardenedRoboticsStack:
             if rta_out.mode in {"recovery", "hold"}:
                 allowed = False
 
+        pipeline_res: Optional[Dict[str, Any]] = None
+        if self.pipeline is not None and hasattr(self.pipeline, "step"):
+            step_now = time.monotonic() if now_s is None else float(now_s)
+            obs_ts = step_now if state_observed_at_s is None else float(state_observed_at_s)
+            if plan_step is not None:
+                eff_plan_step: Dict[str, Any] = dict(plan_step)
+            else:
+                eff_plan_step = {"action": "vla_chunk_step", "u": list(act), "obs": [float(v) for v in obs]}
+                morph = str(getattr(self.pipeline, "morphology", "")).lower()
+                if ":" in morph:
+                    from .unitree_safety_bridge import UNITREE_ROBOT_SPECS
+
+                    spec_key = morph.split(":", 1)[1]
+                    spec = UNITREE_ROBOT_SPECS.get(spec_key)
+                    if spec is not None:
+                        eff_plan_step.update({
+                            "q": list(spec.nominal_stand_q),
+                            "dq": (
+                                [float(v) for v in joint_velocities]
+                                if joint_velocities is not None and len(joint_velocities) == spec.n_dof
+                                else [0.0] * spec.n_dof
+                            ),
+                            "tau": (
+                                [float(v) for v in act]
+                                if len(act) == spec.n_dof
+                                else [0.0] * spec.n_dof
+                            ),
+                            "tilt_rad": 0.0,
+                        })
+            raw_pipe_res = self.pipeline.step(
+                eff_plan_step,
+                state_observed_at_s=obs_ts,
+                now_s=step_now,
+                **dict(pipeline_kwargs or {}),
+            )
+            if isinstance(raw_pipe_res, Mapping):
+                pipeline_res = dict(raw_pipe_res)
+                if not bool(pipeline_res.get("admitted", True)):
+                    allowed = False
+                    act = [0.0 for _ in act]
+
         frame_hash: Optional[str] = None
         if self.flight_recorder is not None:
             rec_frame = self.flight_recorder.record(
@@ -134,6 +179,7 @@ class HardenedRoboticsStack:
             "allowed": allowed,
             "action": act,
             "chunk_result": chunk_res,
+            "pipeline_result": pipeline_res,
             "conformal_mode": conformal_mode,
             "rta_mode": rta_mode,
             "power_limited": power_limited,

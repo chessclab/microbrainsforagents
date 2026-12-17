@@ -62,10 +62,22 @@ class ContractBook:
         return contract
 
     def _provided(self, selected: Iterable[Contract]) -> Set[str]:
-        provided = set(self.environment)
-        for contract in selected:
-            provided |= set(contract.guarantees)
-        return provided
+        """Compute grounded guarantees via inductive fixpoint from environment assumptions."""
+        available = set(self.environment)
+        remaining = list(selected)
+        while remaining:
+            next_remaining: List[Contract] = []
+            progressed = False
+            for contract in remaining:
+                if set(contract.assumptions) <= available:
+                    available |= set(contract.guarantees)
+                    progressed = True
+                else:
+                    next_remaining.append(contract)
+            if not progressed:
+                break
+            remaining = next_remaining
+        return available
 
     def missing_assumptions(self, names: Optional[Iterable[str]] = None) -> Dict[str, List[str]]:
         """Map component name -> undischarged assumptions (empty when composed)."""

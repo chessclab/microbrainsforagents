@@ -147,3 +147,27 @@ def test_rollback_rehearsal():
         (2, "B"),
         (3, "A"),
     ]
+
+
+def test_shadow_baseline_reference_binds_outcome_classifier(tmp_path, monkeypatch):
+    import inspect
+
+    monkeypatch.setenv("AETHERIS_STATE_DIR", str(tmp_path / "state"))
+    ref_before = shadow.baseline_reference()
+    shadow.start(tmp_path)
+    assert shadow.status(tmp_path)["trial"]["reference"] == ref_before
+
+    orig_getsource = inspect.getsource
+
+    def _modified_source(obj):
+        src = orig_getsource(obj)
+        if getattr(obj, "__name__", "") == "OutcomeClassifier":
+            return src + "\n# modified classifier logic"
+        return src
+
+    monkeypatch.setattr(inspect, "getsource", _modified_source)
+    ref_after = shadow.baseline_reference()
+    assert ref_after != ref_before
+    review = shadow.field_review(tmp_path)
+    assert review["status"] == "UNVERIFIED"
+    assert review["failed_checks"] == ["no_matching_trial"]

@@ -262,3 +262,65 @@ def test_factory_all_transports_assemble_cleanly():
     ros2_stack = build_hardened_stack(transport="ros2", enable_reachability=False)
     assert ros2_stack.transport_adapter["protocol"] == "ros2"
     assert callable(ros2_stack.transport_adapter["evaluator"])
+
+
+def test_hardened_stack_step_invokes_pipeline_and_enforces_denial():
+    from aetheris_microbrains.core.robotics_runtime_factory import build_hardened_stack
+
+    stack = build_hardened_stack("go2", enable_reachability=False)
+    calls = []
+    orig_step = stack.pipeline.step
+
+    def _spy_step(plan_step, **kwargs):
+        res = orig_step(plan_step, **kwargs)
+        calls.append(res)
+        return res
+
+    stack.pipeline.step = _spy_step
+    chunk = [[0.1] * 12 for _ in range(2)]
+    ok_res = stack.step([0.0, 0.0, 0.3], chunk)
+    assert len(calls) == 1
+    assert ok_res["allowed"] is True
+    assert ok_res["pipeline_result"] is not None
+    assert ok_res["pipeline_result"]["admitted"] is True
+
+    # Stale observation causes WholeBodySafetyPipeline to reject and stack must deny + zero action
+    stale_res = stack.step([0.0, 0.0, 0.3], chunk, state_observed_at_s=0.0, now_s=10.0)
+    assert len(calls) == 2
+    assert stale_res["allowed"] is False
+    assert stale_res["pipeline_result"]["admitted"] is False
+    assert all(v == 0.0 for v in stale_res["action"])
+
+
+def test_contract_book_rejects_cyclic_and_self_loop_guarantees():
+    from aetheris_microbrains.core.component_contract import (
+        Contract,
+        ContractBook,
+        ContractCompositionError,
+    )
+
+    # Ungrounded cycle A(y->x) and B(x->y) with empty environment must fail
+    cyclic = ContractBook(environment=set())
+    cyclic.register(Contract("a", assumptions=frozenset({"y"}), guarantees=frozenset({"x"})))
+    cyclic.register(Contract("b", assumptions=frozenset({"x"}), guarantees=frozenset({"y"})))
+    ok, missing = cyclic.check()
+    assert ok is False
+    assert missing == {"a": ["y"], "b": ["x"]}
+    with pytest.raises(ContractCompositionError):
+        cyclic.require_composed()
+
+    # 3-node ungrounded cycle P(w->u), Q(u->v), R(v->w) must also fail
+    tri = ContractBook(environment=set())
+    tri.register(Contract("p", assumptions=frozenset({"w"}), guarantees=frozenset({"u"})))
+    tri.register(Contract("q", assumptions=frozenset({"u"}), guarantees=frozenset({"v"})))
+    tri.register(Contract("r", assumptions=frozenset({"v"}), guarantees=frozenset({"w"})))
+    assert tri.check() == (False, {"p": ["w"], "q": ["u"], "r": ["v"]})
+    # Single-contract self-loop is rejected at Contract construction
+    with pytest.raises(ValueError, match="assume what it guarantees"):
+        Contract("c", assumptions=frozenset({"z"}), guarantees=frozenset({"z"}))
+
+    # Acyclic chain grounded in environment passes
+    grounded = ContractBook(environment={"init"})
+    grounded.register(Contract("a", assumptions=frozenset({"init"}), guarantees=frozenset({"mid"})))
+    grounded.register(Contract("b", assumptions=frozenset({"mid"}), guarantees=frozenset({"done"})))
+    assert grounded.check() == (True, {})
