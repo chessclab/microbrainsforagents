@@ -70,7 +70,7 @@ def _check_shell_cmd(cmd: str, policy: Any = None) -> bool:
     from .layered_decision_engine import analyze_shell_command
 
     res = analyze_shell_command(cmd, policy=policy)
-    return bool(res.get("is_safe", True))
+    return bool(res.get("is_safe", False))
 
 
 def _check_package_json(text: str, policy: Any = None) -> List[str]:
@@ -78,7 +78,7 @@ def _check_package_json(text: str, policy: Any = None) -> List[str]:
     try:
         data = json.loads(text)
     except Exception:
-        return []
+        return ["deferred_exec_package_json_malformed"]
     if not isinstance(data, dict):
         return []
     scripts = data.get("scripts")
@@ -102,7 +102,7 @@ def _check_vscode_tasks(text: str, policy: Any = None) -> List[str]:
     try:
         data = json.loads(text)
     except Exception:
-        return []
+        return ["deferred_exec_ide_tasks_malformed"]
     if not isinstance(data, dict):
         return []
     tasks = data.get("tasks") if isinstance(data.get("tasks"), list) else [data]
@@ -134,7 +134,7 @@ def _check_devcontainer(text: str, policy: Any = None) -> List[str]:
     try:
         data = json.loads(text)
     except Exception:
-        return []
+        return ["deferred_exec_devcontainer_malformed"]
     if not isinstance(data, dict):
         return []
     for key in ("initializeCommand", "onCreateCommand", "updateContentCommand", "postCreateCommand", "postStartCommand"):

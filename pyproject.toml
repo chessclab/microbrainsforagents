@@ -39,7 +39,6 @@ recall = ["pydantic>=2.6"]
 world = ["numpy>=1.24", "pydantic>=2.6"]
 blackbox = ["pydantic>=2.6"]
 trajectory = ["pyarrow>=14"]
-gate = []
 opencl = [
     "pyopencl>=2022.1",
 ]

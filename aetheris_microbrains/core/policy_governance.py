@@ -517,16 +517,50 @@ class PendingRuleQueue:
 
     def __init__(self, path: Optional[Path | str] = None) -> None:
         self.path = Path(path) if path is not None else (get_state_dir() / "pending_rules.json")
+        self.corruption_marker_path = Path(f"{self.path}.corrupt_marker.json")
+        self.last_load_corrupt = False
+        self.corrupt_load_count = 0
+
+    def _record_corrupt_unlocked(self, reason: str) -> None:
+        self.last_load_corrupt = True
+        self.corrupt_load_count += 1
+        _LOG.warning("Corrupt pending rules queue at %s (%s)", self.path, reason)
+        try:
+            corrupt_backup = Path(f"{self.path}.corrupt")
+            if self.path.is_file() and not corrupt_backup.exists():
+                corrupt_backup.write_bytes(self.path.read_bytes())
+        except OSError:
+            pass
+        try:
+            prev_count = 0
+            if self.corruption_marker_path.is_file():
+                existing = json.loads(self.corruption_marker_path.read_text(encoding="utf-8"))
+                if isinstance(existing, dict) and isinstance(existing.get("corrupt_count"), int):
+                    prev_count = existing["corrupt_count"]
+            _atomic_write_json(
+                self.corruption_marker_path,
+                {
+                    "corrupt_count": prev_count + 1,
+                    "detected_at": round(time.time(), 6),
+                    "reason": reason,
+                    "source_path": str(self.path),
+                },
+            )
+        except Exception as exc:
+            _LOG.warning("Failed to persist pending-rules corruption marker: %s", exc)
 
     def _load_unlocked(self) -> List[Dict[str, Any]]:
+        self.last_load_corrupt = False
         if not self.path.is_file():
             return []
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
-        except Exception:
+        except Exception as exc:
+            self._record_corrupt_unlocked(f"invalid_json:{type(exc).__name__}")
             return []
         if isinstance(raw, dict) and isinstance(raw.get("pending"), list):
             return [dict(x) for x in raw["pending"] if isinstance(x, dict)]
+        self._record_corrupt_unlocked("invalid_schema")
         return []
 
     def _save_unlocked(self, items: List[Dict[str, Any]]) -> None:

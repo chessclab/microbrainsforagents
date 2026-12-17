@@ -37,6 +37,7 @@ class CounterfactualResult:
     suggested_guard: Optional[str] = None
     neural_prediction: Optional[str] = None
     confidence: float = 0.0
+    scm_evaluated: bool = True
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -49,6 +50,7 @@ class CounterfactualResult:
             "suggested_guard": self.suggested_guard,
             "neural_prediction": self.neural_prediction,
             "confidence": round(self.confidence, 3),
+            "scm_evaluated": self.scm_evaluated,
         }
 
 
@@ -121,6 +123,7 @@ def simulate_counterfactual(
     recent_tools = recent_tools or []
 
     # Delegate lookahead simulation to the grounded Structural Causal World Model
+    scm_evaluated = True
     try:
         from .causal_world_model import get_causal_world_model
 
@@ -138,7 +141,8 @@ def simulate_counterfactual(
         if scm_res.predicted_outcomes.get("ancestral_core_impact"):
             requires_sandbox = True
     except Exception as exc:
-        log.debug("SCM evaluation fallback: %s", exc)
+        scm_evaluated = False
+        log.warning("SCM evaluation degraded; continuing without world model: %s", exc)
 
     # 1. Precondition Cascade: Read-Before-Write check
     precond_ok = True
@@ -253,4 +257,5 @@ def simulate_counterfactual(
         suggested_guard=suggested_guard,
         neural_prediction=neural_pred,
         confidence=confidence,
+        scm_evaluated=scm_evaluated,
     )

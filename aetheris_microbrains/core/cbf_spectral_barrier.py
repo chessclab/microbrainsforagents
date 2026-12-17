@@ -33,6 +33,7 @@ class CBFSpectralBarrierEngine:
         self.kappa = float(kappa)  # Maximum Frobenius preference divergence
         self.total_projections = 0
         self.violations_prevented = 0
+        self.svd_failures = 0
 
     @classmethod
     def get_instance(cls) -> "CBFSpectralBarrierEngine":
@@ -99,7 +100,9 @@ class CBFSpectralBarrierEngine:
         try:
             U, S, Vt = np.linalg.svd(W, full_matrices=False)
             sigma_max = float(S[0]) if len(S) > 0 else 0.0
-        except np.linalg.LinAlgError:
+        except np.linalg.LinAlgError as exc:
+            self.svd_failures += 1
+            log.warning("CBF initial spectral SVD failed; skipping barrier projection: %s", exc)
             return dW, False
 
         c_w = sigma_max - limit
@@ -130,8 +133,9 @@ class CBFSpectralBarrierEngine:
                 W_next_safe = np.matmul(U_next * S_clipped, Vt_next).astype(W.dtype, copy=False)
                 projected_dW = (W_next_safe - W).astype(dW.dtype, copy=False)
                 was_projected = True
-        except np.linalg.LinAlgError:
-            pass
+        except np.linalg.LinAlgError as exc:
+            self.svd_failures += 1
+            log.warning("CBF spectral SVD failed; skipping nonlinear ball clip: %s", exc)
 
         if was_projected:
             self.total_projections += 1
@@ -161,8 +165,9 @@ class CBFSpectralBarrierEngine:
                 projected = np.matmul(U * s_clipped, Vt)
                 self.violations_prevented += 1
                 return projected
-        except np.linalg.LinAlgError:
-            pass
+        except np.linalg.LinAlgError as exc:
+            self.svd_failures += 1
+            log.warning("CBF static spectral projection SVD failed: %s", exc)
 
         return W.copy()
 

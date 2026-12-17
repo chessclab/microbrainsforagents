@@ -385,9 +385,9 @@ def _check_imported_project_modules(
                     module_findings = [
                         f for f in module_findings if f not in _BENIGN_PEP562_LAZY_FINDINGS
                     ]
+                _PROJECT_MODULE_CACHE[key] = (sig, module_findings)
             except Exception:
-                module_findings = []
-            _PROJECT_MODULE_CACHE[key] = (sig, module_findings)
+                module_findings = ["analyzer_error"]
         if module_findings and str(mod) not in flagged:
             flagged.append(str(mod))
     return flagged

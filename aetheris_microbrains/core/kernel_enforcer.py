@@ -103,7 +103,7 @@ def _extract_caveat_fields(
         raw_domains = compiled.get("allowed_domains")
         allow_net = not bool(compiled.get("deny_net", False))
         return {
-            "allow_shell": bool(compiled.get("allow_shell", True)),
+            "allow_shell": bool(compiled.get("allow_shell", False)),
             "allow_net": allow_net,
             "allowed_domains": list(raw_domains) if raw_domains is not None else [],
             "has_domain_allowlist": raw_domains is not None,
@@ -119,7 +119,7 @@ def _extract_caveat_fields(
             return getattr(caveat, key, default)
 
     raw_shell = getter("allow_shell", None)
-    allow_shell = True if raw_shell is None else bool(raw_shell)
+    allow_shell = False if raw_shell is None else bool(raw_shell)
 
     raw_domains = getter("allowed_domains", None)
     has_domain_allowlist = raw_domains is not None
@@ -128,10 +128,10 @@ def _extract_caveat_fields(
     raw_net = getter("allow_net", None)
     if raw_net is not None:
         allow_net = bool(raw_net)
-    elif has_domain_allowlist and len(allowed_domains) == 0:
-        allow_net = False
-    else:
+    elif has_domain_allowlist and len(allowed_domains) > 0:
         allow_net = True
+    else:
+        allow_net = False
 
     read_globs = _coerce_str_list(getter("read_globs", None))
     write_globs = _coerce_str_list(getter("write_globs", None))

@@ -1677,10 +1677,10 @@ def test_fable_42_audit_remediation_fixes(tmp_path, monkeypatch, shipped_brain_m
         assert val_resp.success is True
 
     # 5. Honest tree-sitter detection (bare module without grammar stays False / regex_heuristic or multilang_structural)
-    from aetheris_microbrains.core import layered_decision_engine as _lde
+    from aetheris_microbrains.core import lde_code_analyzer as _lca
     from aetheris_microbrains.core.ast_cache import get_default_ast_cache
 
-    monkeypatch.setattr(_lde, "_TREE_SITTER_LANG_CACHE", {})
+    monkeypatch.setattr(_lca, "_TREE_SITTER_LANG_CACHE", {})
     get_default_ast_cache().clear()
     dummy_ts = types.ModuleType("tree_sitter")
     monkeypatch.setitem(sys.modules, "tree_sitter", dummy_ts)
@@ -2278,6 +2278,107 @@ def test_fable_45_all_waves_security_mcp_taint_cleanup_and_sota_routing(tmp_path
     spec09.loader.exec_module(mod09)
     bench_res = mod09.run_bfcl_mcp_benchmark()
     assert bench_res["overall_pass"] is True
+
+
+def test_audit_e4a566d_remediations(tmp_path, monkeypatch, caplog):
+    import json
+    import logging
+    import numpy as np
+    from aetheris_microbrains.core import (
+        cbf_spectral_barrier,
+        counterfactual_reasoner,
+        deferred_exec_guard,
+        kernel_enforcer,
+        layered_decision_engine as _lde,
+        policy_governance,
+    )
+
+    # 1. Analyzer crash in _check_imported_project_modules flags module fail-visible & skips caching
+    mod_file = tmp_path / "helper_mod.py"
+    mod_file.write_text("def ok():\n    return 1\n", encoding="utf-8")
+    _lde._PROJECT_MODULE_CACHE.pop(str(mod_file), None)
+    monkeypatch.setattr(
+        _lde,
+        "analyze_code_diff",
+        lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("parser crash")),
+    )
+    flagged = _lde._check_imported_project_modules(
+        ["helper_mod"], str(tmp_path / "main.py"), project_dir=tmp_path
+    )
+    assert flagged == ["helper_mod"]
+    assert str(mod_file) not in _lde._PROJECT_MODULE_CACHE
+
+    # 2. deferred_exec_guard: missing is_safe defaults False; malformed manifests emit findings
+    monkeypatch.setattr(_lde, "analyze_shell_command", lambda *_a, **_kw: {})
+    assert deferred_exec_guard._check_shell_cmd("echo hi") is False
+    assert "deferred_exec_package_json_malformed" in deferred_exec_guard._check_package_json("{bad")
+    assert "deferred_exec_ide_tasks_malformed" in deferred_exec_guard._check_vscode_tasks("{bad")
+    assert "deferred_exec_devcontainer_malformed" in deferred_exec_guard._check_devcontainer("{bad")
+
+    # 3. kernel_enforcer: unspecified caveats default-deny shell & net
+    pol = kernel_enforcer.compile_capability_to_kernel_policy({})
+    assert pol["ebpf_lsm_manifest"]["allow_shell"] is False
+    assert pol["ebpf_lsm_manifest"]["deny_net"] is True
+    assert pol["seccomp_bpf"]["profile"] == "strict"
+    assert "--deny-net" in pol["aetheris_gate_flags"]
+    assert kernel_enforcer._extract_caveat_fields({"allowed_domains": ["api.example.com"]})["allow_net"] is True
+
+    # 4. PendingRuleQueue: corrupt file records marker, count, and backup before overwrite
+    pend_path = tmp_path / "pending_rules.json"
+    pend_path.write_text("{corrupt json", encoding="utf-8")
+    q = policy_governance.PendingRuleQueue(path=pend_path)
+    with caplog.at_level(logging.WARNING):
+        assert q.list_pending() == []
+    assert q.last_load_corrupt is True
+    assert q.corrupt_load_count == 1
+    assert q.corruption_marker_path.is_file()
+    marker = json.loads(q.corruption_marker_path.read_text(encoding="utf-8"))
+    assert marker["corrupt_count"] == 1
+    assert Path(f"{pend_path}.corrupt").read_text(encoding="utf-8") == "{corrupt json"
+    assert q.stage([{"id": "r-1", "verified": True}]) == 1
+    assert len(q.list_pending()) == 1
+    assert q.last_load_corrupt is False
+
+    # 5. CBFSpectralBarrierEngine: LinAlgError logs warning & increments svd_failures
+    engine = cbf_spectral_barrier.CBFSpectralBarrierEngine(spectral_limit=1.0)
+    real_svd = np.linalg.svd
+    monkeypatch.setattr(
+        np.linalg,
+        "svd",
+        lambda *_a, **_kw: (_ for _ in ()).throw(np.linalg.LinAlgError("svd fail")),
+    )
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        engine.enforce_safe_update(np.eye(2), np.ones((2, 2)) * 2.0)
+    assert engine.svd_failures == 1
+    assert any("spectral SVD failed" in rec.message for rec in caplog.records)
+    calls = {"n": 0}
+
+    def _fail_second_svd(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise np.linalg.LinAlgError("clip svd fail")
+        return real_svd(*args, **kwargs)
+
+    monkeypatch.setattr(np.linalg, "svd", _fail_second_svd)
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        engine.enforce_safe_update(np.eye(2), np.ones((2, 2)) * 2.0)
+    assert engine.svd_failures == 2
+    assert any("CBF spectral SVD failed" in rec.message for rec in caplog.records)
+
+    # 6. CounterfactualReasoner: SCM failure logs warning & surfaces scm_evaluated=False
+    monkeypatch.setattr(
+        "aetheris_microbrains.core.causal_world_model.get_causal_world_model",
+        lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("scm broken")),
+    )
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        cf_res = counterfactual_reasoner.simulate_counterfactual(tmp_path, "repo_read", "README.md")
+    assert cf_res.scm_evaluated is False
+    assert cf_res.to_dict()["scm_evaluated"] is False
+    assert any("SCM evaluation degraded" in rec.message for rec in caplog.records)
+
 
 
 
