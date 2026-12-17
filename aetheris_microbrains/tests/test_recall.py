@@ -129,10 +129,19 @@ def test_source_rejections(tmp_path, damage):
     if damage == "identity":
         (root / "manifest.json").write_text('{"run_id":"wrong"}')
     elif damage == "post":
-        from aetheris_microbrains.blackbox.recorder import Recorder
+        from aetheris_microbrains.blackbox.events import Actor, Event, EventKind
+        from aetheris_microbrains.blackbox.log import EventLog
 
-        with Recorder.open(root) as rec:
-            rec.note("late")
+        log = EventLog(path)
+        log.append(
+            Event(
+                seq=0,
+                run_id=log.run_id,
+                kind=EventKind.NOTE,
+                actor=Actor.AGENT,
+                payload={"message": "unexpected late note"},
+            )
+        )
     else:
         changes = dict(
             duplicate=lines + [lines[-1]], missing=lines[:-1], malformed=lines + [b"{"]
@@ -253,6 +262,9 @@ def test_subject_support_and_procedure(tmp_path, match):
     assert store.index(tmp_path, "run")["indexed"] == 2
     (hit,) = store.search(tmp_path, "build")["hits"]
     assert bool(hit["supported_fix"]) is match
+    if match:
+        assert hit["supported_fix"][0]["evidence_level"] == "local_test"
+        assert hit["supported_fix"][0]["split"] is None
     assert hit["status"] == "verified"
     (skill,) = store.search(tmp_path, "check_tests")["hits"]
     assert skill["kind"] == "procedure_candidate" and len(skill["event_hashes"]) == 2
@@ -289,3 +301,79 @@ assert "numpy" not in sys.modules
     ]
     assert [p.wait(timeout=60) for p in children] == [0, 0]
     assert len(store.search(tmp_path, "lock")["hits"]) == 1
+
+
+def test_resumed_runs_stale_crowding_and_split_fix_levels(tmp_path):
+    pytest.importorskip("pydantic", minversion="2.6")
+    from aetheris_microbrains.blackbox.events import Actor, EventKind
+    from aetheris_microbrains.blackbox.recorder import Recorder
+
+    # 1. Properly closed resumed run indexes cleanly; unclosed resumed run is rejected
+    make(tmp_path, name="resumed", summary="first lock failure")
+    resumed_dir = tmp_path / "resumed"
+    with Recorder.open(resumed_dir) as rec:
+        rec.record(
+            EventKind.FAILURE,
+            dict(summary="second lock failure", taxonomy="fixture"),
+            refs=[rec.blob(b"evidence-2")],
+        )
+    resumed_stats = store.index(tmp_path, "resumed")
+    assert resumed_stats["verified"] == 1 and resumed_stats["indexed"] == 2
+    assert len(store.search(tmp_path, "lock")["hits"]) == 2
+
+    open_rec = Recorder.open(resumed_dir)
+    open_rec.record(EventKind.FAILURE, dict(summary="unclosed segment", taxonomy="fixture"))
+    open_rec.index.close()
+    assert store.index(tmp_path, "resumed")["verified"] == 0
+
+    # 2. 128 stale projections with identical signature must not hide 1 valid projection
+    stale_ws = tmp_path / "stale_ws"
+    stale_ws.mkdir()
+    for idx in range(128):
+        name = f"stale_{idx:03d}"
+        make(stale_ws, name=name, summary="shared lock failure")
+        assert store.index(stale_ws, name)["indexed"] == 1
+        shutil.rmtree(stale_ws / name)
+    make(stale_ws, name="valid_run", summary="shared lock failure")
+    assert store.index(stale_ws, "valid_run")["indexed"] == 1
+    found = store.search(stale_ws, "lock")
+    assert len(found["hits"]) == 1
+    assert found["hits"][0]["run_id"]
+    assert found["invalid"] == 128
+
+    # 3. supported_fix distinguishes dataset_split (with matching split digest) from local_test
+    split_ws = tmp_path / "split_ws"
+    split_ws.mkdir()
+    split_hex = "d" * 64
+    cand_hex = "b" * 64
+    rev_hex = "a" * 64
+    with Recorder.open(split_ws / "run") as rec:
+        ev = rec.record(
+            EventKind.FAILURE,
+            dict(
+                summary="split build failure",
+                candidate=cand_hex,
+                revision=rev_hex,
+                split=split_hex,
+            ),
+        )
+        rec.record(
+            EventKind.EVAL_RESULT,
+            dict(
+                suite="evolution",
+                verdict="IMPROVED",
+                passed=True,
+                fix_outcome="succeeded",
+                failure_event_hash=ev.hash,
+                revision=rev_hex,
+                subject=cand_hex,
+                split=split_hex,
+            ),
+            actor=Actor.JUDGE,
+            refs=[rec.blob(b"split report")],
+        )
+    assert store.index(split_ws, "run")["indexed"] == 1
+    (split_hit,) = store.search(split_ws, "build")["hits"]
+    assert len(split_hit["supported_fix"]) == 1
+    assert split_hit["supported_fix"][0]["evidence_level"] == "dataset_split"
+    assert split_hit["supported_fix"][0]["split"] == split_hex

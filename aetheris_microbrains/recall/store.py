@@ -187,8 +187,9 @@ def search(workspace_path, query, *, tokens=400, limit=5, approved=False, scope=
             "signature" if exact else ("fts" if ranking.has_fts(db) else "substring")
         )
 
-        def visible(data):
-            item = reviewed(json.loads(data), history, now)
+        def visible(item_id, source, data):
+            raw = json.loads(data)
+            item = reviewed(raw, history, now)
             if (
                 item["expired"]
                 or item["status"] in ("revoked", "superseded")
@@ -197,13 +198,16 @@ def search(workspace_path, query, *, tokens=400, limit=5, approved=False, scope=
             ):
                 counts["hidden"] += 1
                 return 0
+            live = verified(root, identity, source, cache).get(item_id)
+            if not live or live != raw:
+                counts["invalid"] += 1
+                return 0
             return 1
 
         def candidates():
             for row in ranking.ranked(db, query, backend, visible=visible):
                 item = resolve(row, root, identity, cache, history, now)
                 if not item:
-                    counts["invalid"] += 1
                     continue
                 yield dict(item, matched_by=backend)
 

@@ -62,10 +62,13 @@ def snapshot(root):
             if not math.isfinite(e.ts) or e.event_id in ids or e.run_id != run:
                 raise ValueError("duplicate or invalid event")
             ids.add(e.event_id)
+            if e.seq and e.kind == EventKind.RUN_START:
+                if not ended or e.actor != Actor.SYSTEM:
+                    raise ValueError("repeated start")
+                ended = False
+                continue
             if ended and (e.kind != EventKind.GATE_DECISION or e.actor != Actor.JUDGE):
                 raise ValueError("unexpected post-run event")
-            if e.seq and e.kind == EventKind.RUN_START:
-                raise ValueError("repeated start")
             if e.kind == EventKind.RUN_END:
                 if e.actor != Actor.SYSTEM or e.payload.get("status") not in (
                     "completed",
@@ -163,7 +166,14 @@ def project(root, workspace, *, check_index=True):
                     and data.get("split") == split
                     and data.get("fix_outcome") == "succeeded"
                 ):
-                    support.append(dict(event=report.hash, artifacts=report.refs))
+                    support.append(
+                        dict(
+                            event=report.hash,
+                            artifacts=report.refs,
+                            evidence_level="dataset_split" if split else "local_test",
+                            split=split,
+                        )
+                    )
         entries.append(
             dict(
                 id=key,

@@ -16,7 +16,7 @@ def terms(text):
 
 
 def setup(db):
-    db.create_function("recall_visible", 1, lambda _: 1)
+    db.create_function("recall_visible", 3, lambda _id, _src, _data: 1)
     db.execute("""CREATE TABLE IF NOT EXISTS items(
       id TEXT PRIMARY KEY, source TEXT, signature TEXT, created REAL, body TEXT, data TEXT)""")
     db.execute("CREATE INDEX IF NOT EXISTS by_source ON items(source)")
@@ -55,18 +55,18 @@ def add(db, key, source, signature, created, body, data):
 
 def ranked(db, query, method="fts", *, visible=None):
     if visible is not None:
-        db.create_function("recall_visible", 1, visible)
+        db.create_function("recall_visible", 3, visible)
     query = query.strip()
     if not query or len(query) > 512:
         raise ValueError("invalid query")
     if method == "signature":
         return db.execute(
-            "SELECT * FROM items WHERE signature=? AND recall_visible(data) ORDER BY created DESC,id LIMIT ?",
+            "SELECT * FROM items WHERE signature=? AND recall_visible(id, source, data) ORDER BY created DESC,id LIMIT ?",
             (query, LIMIT),
         )
     if method == "substring":
         return db.execute(
-            "SELECT * FROM items WHERE instr(lower(body),lower(?))>0 AND recall_visible(data) ORDER BY created DESC,id LIMIT ?",
+            "SELECT * FROM items WHERE instr(lower(body),lower(?))>0 AND recall_visible(id, source, data) ORDER BY created DESC,id LIMIT ?",
             (query, LIMIT),
         )
     tokens = terms(query)
@@ -75,7 +75,7 @@ def ranked(db, query, method="fts", *, visible=None):
     match = " OR ".join('"' + t + '"' for t in tokens)
     return db.execute(
         """SELECT items.* FROM words JOIN items ON items.rowid=words.rowid
-       WHERE words MATCH ? AND bm25(words)<0 AND recall_visible(items.data) ORDER BY bm25(words),created DESC,id LIMIT ?""",
+       WHERE words MATCH ? AND bm25(words)<0 AND recall_visible(items.id, items.source, items.data) ORDER BY bm25(words),created DESC,id LIMIT ?""",
         (match, LIMIT),
     )
 
