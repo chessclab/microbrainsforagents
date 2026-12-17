@@ -239,17 +239,13 @@ def load_archived_anchors(db_path: Path | str, run_id: str | None = None) -> lis
     ]
 
 
-def _import_run_occurrences(workspace_index: Index, run_dir: Path) -> None:
+def _import_run_occurrences(workspace_index: Index, run_dir: Path, run_id: str) -> None:
     run_db = run_dir / "index.db"
     if not run_db.is_file():
         return
     try:
         with Index(run_db) as src:
-            has_table = src.connection.execute(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'failure_occurrences'"
-            ).fetchone()
-            if not has_table:
-                return
+            FailureDB(src).backfill_all_legacy_occurrences(db_tag=run_id)
             rows = src.connection.execute(
                 "SELECT signature, run_id, event_hash, ts FROM failure_occurrences"
             ).fetchall()
@@ -277,10 +273,22 @@ def sync_workspace(root: Path | str, db_path: Path | str | None = None) -> Works
     budget_imported = 0
 
     with Index(target_db) as workspace_index:
-        # Preserve already-synced failures (including from pruned/archived runs) without inflating count.
+        prior_runs = {
+            row[0] for row in workspace_index.connection.execute("SELECT run_id FROM runs").fetchall()
+        }
         prior_records = FailureDB(workspace_index).all()
+        prior_ws_occ = {
+            rec.signature: int(
+                workspace_index.connection.execute(
+                    "SELECT COUNT(*) FROM failure_occurrences WHERE signature = ?",
+                    (rec.signature,),
+                ).fetchone()[0]
+            )
+            for rec in prior_records
+        }
         _merge_failures(aggregated_failures, seen_attempts, prior_records)
         on_disk_new_sigs: set[str] = set()
+        already_synced_disk_occ: dict[str, int] = {}
 
         workspace_ledger = BudgetLedger(workspace_index)
         for info in runs:
@@ -293,23 +301,40 @@ def sync_workspace(root: Path | str, db_path: Path | str | None = None) -> Works
                 info.created_at,
             )
             _import_run_epochs(workspace_index, run_dir)
-            _import_run_occurrences(workspace_index, run_dir)
+            _import_run_occurrences(workspace_index, run_dir, info.run_id)
             run_db = run_dir / "index.db"
             if run_db.is_file():
                 try:
                     with Index(run_db) as src:
                         records = FailureDB(src).all()
+                        if info.run_id in prior_runs:
+                            for r in src.connection.execute(
+                                "SELECT signature, COUNT(*) FROM failure_occurrences GROUP BY signature"
+                            ).fetchall():
+                                already_synced_disk_occ[r[0]] = already_synced_disk_occ.get(r[0], 0) + int(r[1])
                     for rec in records:
                         if rec.signature not in aggregated_failures:
                             on_disk_new_sigs.add(rec.signature)
-                    # Merge metadata & fix attempts; occurrence-backed counts come from failure_occurrences.
                     _merge_failures(aggregated_failures, seen_attempts, records)
                 except sqlite3.Error as exc:
                     _ = exc
             budget_imported += _import_run_budget_rows(workspace_ledger, run_dir)
 
         prior_counts = {rec.signature: rec.count for rec in prior_records}
+        ws_fdb = FailureDB(workspace_index)
         for sig, rec in aggregated_failures.items():
+            # Preserve pre-migration workspace counts for archived runs already removed from disk.
+            if prior_ws_occ.get(sig, 0) == 0 and prior_counts.get(sig, 0) > already_synced_disk_occ.get(sig, 0):
+                missing_archived = prior_counts[sig] - already_synced_disk_occ.get(sig, 0)
+                for idx_leg in range(missing_archived):
+                    workspace_index.connection.execute(
+                        """
+                        INSERT OR IGNORE INTO failure_occurrences(signature, run_id, event_hash, ts)
+                        VALUES (?, ?, ?, ?)
+                        """,
+                        (sig, "__legacy__:workspace", f"legacy:{sig}:{idx_leg}", rec.first_seen),
+                    )
+
             occ_row = workspace_index.connection.execute(
                 "SELECT COUNT(*), MIN(ts), MAX(ts) FROM failure_occurrences WHERE signature = ?",
                 (sig,),
@@ -353,6 +378,7 @@ def sync_workspace(root: Path | str, db_path: Path | str | None = None) -> Works
                     json.dumps(payload, default=str),
                 ),
             )
+        _ = ws_fdb
         workspace_index.connection.commit()
 
     return WorkspaceSyncReport(

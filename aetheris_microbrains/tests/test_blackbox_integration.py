@@ -490,3 +490,79 @@ def test_direct_failuredb_resync_resumed_run_truncated_log_and_mixed_run_id(tmp_
         fh.write(json.dumps(e1.model_dump(mode="json")) + "\n")
     with pytest.raises(ChainError, match="run_id mismatch"):
         EventLog(mixed_path).verify()
+
+
+def test_legacy_failuredb_migration_regressions_reject_and_strict_evidence_sufficiency(tmp_path):
+    pytest.importorskip("pydantic")
+    import json
+    from aetheris_microbrains.blackbox.events import Actor, EventKind
+    from aetheris_microbrains.blackbox.failuredb import FailureDB
+    from aetheris_microbrains.blackbox.failuredb.taxonomy import signature_of
+    from aetheris_microbrains.blackbox.recorder import Recorder
+    from aetheris_microbrains.blackbox.store import Index
+    from aetheris_microbrains.blackbox.verdicts import evaluate_evolution_run
+    from aetheris_microbrains.blackbox.workspace import sync_workspace
+
+    # 1. Legacy FailureDB (count=3 without failure_occurrences) preserves 3 + 1 = 4 across upgrade & sync
+    runs_root = tmp_path / "runs"
+    rdir = runs_root / "r1"
+    with Recorder.open(rdir, agent="panda", run_id="legacy-run-1"):
+        pass
+    ws_db = tmp_path / "workspace.db"
+    sig = signature_of("stall", {"k": 1})
+    legacy_payload = json.dumps({"summary": "legacy stall", "detail": {"k": 1}, "fix_attempts": []})
+    for db_p in (rdir / "index.db", ws_db):
+        with Index(db_p) as idx:
+            idx.connection.execute(
+                "INSERT INTO failures(signature, taxonomy, first_seen, last_seen, count, payload) "
+                "VALUES (?, 'stall', 100.0, 200.0, 3, ?)",
+                (sig, legacy_payload),
+            )
+            if db_p == ws_db:
+                idx.add_run("legacy-run-1", "panda", 100.0, str(rdir), status="completed")
+            idx.connection.commit()
+
+    with Index(rdir / "index.db") as idx:
+        rec = FailureDB(idx).record("stall", "legacy stall", detail={"k": 1})
+        assert rec.count == 4
+    sync_workspace(runs_root, ws_db)
+    with Index(ws_db) as idx:
+        assert FailureDB(idx).all()[0].count == 4
+    sync_workspace(runs_root, ws_db)
+    with Index(ws_db) as idx:
+        assert FailureDB(idx).all()[0].count == 4
+
+    # 2. regressions > 0 must reject even when tests_passed_after > tests_passed_before
+    reg_dir = tmp_path / "reg_run"
+    with Recorder.open(reg_dir, agent="go2", run_id="reg-1") as rec:
+        rec.record(
+            EventKind.EVAL_RESULT,
+            {
+                "verdict": "IMPROVED",
+                "suite": "evolution",
+                "tests_passed_before": 5,
+                "tests_passed_after": 6,
+                "tests_failed_before": 0,
+                "tests_failed_after": 0,
+                "regressions": 2,
+            },
+            actor=Actor.JUDGE,
+        )
+    reg_rep = evaluate_evolution_run(reg_dir)
+    assert reg_rep.decision == "reject"
+    assert any("regression" in r for r in reg_rep.reasons)
+
+    # 3. require_evidence=True must reject IMPROVED run with zero artifact refs
+    no_ev_dir = tmp_path / "no_ev_run"
+    with Recorder.open(no_ev_dir, agent="go2", run_id="noev-1") as rec:
+        rec.record(
+            EventKind.EVAL_RESULT,
+            {"verdict": "IMPROVED", "suite": "evolution"},
+            actor=Actor.JUDGE,
+        )
+    assert evaluate_evolution_run(no_ev_dir, require_evidence=False).decision == "accept"
+    strict_rep = evaluate_evolution_run(no_ev_dir, require_evidence=True)
+    assert strict_rep.decision == "reject"
+    assert strict_rep.evidence_available is False
+    assert strict_rep.replayable is False
+    assert any("no evidence artifacts" in r for r in strict_rep.reasons)

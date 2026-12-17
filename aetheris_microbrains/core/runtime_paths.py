@@ -8,12 +8,14 @@ when running tests or examples.
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import hashlib
 import json
 import logging
 import os
 import sys
+import threading
+import time
 from pathlib import Path
 from typing import Any, Dict, Iterator
 
@@ -80,36 +82,74 @@ def get_default_audit_log_path() -> Path:
     return get_state_dir() / "continual_learning_audit.json"
 
 
+_FILE_THREAD_LOCKS: Dict[Path, threading.RLock] = {}
+_FILE_THREAD_LOCKS_GUARD = threading.Lock()
+
+
+def _file_thread_lock(target: Path) -> threading.RLock:
+    resolved = target.resolve()
+    with _FILE_THREAD_LOCKS_GUARD:
+        lock = _FILE_THREAD_LOCKS.get(resolved)
+        if lock is None:
+            lock = threading.RLock()
+            _FILE_THREAD_LOCKS[resolved] = lock
+        return lock
+
+
 @contextmanager
-def file_lock(target: Path) -> Iterator[None]:
-    """Cross-platform advisory file lock serializing atomic reads/writes/rotations."""
-    if _fcntl is None and _msvcrt is None:
-        yield
-        return
-    target.parent.mkdir(parents=True, exist_ok=True)
-    lock_path = target.with_name(f".{target.name}.lock")
-    fh = open(lock_path, "a+", encoding="utf-8")
-    try:
-        if _fcntl is not None:
-            _fcntl.flock(fh.fileno(), _fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                _fcntl.flock(fh.fileno(), _fcntl.LOCK_UN)
-        else:
+def file_lock(target: Path, *, timeout_s: float = 30.0) -> Iterator[None]:
+    """Cross-platform thread- and process-safe advisory file lock."""
+    tlock = _file_thread_lock(target)
+    with tlock:
+        if _fcntl is None and _msvcrt is None:
+            yield
+            return
+        target.parent.mkdir(parents=True, exist_ok=True)
+        lock_path = target.with_name(f".{target.name}.lock")
+        fh = open(lock_path, "a+b")
+        locked = False
+        try:
             fh.seek(0, os.SEEK_END)
             if fh.tell() == 0:
-                fh.write("0")
+                fh.write(b"0")
                 fh.flush()
-            fh.seek(0)
-            _msvcrt.locking(fh.fileno(), _msvcrt.LK_LOCK, 1)
-            try:
-                yield
-            finally:
-                fh.seek(0)
-                _msvcrt.locking(fh.fileno(), _msvcrt.LK_UNLCK, 1)
-    finally:
-        fh.close()
+            deadline = time.monotonic() + timeout_s
+            if _fcntl is not None:
+                while True:
+                    try:
+                        _fcntl.flock(fh.fileno(), _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+                        locked = True
+                        break
+                    except BlockingIOError:
+                        if time.monotonic() >= deadline:
+                            raise
+                        time.sleep(0.005)
+                try:
+                    yield
+                finally:
+                    if locked:
+                        with suppress(OSError):
+                            _fcntl.flock(fh.fileno(), _fcntl.LOCK_UN)
+            else:
+                while True:
+                    try:
+                        fh.seek(0)
+                        _msvcrt.locking(fh.fileno(), _msvcrt.LK_NBLCK, 1)
+                        locked = True
+                        break
+                    except OSError:
+                        if time.monotonic() >= deadline:
+                            raise
+                        time.sleep(0.005)
+                try:
+                    yield
+                finally:
+                    if locked:
+                        with suppress(OSError):
+                            fh.seek(0)
+                            _msvcrt.locking(fh.fileno(), _msvcrt.LK_UNLCK, 1)
+        finally:
+            fh.close()
 
 
 _journal_lock = file_lock

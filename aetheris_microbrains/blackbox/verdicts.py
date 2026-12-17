@@ -132,6 +132,9 @@ def evaluate_events(events: list[Event], run_id: str = "") -> VerdictGateReport:
         reasons.append(
             f"passing tests decreased ({baseline['tests_passed']:.0f} -> {candidate['tests_passed']:.0f})"
         )
+    if candidate["regressions"] > 0:
+        reject = True
+        reasons.append(f"recorded regression(s): {candidate['regressions']:.0f}")
     if "MIXED" in verdicts:
         reject = True
         reasons.append("verdict MIXED needs human review")
@@ -211,7 +214,11 @@ def evaluate_evolution_run(
     if not artifacts_ok:
         decision = "reject"
         reasons.append(f"corrupted artifact blob(s): {corrupted[:5]}")
-    if require_evidence and not evidence_available:
+    if require_evidence and not refs:
+        evidence_available = False
+        decision = "reject"
+        reasons.append("no evidence artifacts referenced in run")
+    elif require_evidence and not evidence_available:
         decision = "reject"
         reasons.append(f"required evidence artifact(s) unavailable: {missing[:5]}")
     replayable = (

@@ -3,14 +3,11 @@
 from __future__ import annotations
 
 import json
-import sys
-import threading
-import time
 import uuid
 from collections.abc import Iterator
-from contextlib import contextmanager
 from pathlib import Path
 
+from ..core.runtime_paths import file_lock
 from .events import Event
 
 
@@ -18,75 +15,9 @@ class ChainError(RuntimeError):
     """Raised when a log has been tampered with or is internally inconsistent."""
 
 
-_THREAD_LOCKS: dict[Path, threading.RLock] = {}
-_THREAD_LOCKS_GUARD = threading.Lock()
-
-
-def _thread_lock_for(path: Path) -> threading.RLock:
-    resolved = path.resolve()
-    with _THREAD_LOCKS_GUARD:
-        lock = _THREAD_LOCKS.get(resolved)
-        if lock is None:
-            lock = threading.RLock()
-            _THREAD_LOCKS[resolved] = lock
-        return lock
-
-
-@contextmanager
-def _serialized_append_lock(log_path: Path, timeout_s: float = 10.0) -> Iterator[None]:
-    """Serialize appends across threads and independent EventLog instances/processes."""
-    tlock = _thread_lock_for(log_path)
-    lock_path = log_path.with_name(log_path.name + ".lock")
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    with tlock:
-        fh = lock_path.open("a+b")
-        locked = False
-        try:
-            if fh.tell() == 0:
-                fh.write(b"0")
-                fh.flush()
-            deadline = time.monotonic() + timeout_s
-            if sys.platform == "win32":
-                import msvcrt
-
-                while True:
-                    try:
-                        fh.seek(0)
-                        msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
-                        locked = True
-                        break
-                    except OSError:
-                        if time.monotonic() >= deadline:
-                            raise
-                        time.sleep(0.005)
-            else:
-                import fcntl
-
-                while True:
-                    try:
-                        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        locked = True
-                        break
-                    except BlockingIOError:
-                        if time.monotonic() >= deadline:
-                            raise
-                        time.sleep(0.005)
-            yield
-        finally:
-            if locked:
-                try:
-                    if sys.platform == "win32":
-                        import msvcrt
-
-                        fh.seek(0)
-                        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
-                    else:
-                        import fcntl
-
-                        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-                except OSError as exc:
-                    _ = exc
-            fh.close()
+def _serialized_append_lock(log_path: Path):
+    """Serialize appends across threads and processes via the shared core lock."""
+    return file_lock(log_path)
 
 
 class EventLog:

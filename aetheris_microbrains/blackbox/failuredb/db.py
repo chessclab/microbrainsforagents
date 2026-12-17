@@ -10,6 +10,7 @@ so no schema change is needed and the Index's counters stay authoritative.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 import uuid
@@ -137,6 +138,53 @@ class FailureDB:
 
     # ----------------------------------------------------------------- writes
 
+    def _legacy_db_tag(self, db_tag: str | None = None) -> str:
+        if db_tag:
+            return db_tag
+        row = self._conn.execute("SELECT run_id FROM runs ORDER BY started_at LIMIT 1").fetchone()
+        if row and row[0]:
+            return str(row[0])
+        return hashlib.sha256(str(self.index.path).encode("utf-8", "replace")).hexdigest()[:12]
+
+    def _backfill_legacy_occurrences(self, signature: str, db_tag: str | None = None) -> int:
+        row = self._conn.execute(
+            "SELECT count, first_seen FROM failures WHERE signature = ?", (signature,)
+        ).fetchone()
+        if row is None:
+            return 0
+        total_count = int(row[0] or 0)
+        first_seen = float(row[1] or _now())
+        existing_occ = int(
+            self._conn.execute(
+                "SELECT COUNT(*) FROM failure_occurrences WHERE signature = ?", (signature,)
+            ).fetchone()[0]
+        )
+        missing = total_count - existing_occ
+        if missing <= 0:
+            return 0
+        legacy_run = f"__legacy__:{self._legacy_db_tag(db_tag)}"
+        inserted = 0
+        for idx in range(missing):
+            cur = self._conn.execute(
+                """
+                INSERT OR IGNORE INTO failure_occurrences(signature, run_id, event_hash, ts)
+                VALUES (?, ?, ?, ?)
+                """,
+                (signature, legacy_run, f"legacy:{signature}:{idx}", first_seen),
+            )
+            inserted += int(cur.rowcount == 1)
+        return inserted
+
+    def backfill_all_legacy_occurrences(self, db_tag: str | None = None) -> int:
+        """Migrate pre-``failure_occurrences`` rows so historical counts stay exact."""
+        sigs = [row[0] for row in self._conn.execute("SELECT signature FROM failures").fetchall()]
+        added = 0
+        for sig in sigs:
+            added += self._backfill_legacy_occurrences(sig, db_tag=db_tag)
+        if added:
+            self._conn.commit()
+        return added
+
     def record(
         self,
         taxonomy: str,
@@ -167,6 +215,7 @@ class FailureDB:
             fields = {"summary": summary}
         signature = signature_of(taxonomy, fields)
         payload = {"summary": summary, "detail": detail, "fix_attempts": []}
+        self._backfill_legacy_occurrences(signature)
         eff_run_id = str(run_id) if run_id is not None else "__direct__"
         eff_event_hash = str(event_hash) if event_hash is not None else uuid.uuid4().hex
         occ_cur = self._conn.execute(
