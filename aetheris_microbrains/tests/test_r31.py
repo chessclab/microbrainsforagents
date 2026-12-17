@@ -171,3 +171,29 @@ def test_shadow_baseline_reference_binds_outcome_classifier(tmp_path, monkeypatc
     review = shadow.field_review(tmp_path)
     assert review["status"] == "UNVERIFIED"
     assert review["failed_checks"] == ["no_matching_trial"]
+
+
+def test_shadow_baseline_reference_caches_getsource_until_changed(monkeypatch):
+    import inspect
+
+    orig_getsource = inspect.getsource
+    calls = []
+
+    def _counting_getsource(obj):
+        calls.append(obj)
+        return orig_getsource(obj)
+
+    monkeypatch.setattr(inspect, "getsource", _counting_getsource)
+    first = shadow.baseline_reference()
+    second = shadow.baseline_reference()
+    assert first == second
+    assert len(calls) == 1
+
+    def _updated_getsource(obj):
+        calls.append(obj)
+        return orig_getsource(obj) + "\n# v2"
+
+    monkeypatch.setattr(inspect, "getsource", _updated_getsource)
+    third = shadow.baseline_reference()
+    assert third != first
+    assert len(calls) == 2

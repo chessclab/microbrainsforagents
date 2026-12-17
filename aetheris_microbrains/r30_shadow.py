@@ -23,14 +23,22 @@ BASELINE = dict(
 )
 
 
+_CLASSIFIER_SIG_CACHE = (None, None)
+
+
 def baseline_reference():
     """Bind trial window reference to baseline table, OutcomeClassifier implementation, and inference/protocol versions."""
     from .core.lifecycle_engine import OutcomeClassifier
 
-    try:
-        classifier_sig = inspect.getsource(OutcomeClassifier)
-    except (OSError, TypeError):
-        classifier_sig = repr(sorted(getattr(OutcomeClassifier, "__dict__", {}).keys()))
+    global _CLASSIFIER_SIG_CACHE
+    key = (OutcomeClassifier, inspect.getsource)
+    cached_key, classifier_sig = _CLASSIFIER_SIG_CACHE
+    if cached_key != key:
+        try:
+            classifier_sig = inspect.getsource(OutcomeClassifier)
+        except (OSError, TypeError):
+            classifier_sig = repr(sorted(getattr(OutcomeClassifier, "__dict__", {}).keys()))
+        _CLASSIFIER_SIG_CACHE = (key, classifier_sig)
     return r30.digest(
         [BASELINE, classifier_sig, r30.VERSION, r31_stats.WINDOW, SHADOW_PROTOCOL_VERSION]
     )
