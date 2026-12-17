@@ -47,6 +47,23 @@ CREATE TABLE IF NOT EXISTS failures (
     count      INTEGER NOT NULL DEFAULT 1,
     payload    TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS failure_occurrences (
+    signature  TEXT NOT NULL,
+    run_id     TEXT NOT NULL,
+    event_hash TEXT NOT NULL,
+    ts         REAL NOT NULL,
+    PRIMARY KEY (signature, run_id, event_hash)
+);
+CREATE TABLE IF NOT EXISTS epoch_anchors (
+    run_id     TEXT NOT NULL,
+    seq        INTEGER NOT NULL,
+    event_hash TEXT NOT NULL,
+    ts         REAL NOT NULL,
+    alg        TEXT NOT NULL,
+    key_id     TEXT NOT NULL,
+    signature  TEXT NOT NULL,
+    PRIMARY KEY (run_id, seq, signature)
+);
 CREATE INDEX IF NOT EXISTS idx_events_kind ON events(kind);
 CREATE INDEX IF NOT EXISTS idx_failures_taxonomy ON failures(taxonomy);
 """

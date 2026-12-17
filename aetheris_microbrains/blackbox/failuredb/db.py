@@ -142,14 +142,19 @@ class FailureDB:
         summary: str,
         detail: dict[str, Any] | None = None,
         key_fields: Mapping[str, Any] | None = None,
+        *,
+        run_id: str | None = None,
+        event_hash: str | None = None,
     ) -> FailureRecord:
         """Remember a failure, deduplicating it by signature.
 
         ``key_fields`` selects what identifies the failure; when omitted the
         ``detail`` mapping is used, falling back to the summary so two failures
-        that share only a taxonomy stay distinct. Re-recording an existing
-        signature bumps ``count``/``last_seen`` and keeps the first payload
-        (summary, detail and fix attempts).
+        that share only a taxonomy stay distinct.
+
+        When ``run_id`` and ``event_hash`` are both provided, each source event
+        is recorded idempotently in ``failure_occurrences`` so re-consolidating
+        the same run never inflates ``count``.
         """
         now = _now()
         detail = dict(detail or {})
@@ -161,16 +166,46 @@ class FailureDB:
             fields = {"summary": summary}
         signature = signature_of(taxonomy, fields)
         payload = {"summary": summary, "detail": detail, "fix_attempts": []}
-        self._conn.execute(
-            """
-            INSERT INTO failures(signature, taxonomy, first_seen, last_seen, count, payload)
-            VALUES (?, ?, ?, ?, 1, ?)
-            ON CONFLICT(signature) DO UPDATE SET
-                last_seen = excluded.last_seen,
-                count = failures.count + 1
-            """,
-            (signature, taxonomy, now, now, json.dumps(payload, default=str)),
-        )
+        if run_id is not None and event_hash is not None:
+            occ_cur = self._conn.execute(
+                """
+                INSERT OR IGNORE INTO failure_occurrences(signature, run_id, event_hash, ts)
+                VALUES (?, ?, ?, ?)
+                """,
+                (signature, str(run_id), str(event_hash), now),
+            )
+            inserted = occ_cur.rowcount == 1
+            existing = self._fetch(signature)
+            if existing is None:
+                self._conn.execute(
+                    """
+                    INSERT INTO failures(signature, taxonomy, first_seen, last_seen, count, payload)
+                    VALUES (?, ?, ?, ?, 1, ?)
+                    """,
+                    (signature, taxonomy, now, now, json.dumps(payload, default=str)),
+                )
+            elif inserted:
+                self._conn.execute(
+                    """
+                    UPDATE failures
+                    SET first_seen = MIN(first_seen, ?),
+                        last_seen = MAX(last_seen, ?),
+                        count = count + 1
+                    WHERE signature = ?
+                    """,
+                    (now, now, signature),
+                )
+        else:
+            self._conn.execute(
+                """
+                INSERT INTO failures(signature, taxonomy, first_seen, last_seen, count, payload)
+                VALUES (?, ?, ?, ?, 1, ?)
+                ON CONFLICT(signature) DO UPDATE SET
+                    last_seen = excluded.last_seen,
+                    count = failures.count + 1
+                """,
+                (signature, taxonomy, now, now, json.dumps(payload, default=str)),
+            )
         self._conn.commit()
         record = self.lookup(signature)
         if record is None:  # pragma: no cover - the row was just written

@@ -19,6 +19,7 @@ __all__ = [
     "generate_key",
     "load_key",
     "sign_epoch",
+    "verify_anchor",
     "verify_epochs",
 ]
 
@@ -113,6 +114,22 @@ def sign_epoch(
     with epochs_path.open("a", encoding="utf-8", newline="\n") as fh:
         fh.write(json.dumps(anchor.model_dump(mode="json"), ensure_ascii=False) + "\n")
     return anchor
+
+
+def verify_anchor(anchor: EpochAnchor, secret: bytes) -> bool:
+    """Verify a standalone EpochAnchor's HMAC-SHA256 signature."""
+    if anchor.alg != "hmac-sha256":
+        return False
+    expected_sig = _sign_body(
+        run_id=anchor.run_id,
+        seq=anchor.seq,
+        event_hash=anchor.event_hash,
+        ts=anchor.ts,
+        alg=anchor.alg,
+        key_id=anchor.key_id,
+        secret=secret,
+    )
+    return hmac.compare_digest(anchor.signature, expected_sig)
 
 
 def verify_epochs(run_dir: Path | str, secret: bytes) -> int:

@@ -247,3 +247,177 @@ def test_blackbox_prune_and_rollover_preserve_chains_and_memory(tmp_path, capsys
     assert EventLog(child_dir / "events.jsonl").verify() >= 2
     with Index(ws_db) as idx:
         assert idx.lineage(roll_rep["child_run_id"]) == [roll_rep["child_run_id"], "run-2"]
+
+
+def test_idempotent_failure_counts_across_consolidate_prune_and_resync(tmp_path):
+    pytest.importorskip("pydantic")
+    import json
+    from aetheris_microbrains.blackbox.consolidate import consolidate_run
+    from aetheris_microbrains.blackbox.events import Actor, EventKind
+    from aetheris_microbrains.blackbox.failuredb import FailureDB
+    from aetheris_microbrains.blackbox.recorder import Recorder
+    from aetheris_microbrains.blackbox.store import Index
+    from aetheris_microbrains.blackbox.workspace import prune_runs, sync_workspace
+
+    runs_root = tmp_path / "runs"
+    for i, ts in enumerate((100.0, 200.0)):
+        rdir = runs_root / f"run_{i}"
+        with Recorder.open(rdir, agent="panda", run_id=f"run-{i}") as rec:
+            rec.record(
+                EventKind.FAILURE,
+                {"reason": "identical_stall", "failure_class": "robotics_stall"},
+                actor=Actor.SYSTEM,
+            )
+        mpath = rdir / "manifest.json"
+        m = json.loads(mpath.read_text(encoding="utf-8"))
+        m["created_at"] = ts
+        mpath.write_text(json.dumps(m), encoding="utf-8")
+        # Consolidating the same run repeatedly must not inflate count
+        consolidate_run(rdir)
+        consolidate_run(rdir)
+        consolidate_run(rdir)
+        with Index(rdir / "index.db") as idx:
+            recs = FailureDB(idx).all()
+            assert len(recs) == 1 and recs[0].count == 1
+
+    ws_db = tmp_path / "workspace.db"
+    sync_workspace(runs_root, ws_db)
+    with Index(ws_db) as idx:
+        recs = FailureDB(idx).all()
+        assert len(recs) == 1 and recs[0].count == 2
+
+    # Prune old run 0; historical count must remain 2 (never 3, never 1)
+    prune_runs(runs_root, db_path=ws_db, keep_last=1, max_mb=0)
+    assert not (runs_root / "run_0").exists()
+    with Index(ws_db) as idx:
+        assert FailureDB(idx).all()[0].count == 2
+
+    sync_workspace(runs_root, ws_db)
+    with Index(ws_db) as idx:
+        assert FailureDB(idx).all()[0].count == 2
+
+
+def test_prune_skips_active_running_run_and_eventlog_serializes_concurrent_writes(tmp_path):
+    pytest.importorskip("pydantic")
+    import json
+    from concurrent.futures import ThreadPoolExecutor
+    from aetheris_microbrains.blackbox.events import Actor, Event, EventKind
+    from aetheris_microbrains.blackbox.log import EventLog
+    from aetheris_microbrains.blackbox.recorder import Recorder
+    from aetheris_microbrains.blackbox.workspace import prune_runs
+
+    # 1. Active running run (not closed -> status='running', no RUN_END) must be protected
+    runs_root = tmp_path / "runs"
+    active_dir = runs_root / "active_run"
+    active_rec = Recorder.open(active_dir, agent="agent", run_id="active-1")
+    active_rec.record(EventKind.NOTE, {"msg": "still working"}, actor=Actor.AGENT)
+    active_rec.index.close()
+    mpath = active_dir / "manifest.json"
+    m = json.loads(mpath.read_text(encoding="utf-8"))
+    m["created_at"] = 1.0  # very old timestamp
+    mpath.write_text(json.dumps(m), encoding="utf-8")
+
+    rep = prune_runs(runs_root, older_than="1s", keep_last=0, max_mb=0, dry_run=False, now=10_000.0)
+    assert "active-1" in rep.skipped_active_run_ids
+    assert "active-1" in rep.kept_run_ids
+    assert rep.runs_pruned == 0
+    assert active_dir.is_dir()
+
+    # 2. Two independent EventLog instances (and concurrent threads) keep a valid chain
+    log_path = tmp_path / "shared" / "events.jsonl"
+    log_a = EventLog(log_path, run_id="shared-run")
+    log_b = EventLog(log_path, run_id="shared-run")
+    log_a.append(Event(seq=0, run_id="shared-run", kind=EventKind.NOTE, payload={"i": 0}))
+    log_b.append(Event(seq=0, run_id="shared-run", kind=EventKind.NOTE, payload={"i": 1}))
+    log_a.append(Event(seq=0, run_id="shared-run", kind=EventKind.NOTE, payload={"i": 2}))
+
+    def _worker(n: int) -> None:
+        inst = EventLog(log_path, run_id="shared-run")
+        inst.append(Event(seq=0, run_id="shared-run", kind=EventKind.NOTE, payload={"worker": n}))
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(_worker, range(12)))
+
+    assert EventLog(log_path).verify() == 15
+
+
+def test_archive_preserves_full_verifiable_anchor_and_verdicts_separate_availability(tmp_path):
+    pytest.importorskip("pydantic")
+    from aetheris_microbrains.blackbox.events import Actor, EventKind
+    from aetheris_microbrains.blackbox.log import EventLog
+    from aetheris_microbrains.blackbox.recorder import Recorder
+    from aetheris_microbrains.blackbox.signing import EpochAnchor, generate_key, load_key, verify_anchor
+    from aetheris_microbrains.blackbox.verdicts import evaluate_evolution_run
+    from aetheris_microbrains.blackbox.workspace import load_archived_anchors, prune_runs, rollover_run
+
+    # 1. Signed epoch rollover with archive_parent=True keeps full verifiable EpochAnchor
+    runs_root = tmp_path / "runs"
+    parent_dir = runs_root / "p1"
+    with Recorder.open(parent_dir, agent="go2", run_id="parent-1") as rec:
+        rec.record(EventKind.NOTE, {"msg": "epoch step"}, actor=Actor.AGENT)
+
+    key_file = tmp_path / "hmac.key"
+    generate_key(key_file)
+    secret = load_key(key_file)
+    ws_db = tmp_path / "workspace.db"
+    child_dir = runs_root / "c1"
+
+    roll = rollover_run(
+        parent_dir,
+        child_dir,
+        key_file=key_file,
+        key_id="k1",
+        archive_parent=True,
+        workspace_db=ws_db,
+    )
+    assert not parent_dir.exists()
+    assert roll.epoch_anchor is not None
+    child_anchor = EpochAnchor.model_validate(roll.epoch_anchor)
+    assert verify_anchor(child_anchor, secret) is True
+
+    archived = load_archived_anchors(ws_db, "parent-1")
+    assert len(archived) == 1
+    assert archived[0] == child_anchor
+    assert verify_anchor(archived[0], secret) is True
+
+    child_notes = [
+        e for e in EventLog(child_dir / "events.jsonl").iter_events()
+        if e.kind == EventKind.NOTE and e.payload.get("event") == "rollover_checkpoint"
+    ]
+    assert len(child_notes) == 1
+    assert verify_anchor(EpochAnchor.model_validate(child_notes[0].payload["epoch_anchor"]), secret) is True
+
+    # 2. Deleting blobs preserves EventLog integrity, while separating evidence availability & replayability
+    eval_root = tmp_path / "eval_runs"
+    ev_dir = eval_root / "r1"
+    with Recorder.open(ev_dir, agent="panda", run_id="ev-1") as rec:
+        blob_ref = rec.blob_text("full robotics frame payload")
+        rec.record(
+            EventKind.EVAL_RESULT,
+            {
+                "verdict": "IMPROVED",
+                "suite": "evolution",
+                "tests_passed_before": 4,
+                "tests_passed_after": 5,
+                "tests_failed_before": 0,
+                "tests_failed_after": 0,
+            },
+            actor=Actor.JUDGE,
+            refs=[blob_ref],
+        )
+
+    before = evaluate_evolution_run(ev_dir)
+    assert before.integrity_verified is True
+    assert before.artifacts_verified is True
+    assert before.evidence_available is True
+    assert before.replayable is True
+    assert before.missing_artifacts == []
+
+    prune_runs(eval_root, blobs_only=True, max_mb=0)
+    after = evaluate_evolution_run(ev_dir)
+    assert after.integrity_verified is True
+    assert after.source_integrity_verified is True
+    assert after.artifacts_verified is True
+    assert after.evidence_available is False
+    assert after.missing_artifacts == [blob_ref]
+    assert after.replayable is False

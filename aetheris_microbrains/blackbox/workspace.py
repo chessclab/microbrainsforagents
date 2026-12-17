@@ -19,7 +19,7 @@ from .failuredb import FailureDB, FailureRecord, FixAttempt
 from .log import EventLog
 from .recorder import Recorder
 from .serve import Registry
-from .signing import load_key, sign_epoch
+from .signing import EpochAnchor, load_key, sign_epoch
 from .store import Index
 
 __all__ = [
@@ -28,6 +28,7 @@ __all__ = [
     "RolloverReport",
     "WorkspaceSyncReport",
     "check_fix",
+    "load_archived_anchors",
     "parse_duration_seconds",
     "prune_runs",
     "rollover_run",
@@ -170,8 +171,103 @@ def _import_run_budget_rows(
     return count
 
 
+def _save_epoch_anchors(workspace_index: Index, anchors: list[EpochAnchor]) -> None:
+    for anchor in anchors:
+        workspace_index.connection.execute(
+            """
+            INSERT OR IGNORE INTO epoch_anchors(run_id, seq, event_hash, ts, alg, key_id, signature)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                anchor.run_id,
+                anchor.seq,
+                anchor.event_hash,
+                anchor.ts,
+                anchor.alg,
+                anchor.key_id,
+                anchor.signature,
+            ),
+        )
+    workspace_index.connection.commit()
+
+
+def _import_run_epochs(workspace_index: Index, run_dir: Path) -> None:
+    epochs_path = run_dir / "epochs.jsonl"
+    if not epochs_path.is_file():
+        return
+    anchors: list[EpochAnchor] = []
+    for line in epochs_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        raw = line.strip()
+        if not raw:
+            continue
+        try:
+            anchors.append(EpochAnchor.model_validate_json(raw))
+        except ValueError:
+            continue
+    if anchors:
+        _save_epoch_anchors(workspace_index, anchors)
+
+
+def load_archived_anchors(db_path: Path | str, run_id: str | None = None) -> list[EpochAnchor]:
+    """Load persisted EpochAnchors from ``workspace.db`` (even after run archival)."""
+    path = Path(db_path)
+    if not path.is_file():
+        return []
+    with Index(path) as idx:
+        if run_id is not None:
+            rows = idx.connection.execute(
+                "SELECT run_id, seq, event_hash, ts, alg, key_id, signature "
+                "FROM epoch_anchors WHERE run_id = ? ORDER BY seq",
+                (run_id,),
+            ).fetchall()
+        else:
+            rows = idx.connection.execute(
+                "SELECT run_id, seq, event_hash, ts, alg, key_id, signature "
+                "FROM epoch_anchors ORDER BY run_id, seq"
+            ).fetchall()
+    return [
+        EpochAnchor(
+            run_id=row[0],
+            seq=int(row[1]),
+            event_hash=row[2],
+            ts=float(row[3]),
+            alg=row[4],
+            key_id=row[5],
+            signature=row[6],
+        )
+        for row in rows
+    ]
+
+
+def _import_run_occurrences(workspace_index: Index, run_dir: Path) -> None:
+    run_db = run_dir / "index.db"
+    if not run_db.is_file():
+        return
+    try:
+        with Index(run_db) as src:
+            has_table = src.connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'failure_occurrences'"
+            ).fetchone()
+            if not has_table:
+                return
+            rows = src.connection.execute(
+                "SELECT signature, run_id, event_hash, ts FROM failure_occurrences"
+            ).fetchall()
+    except sqlite3.Error:
+        return
+    for sig, rid, ehash, ts in rows:
+        workspace_index.connection.execute(
+            """
+            INSERT OR IGNORE INTO failure_occurrences(signature, run_id, event_hash, ts)
+            VALUES (?, ?, ?, ?)
+            """,
+            (sig, rid, ehash, float(ts)),
+        )
+    workspace_index.connection.commit()
+
+
 def sync_workspace(root: Path | str, db_path: Path | str | None = None) -> WorkspaceSyncReport:
-    """Aggregate runs, failures, lineage and spend under ``root`` into ``db_path``."""
+    """Aggregate runs, failures, lineage, anchors and spend under ``root`` into ``db_path``."""
     root_path = Path(root)
     target_db = Path(db_path) if db_path is not None else root_path / "workspace.db"
     runs = Registry(root_path).runs()
@@ -181,6 +277,11 @@ def sync_workspace(root: Path | str, db_path: Path | str | None = None) -> Works
     budget_imported = 0
 
     with Index(target_db) as workspace_index:
+        # Preserve already-synced failures (including from pruned/archived runs) without inflating count.
+        prior_records = FailureDB(workspace_index).all()
+        _merge_failures(aggregated_failures, seen_attempts, prior_records)
+        on_disk_new_sigs: set[str] = set()
+
         workspace_ledger = BudgetLedger(workspace_index)
         for info in runs:
             run_dir = Path(info.path)
@@ -191,17 +292,42 @@ def sync_workspace(root: Path | str, db_path: Path | str | None = None) -> Works
                 info.agent,
                 info.created_at,
             )
+            _import_run_epochs(workspace_index, run_dir)
+            _import_run_occurrences(workspace_index, run_dir)
             run_db = run_dir / "index.db"
             if run_db.is_file():
                 try:
                     with Index(run_db) as src:
                         records = FailureDB(src).all()
+                    for rec in records:
+                        if rec.signature not in aggregated_failures:
+                            on_disk_new_sigs.add(rec.signature)
+                    # Merge metadata & fix attempts; occurrence-backed counts come from failure_occurrences.
                     _merge_failures(aggregated_failures, seen_attempts, records)
-                except sqlite3.Error:
-                    pass
+                except sqlite3.Error as exc:
+                    _ = exc
             budget_imported += _import_run_budget_rows(workspace_ledger, run_dir)
 
+        prior_counts = {rec.signature: rec.count for rec in prior_records}
         for sig, rec in aggregated_failures.items():
+            occ_row = workspace_index.connection.execute(
+                "SELECT COUNT(*), MIN(ts), MAX(ts) FROM failure_occurrences WHERE signature = ?",
+                (sig,),
+            ).fetchone()
+            occ_count = int(occ_row[0]) if occ_row else 0
+            if occ_count > 0:
+                exact_count = occ_count
+                first_seen = min(rec.first_seen, float(occ_row[1]))
+                last_seen = max(rec.last_seen, float(occ_row[2]))
+            elif sig in prior_counts and sig not in on_disk_new_sigs:
+                exact_count = prior_counts[sig]
+                first_seen = rec.first_seen
+                last_seen = rec.last_seen
+            else:
+                exact_count = rec.count
+                first_seen = rec.first_seen
+                last_seen = rec.last_seen
+
             payload = {
                 "summary": rec.summary,
                 "detail": rec.detail,
@@ -221,9 +347,9 @@ def sync_workspace(root: Path | str, db_path: Path | str | None = None) -> Works
                 (
                     sig,
                     rec.taxonomy,
-                    rec.first_seen,
-                    rec.last_seen,
-                    rec.count,
+                    first_seen,
+                    last_seen,
+                    exact_count,
                     json.dumps(payload, default=str),
                 ),
             )
@@ -294,6 +420,7 @@ class PruneReport(BaseModel):
     bytes_reclaimed: int
     pruned_run_ids: list[str] = Field(default_factory=list)
     kept_run_ids: list[str] = Field(default_factory=list)
+    skipped_active_run_ids: list[str] = Field(default_factory=list)
 
 
 class RolloverReport(BaseModel):
@@ -305,7 +432,44 @@ class RolloverReport(BaseModel):
     parent_head_hash: str | None
     parent_events: int
     signed_epoch: str | None = None
+    epoch_anchor: dict[str, Any] | None = None
     bytes_reclaimed: int = 0
+
+
+def _run_lifecycle_state(run_dir: Path, run_id: str) -> str:
+    """Distinguish active ``running`` runs from finished ``sealed``/``prunable`` runs."""
+    run_db = run_dir / "index.db"
+    db_status: str | None = None
+    ended_at: float | None = None
+    if run_db.is_file():
+        try:
+            with Index(run_db) as src:
+                row = src.connection.execute(
+                    "SELECT status, ended_at FROM runs WHERE run_id = ?",
+                    (run_id,),
+                ).fetchone()
+                if row is not None:
+                    db_status = row[0]
+                    ended_at = row[1]
+        except sqlite3.Error as exc:
+            _ = exc
+
+    events_path = run_dir / "events.jsonl"
+    has_run_end = False
+    if events_path.is_file():
+        try:
+            for line in events_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                if '"run.end"' in line:
+                    has_run_end = True
+                    break
+        except OSError as exc:
+            _ = exc
+
+    if not has_run_end and ended_at is None and db_status == "running":
+        return "running"
+    if (run_dir / "epochs.jsonl").is_file():
+        return "sealed"
+    return "prunable"
 
 
 def _dir_bytes(path: Path) -> int:
@@ -394,10 +558,15 @@ def prune_runs(
         protected_ids = {info.run_id for info in ordered[:keep_last]}
 
     entries: list[tuple[Any, Path, int, float]] = []
+    skipped_active_ids: list[str] = []
     for info in ordered:
         rdir = Path(info.path).resolve()
         if not rdir.is_relative_to(root_path) or rdir == root_path:
             continue
+        state = _run_lifecycle_state(rdir, info.run_id)
+        if state == "running":
+            protected_ids.add(info.run_id)
+            skipped_active_ids.append(info.run_id)
         size = _dir_bytes(rdir / "blobs" if blobs_only else rdir)
         ts = _sort_key(info)[0]
         entries.append((info, rdir, size, ts))
@@ -467,6 +636,7 @@ def prune_runs(
         bytes_reclaimed=bytes_reclaimed,
         pruned_run_ids=pruned_ids,
         kept_run_ids=kept,
+        skipped_active_run_ids=skipped_active_ids,
     )
 
 
@@ -494,10 +664,13 @@ def rollover_run(
     manifest = _read_manifest(parent)
     agent = str(manifest.get("agent") or "unknown")
 
+    anchor: EpochAnchor | None = None
     signed_sig: str | None = None
+    anchor_dict: dict[str, Any] | None = None
     if key_file is not None:
         anchor = sign_epoch(parent, load_key(key_file), key_id=key_id)
         signed_sig = anchor.signature
+        anchor_dict = anchor.model_dump(mode="json")
 
     child = Recorder.open(
         child_path,
@@ -514,6 +687,7 @@ def rollover_run(
                 "parent_head_hash": parent_head,
                 "parent_events": parent_count,
                 "epoch_signature": signed_sig,
+                "epoch_anchor": anchor_dict,
             },
             actor=Actor.SYSTEM,
         )
@@ -523,6 +697,9 @@ def rollover_run(
 
     if workspace_db is not None:
         sync_workspace(parent.parent, workspace_db)
+        if anchor is not None:
+            with Index(workspace_db) as ws_idx:
+                _save_epoch_anchors(ws_idx, [anchor])
 
     reclaimed = 0
     if archive_parent:
@@ -540,5 +717,6 @@ def rollover_run(
         parent_head_hash=parent_head,
         parent_events=parent_count,
         signed_epoch=signed_sig,
+        epoch_anchor=anchor_dict,
         bytes_reclaimed=reclaimed,
     )

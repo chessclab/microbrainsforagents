@@ -8,13 +8,14 @@ gate decision and can append that decision to the run's hash-chained log.
 from __future__ import annotations
 
 from pathlib import Path
+import hashlib
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
 from .events import Actor, Event, EventKind
 from .log import ChainError, EventLog
-from .store import Index
+from .store import BlobStore, Index
 
 Decision = Literal["accept", "reject", "rollback", "insufficient_evidence"]
 _SOURCE_INTEGRITY_REASONS = frozenset(
@@ -29,6 +30,10 @@ class VerdictGateReport(BaseModel):
     rollback_recommended: bool
     integrity_verified: bool = True
     source_integrity_verified: bool = True
+    artifacts_verified: bool = True
+    evidence_available: bool = True
+    missing_artifacts: list[str] = Field(default_factory=list)
+    replayable: bool = True
     reasons: list[str] = Field(default_factory=list)
     baseline: dict[str, float] = Field(default_factory=dict)
     candidate: dict[str, float] = Field(default_factory=dict)
@@ -155,7 +160,8 @@ def evaluate_events(events: list[Event], run_id: str = "") -> VerdictGateReport:
 
 
 def evaluate_evolution_run(run_dir: Path | str) -> VerdictGateReport:
-    log = EventLog(Path(run_dir) / "events.jsonl")
+    root = Path(run_dir)
+    log = EventLog(root / "events.jsonl")
     try:
         log.verify()
     except (ChainError, OSError, ValueError) as exc:
@@ -165,10 +171,59 @@ def evaluate_evolution_run(run_dir: Path | str) -> VerdictGateReport:
             rollback_recommended=True,
             integrity_verified=False,
             source_integrity_verified=False,
+            artifacts_verified=False,
+            evidence_available=False,
+            replayable=False,
             reasons=[f"event log integrity failure: {exc}"],
         )
     events = list(log.iter_events())
-    return evaluate_events(events, run_id=events[0].run_id if events else "")
+    report = evaluate_events(events, run_id=events[0].run_id if events else "")
+
+    refs = sorted({ref for event in events for ref in event.refs if isinstance(ref, str) and ref})
+    blobs_dir = root / "blobs"
+    missing: list[str] = []
+    artifacts_ok = True
+    corrupted: list[str] = []
+    if refs:
+        blobs = BlobStore(blobs_dir)
+        for digest in refs:
+            if not blobs.has(digest):
+                missing.append(digest)
+                continue
+            try:
+                data = blobs.get(digest)
+                actual = hashlib.sha256(data).hexdigest()
+            except OSError:
+                missing.append(digest)
+                continue
+            if actual != digest:
+                artifacts_ok = False
+                corrupted.append(digest)
+
+    evidence_available = len(missing) == 0
+    reasons = list(report.reasons)
+    decision = report.decision
+    rollback = report.rollback_recommended
+    if not artifacts_ok:
+        decision = "reject"
+        reasons.append(f"corrupted artifact blob(s): {corrupted[:5]}")
+    replayable = (
+        report.integrity_verified
+        and report.source_integrity_verified
+        and artifacts_ok
+        and evidence_available
+    )
+    return report.model_copy(
+        update={
+            "decision": decision,
+            "rollback_recommended": rollback,
+            "artifacts_verified": artifacts_ok,
+            "evidence_available": evidence_available,
+            "missing_artifacts": missing,
+            "replayable": replayable,
+            "reasons": reasons,
+        }
+    )
 
 
 def record_decision(run_dir: Path | str, report: VerdictGateReport) -> Event:

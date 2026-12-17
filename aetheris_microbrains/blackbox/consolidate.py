@@ -298,7 +298,14 @@ def _index_failures(
             fields = _key_fields(payload, summary)
             signature = signature_of(taxonomy, fields)
             existed = db.lookup(signature) is not None
-            record = db.record(taxonomy, summary, _detail(payload), key_fields=fields)
+            record = db.record(
+                taxonomy,
+                summary,
+                _detail(payload),
+                key_fields=fields,
+                run_id=event.run_id,
+                event_hash=event.hash or event.event_id,
+            )
         except Exception as exc:  # one bad row never aborts the pass
             errors.append(f"failure.record seq {event.seq}: {type(exc).__name__}: {exc}")
             continue
