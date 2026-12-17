@@ -899,6 +899,10 @@ class DomainEnvelopeGateway:
                 key = "proposed_weights" if "proposed_weights" in updated else "weights"
                 updated[key] = [round(float(x), 6) for x in verdict.filtered]
         elif domain == "browser":
+            if strict_fresh and tool_name.lower()=="browser_click":
+                label=arg_dict.get("target_label") or arg_dict.get("selector")
+                if not all(isinstance(v,str) and v.strip() for v in (label,arg_dict.get("dom_text"),arg_dict.get("expected_dom_sha256"))):
+                    return EnvelopeVerdict(domain,False,"deny","missing_click_evidence"),updated
             dom_txt = str(arg_dict.get("dom_text") or "")
             if strict_fresh:
                 exp_hash = str(arg_dict.get("expected_dom_sha256") or "__missing__")
@@ -1016,6 +1020,11 @@ class DomainEnvelopeGateway:
             if verdict.action == "project" and isinstance(verdict.filtered, list) and verdict.filtered:
                 updated["power_cap_kw"] = round(float(verdict.filtered[0]), 6)
         elif domain == "mobility":
+            if strict_fresh and tool_name.lower()=="amr_move":
+                for field in ("target_speed_mps","steer_rad","headway_m"):
+                    value=arg_dict.get(field)
+                    if type(value) not in (int,float) or abs(value)>1.7976931348623157e308 or not math.isfinite(value) or (field=="headway_m" and value<0):
+                        return EnvelopeVerdict(domain,False,"deny","invalid_move_input:"+field),updated
             verdict = env.evaluate(
                 target_speed_mps=float(arg_dict.get("target_speed_mps", 0.0)),
                 steer_rad=float(arg_dict.get("steer_rad", 0.0)),

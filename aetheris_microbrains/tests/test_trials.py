@@ -43,9 +43,10 @@ def recorder():
 
 
 def evidence(root, pid, *, change=None, omit=False, resume=False):
-    registered = reg.explain(root, pid)["registration"]
+    r = reg.reserve(root, pid)
+    registered = dict(reg.explain(root, pid)["registration"], reservation=r)
     for arm in reg.ARMS:
-        with recorder().open(root / "evidence") as rec:
+        with recorder().open(root / r["run"], run_id=r["run_id"]) as rec:
             for task in registered["sealed"]["units"]:
                 if omit and arm == "baseline":
                     continue
@@ -60,8 +61,8 @@ def evidence(root, pid, *, change=None, omit=False, resume=False):
                 if change and arm == "recall":
                     params.update(change)
                 reg.record_arm(rec, registered, task, arm, **params)
-    path = root / "evidence" / "events.jsonl"
-    return [dict(run="evidence", run_id=rec.run_id, head=reg.digest(path.read_bytes()))]
+    path = root / r["run"] / "events.jsonl"
+    return [dict(run=r["run"], run_id=rec.run_id, head=reg.digest(path.read_bytes()))]
 
 
 def test_label_only():
@@ -151,6 +152,7 @@ def test_minimal_processes(tmp_path):
 
 def test_rebuild_and_tamper(tmp_path):
     pid = reg.register(tmp_path, plan(tmp_path))["plan_id"]
+    reg.reserve(tmp_path, pid)
     result = reg.decide(tmp_path, pid, [])
     assert result["verdict"] == "INCONCLUSIVE" and len(result["missing"]) == 2
     folder = tmp_path / ".aetheris" / "trials"
@@ -172,14 +174,13 @@ def test_registered_trial(tmp_path):
             "-S",
             "-m",
             "aetheris_microbrains.cli",
-            "recall",
+            "lab",
             "trial",
+            "finalize",
             "--workspace",
             str(tmp_path),
             "--plan-id",
             pid,
-            "--cases",
-            file.name,
         ],
         cwd=ROOT,
         capture_output=True,
@@ -192,7 +193,7 @@ def test_registered_trial(tmp_path):
     assert stats["cost"]["recall"]["tokens"] == 900
     with pytest.raises(ValueError):
         reg.decide(tmp_path, pid, [])
-    next((tmp_path / "evidence" / "blobs").glob("*/*")).write_bytes(b"tamper")
+    next((tmp_path / cases[0]["run"] / "blobs").glob("*/*")).write_bytes(b"tamper")
     with pytest.raises(ValueError):
         reg.decide(tmp_path, pid, cases)
 
@@ -304,3 +305,172 @@ def test_binding_and_frozen_head(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="binding"):
         reg.decide(tmp_path, pid, cases)
     assert not reg.explain(tmp_path, pid)["decision"]
+
+
+def test_history_and_overview(tmp_path):
+    from aetheris_microbrains.operator_overview import overview
+
+    assert overview(tmp_path)["trials"]["open"] == 0
+    assert not list(tmp_path.iterdir())
+    p = plan(tmp_path)
+    sealed = dict(plan=p, units=reg.frame(tmp_path, p))
+    pid = reg.digest(reg.encode(sealed))
+    with reg.ledger(tmp_path) as (_, append):
+        append(dict(type="plan", plan_id=pid, registered=1, sealed=sealed))
+        append(
+            dict(
+                type="decision",
+                plan_id=pid,
+                cases=[],
+                attempts=[],
+                report=dict(verdict="REVIEW"),
+            )
+        )
+    before = {f: f.read_bytes() for f in tmp_path.rglob("*") if f.is_file()}
+    assert reg.preview(tmp_path, pid)["review_candidate"] is False
+    info = overview(tmp_path, True)
+    assert info["trials"]["live"] == {"legacy": 1}
+    assert info["trials"]["historical"] == {"REVIEW": 1}
+    assert "task input" not in json.dumps(info)
+    assert before == {f: f.read_bytes() for f in tmp_path.rglob("*") if f.is_file()}
+    with pytest.raises(ValueError):
+        reg.reserve(tmp_path, pid)
+
+
+def test_retry_charges_and_preview(tmp_path):
+    recorder()
+    pid = reg.register(tmp_path, plan(tmp_path, max_retries=1))["plan_id"]
+    assert reg.preview(tmp_path, pid)["live"] == "unreserved"
+    reg.reserve(tmp_path, pid)
+    assert len(reg.preview(tmp_path, pid)["pending"]) == 2
+    first = evidence(
+        tmp_path, pid, change=dict(status="timeout", success=False, tokens=390)
+    )
+    r = reg.reserve(tmp_path, pid, retry=True)
+    assert list(r["ids"]["0"]) == ["recall"]
+    rec, registration = reg.judge(tmp_path, pid)
+    with rec:
+        reg.record_arm(
+            rec,
+            registration,
+            "0",
+            "recall",
+            status="complete",
+            success=True,
+            critical=False,
+            scope_violation=False,
+            tokens=20,
+            ms=1,
+        )
+    assert reg.preview(tmp_path, pid, first)["live"] == "invalid"
+    state = reg.preview(tmp_path, pid)
+    assert "lift" not in str(state) and state["cost"]["recall"]["tokens"] == 410
+    with pytest.raises(ValueError):
+        reg.reserve(tmp_path, pid, retry=True)
+    assert reg.decide(tmp_path, pid)["verdict"] == "BLOCKED"
+
+
+def test_study(tmp_path):
+    from aetheris_microbrains.trials.study import run_study
+
+    import sqlite3
+
+    with sqlite3.connect(":memory:") as db:
+        try:
+            db.execute("CREATE VIRTUAL TABLE probe USING fts5(body)")
+        except sqlite3.OperationalError:
+            pytest.skip("SQLite FTS5 unavailable")
+    R = recorder()
+    with R.open(tmp_path / "history") as rec:
+        rec.record(
+            reg.EventKind.FAILURE,
+            dict(summary="task repair", family="older", taxonomy="fixture"),
+        )
+    cutoff = int(time.time()) + 1
+    time.sleep(cutoff + 1.01 - time.time())
+    (tmp_path / "solver.py").write_text("open('example.py','w').write('a=1')")
+    (tmp_path / "test.py").write_text("import example; assert example.a==1")
+    (tmp_path / "broken.py").write_text("a=0")
+    case = dict(
+        test="test.py",
+        files={"example.py": "broken.py"},
+        observed=cutoff + 1,
+        negative=False,
+        signature=None,
+    )
+    config = dict(cases={"0": case}, solver="solver.py", corpus=["history"])
+    p = plan(
+        tmp_path,
+        study=config,
+        baseline="signature+substring",
+        recall="signature+fts",
+        lane="development",
+        time_ms=15000,
+        cutoff=cutoff,
+    )
+    with pytest.raises(ValueError):
+        reg.register(tmp_path, dict(p, cutoff=1599999999))
+    pid = reg.register(tmp_path, p)["plan_id"]
+    assert run_study(tmp_path, pid)["dry_run"]
+    reg.reserve(tmp_path, pid)
+    state = run_study(tmp_path, pid, execute=True)
+    assert state["dispositions"]["complete"] == 2
+    assert reg.decide(tmp_path, pid)["verdict"] == "INCONCLUSIVE"
+    assert all(a["success"] for a in reg.explain(tmp_path, pid)["decision"]["attempts"])
+    (tmp_path / "test.py").write_text("pass")
+    assert reg.preview(tmp_path, pid)["live"] == "invalid"
+
+
+def test_weak_gateway():
+    from aetheris_microbrains.core.domain_conformance import route_suite
+
+    for domain in ("browser", "mobility"):
+
+        class Weak:
+            def evaluate_tool_call(self, *args, **kwargs):
+                return dict(domain=domain, matched=True, allowed=True, action="allow")
+
+        assert route_suite(domain)["ok"]
+        assert not route_suite(domain, Weak())["ok"]
+
+
+def test_concurrent_reservations(tmp_path):
+    pid = reg.register(tmp_path, plan(tmp_path))["plan_id"]
+    cmd = [
+        sys.executable,
+        "-S",
+        "-m",
+        "aetheris_microbrains.cli",
+        "lab",
+        "trial",
+        "reserve",
+        "--workspace",
+        str(tmp_path),
+        "--plan-id",
+        pid,
+    ]
+    procs = [subprocess.Popen(cmd, cwd=ROOT, stdout=subprocess.PIPE) for _ in range(2)]
+    results = [json.loads(p.communicate(timeout=60)[0]) for p in procs]
+    assert results[0]["ids"] == results[1]["ids"]
+    assert len(reg.explain(tmp_path, pid)["reservations"]) == 1
+
+
+def test_changed_domain_binding():
+    from aetheris_microbrains.core.domain_conformance import domain_inventory
+
+    previous = domain_inventory("browser")
+    previous["domains"][0]["binding"]["test_version"] = 0
+    current = domain_inventory("browser", previous=previous)["domains"][0]
+    assert current["previous_checks"] == "stale" and current["checks"] == "passed"
+
+
+def test_interrupted_judge_claim(tmp_path):
+    pid = reg.register(tmp_path, plan(tmp_path))["plan_id"]
+    reservation = reg.reserve(tmp_path, pid)
+    (tmp_path / reservation["run"]).mkdir(parents=True)
+    view = reg.preview(tmp_path, pid)
+    assert view["live"] == "pending" and len(view["pending"]) == 2
+    assert view["failed_checks"] == ["unfinished_run"]
+    with pytest.raises(FileNotFoundError):
+        reg.decide(tmp_path, pid)
+    assert reg.explain(tmp_path, pid)["decision"] is None

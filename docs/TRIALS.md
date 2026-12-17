@@ -36,47 +36,70 @@ The cutoff is Unix time in seconds. Use immutable revision identifiers for basel
 
 Development plans can reuse development inputs. Confirmation requires fresh inputs. Release also requires fresh inputs and explicit --release. No input previously assigned to confirmation or release can be reused. Changed plan content under an existing name is rejected. Trial names and holdout exclusions apply within one workspace.
 
-### Recording and closing
+### Recording and closing with protocol v2
 
-For each registered task, evaluate both arms against the same input and seed under the two caps. The judge must observe actual success, the full token and elapsed-time costs, critical regressions and scope violations. A dedicated judge run can contain multiple arms and can be resumed and closed. Use the same Black Box budget events as the existing BudgetLedger. The following Python smoke example uses synthetic outcomes solely to exercise the protocol. Replace PLAN_ID and use a fresh judge directory.
+The operator cycle is register, reserve, preview, finalize. Use the ID returned by register. The judge runs between reserve and preview.
+
+```sh
+aetheris lab trial reserve --workspace . --plan-id PLAN_ID
+```
+
+A reservation assigns every pair a run and unique attempt IDs. Repeating reserve returns the existing assignment. Use this synthetic judge only for the development example above.
 
 ```python
-import json
 from pathlib import Path
-from aetheris_microbrains.blackbox import Recorder
 from aetheris_microbrains.trials import registry as lab
 
-root = Path.cwd()
-registration = lab.explain(root, "PLAN_ID")["registration"]
-run = root / "judge"
-with Recorder.open(run, agent="smoke-judge") as recorder:
+rec, registration = lab.judge(Path.cwd(), "PLAN_ID")
+with rec:
     for arm in lab.ARMS:
-        lab.record_arm(recorder, registration, "case1", arm,
-                       status="complete", success=True, critical=False,
-                       scope_violation=False, tokens=50, ms=10)
-locator = dict(run="judge", run_id=recorder.run_id,
-               head=lab.digest((run / "events.jsonl").read_bytes()))
-(root / "evidence.jsonl").write_text(json.dumps(locator), encoding="utf8")
+        lab.record_arm(rec, registration, "case1", arm, status="complete",
+                       success=True, critical=False, scope_violation=False,
+                       tokens=10, ms=1)
 ```
 
 ```sh
-aetheris recall trial --workspace . --plan-id PLAN_ID --cases evidence.jsonl
-aetheris lab trial explain --workspace . --plan-id PLAN_ID
-aetheris lab trial rebuild --workspace .
+aetheris lab trial preview --workspace . --plan-id PLAN_ID
+aetheris lab trial finalize --workspace . --plan-id PLAN_ID
+aetheris lab trial explain --workspace . --plan-id PLAN_ID --verify
+aetheris lab trial migration-report --workspace .
 ```
 
-Here head is the SHA-256 of the entire event file. Each JSONL row names a different run. The shared snapshot verifier checks event links, run lifecycle, identity and every referenced blob before scoring. Each arm has two judge budget events and one judge evaluation with a bound artifact. Trial events must come after registration. Dedicated judge logs exclude model responses to avoid double accounting. Black Box may import the same costs separately for reporting. No extra hook writes occur.
+Preview checks the reserved runs, artifacts and budgets without showing interim lift. Missing attempts remain pending. A corrupt or unclosed run needs investigation before closure. Finalization is terminal even when the result is inconclusive. The optional plan field max_retries defaults to zero and accepts up to three. Use reserve --retry before closure only for failed or timed out attempts. The registry pins the previous head, preserves all outcomes and charges all attempts. A complete unsuccessful repair stands. A critical regression, scope violation or cap overrun blocks review.
 
-**Submitting a valid evidence list closes the trial.** Include all evidence together. The first valid submission produces the only terminal result, even if some units are missing. Identical replay revalidates the evidence. Conflicts and malformed evidence are rejected. The funnel reports expected, attempted, complete, failed, timeout, stale, unsupported and missing units. A wrong answer is a completed attempt with success false. An execution failure is a failed attempt and cannot be scored as a completed pair.
+Registration and closure use a workspace file lock. The SQLite projection can be regenerated with lab trial rebuild --workspace . from the receipt chain. Keep a separate copy of receipts and evidence. A person controlling the filesystem can replace the chain or run other experiments. Historical v1 plans remain readable without migration. Their live status is legacy and they cannot authorize a new review. A v2 review needs all tasks, at least 30 independent families and a lower 95% confidence bound strictly above min_effect. Rehearsal rechecks the supporting evidence.
 
-- Without --plan-id, [recall trial](RECALL.md) accepts descriptive JSONL only. It never grants review eligibility.
-- Registered verification checks bindings, not the truthfulness of a local judge. Critical issues, scope violations or exceeding either cap block review. Incomplete pairs, development runs and insufficient evidence remain inconclusive.
-- Confirmation and release require at least 30 families and a lower 95% paired family bootstrap endpoint strictly above min_effect. Each family has equal weight. The seed is fixed and there are 2,000 draws. Regressions are listed. No sequential promotion or automatic deployment occurs.
-- The smoke example has one development family and must remain INCONCLUSIVE. A REVIEW result only merits human assessment.
+### Optional paired repair study
 
-The local .aetheris/trials directory contains hash-linked registration and decision receipts plus a rebuildable SQLite index. The shared cross-process file_lock and BEGIN IMMEDIATE serialize changes. Receipts are atomically published before the index commits. Reopening reconstructs the projection, including after an interrupted commit. Keep backups. Losing receipts loses history. An attacker controlling all files can replace a local history. Explain displays the historical decision. Replay the original evidence to check current availability and integrity.
+Use a development plan first. Set baseline to signature+substring, recall to signature+fts and time_ms high enough for cold verification. Add a study object like the following.
 
-New R30 shadow trials also carry a digest of their own revision, reference, window and scoring protocol. Their historical checksums and R31 cluster scoring remain independent. World evaluation retains its split digest and rolling episode comparisons. Neither protocol can be substituted for a registered recall trial.
+```json
+{
+  "solver": "solver.py",
+  "corpus": ["runs/older"],
+  "cases": {
+    "case1": {"files": {"example.py": "broken.py"}, "test": "heldout.py",
+              "observed": 1700000010, "signature": null, "negative": false}
+  }
+}
+```
+
+Provide reviewed local Python fixtures, SQLite FTS5 and the recall extra. Each task path holds a short query. Each source is a closed local Black Box run. All events must predate or equal the shared cutoff and every task must be observed later. Each failure needs a family and summary. The runner excludes matching families and similar normalized summaries. Review source provenance and semantic independence separately. Local paths and timestamps cannot establish authorship. Keep all development families out of confirmation.
+
+After registration and reservation, run the dry check. Only execute code that you trust, including any code produced by the solver. Temporary directories separate inputs but provide no security sandbox.
+
+```sh
+aetheris lab trial study --workspace . --plan-id PLAN_ID
+aetheris lab trial study --workspace . --plan-id PLAN_ID --execute-reviewed-tests
+```
+
+The test must first reproduce the original failure with exit 1. The solver reads request.json containing query, context and seed and edits only the supplied Python files. The withheld script runs in a fresh directory with those files. Exit 0 means success, 1 means unsolved, 2 signals a critical regression and 3 a scope violation. Other codes are execution failures. Both arms share the same pinned scripts, Python revision and caps. The token counter estimates retrieved context only. Use this runner for local deterministic scripts without additional model calls. The timer includes source verification, indexing, search and tests.
+
+Finalize to see paired outcomes, cold preparation and search costs, stale rows, citations and negative hits. A negative hit means an arm returned any citation on a designated negative case. Development estimated_families uses the sample deviation of paired family gains and the observed margin above min_effect, with an approximate 95% interval and 80% power. It is null for insufficient variation or no positive margin. Freeze a new plan before confirmation. See the [candidate queue](STUDY_CANDIDATES.md).
+
+### Read-only diagnostics
+
+Run `aetheris doctor --overview --workspace . --json` for installed package discovery, receipt counts and recall source counts. Add --verify for live trial checks, stale sources, expired items and route checks. Unknown counts are null. No workspace search or background service runs.
 
 ## AM3. Robotics coverage
 

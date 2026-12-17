@@ -95,9 +95,9 @@ def main(argv=None):
                 if line.strip()
             ]
             if a.op == "trial" and a.plan_id:
-                from ..trials.registry import decide
+                from ..trials.registry import preview
 
-                result = decide(root, a.plan_id, rows)
+                result = preview(root, a.plan_id, rows)
             else:
                 result = (
                     benchmark.replay(rows, a.tokens)
@@ -105,7 +105,7 @@ def main(argv=None):
                     else benchmark.paired(rows)
                 )
         print(json.dumps(result, allow_nan=False))
-        return 1 if result.get("reason") else 0
+        return 1 if result.get("reason") or result.get("ok") is False else 0
     except ImportError:
         print(
             "Install aetheris-microbrains[recall] to verify Black Box records.",

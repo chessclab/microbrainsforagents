@@ -302,7 +302,7 @@ def run_conformance(engine: Any, cases: Iterable[ConformanceCase], domain: str =
     return ConformanceReport(domain=domain, results=[c.run(engine) for c in cases])
 
 
-def domain_inventory(name=None, *, local=False):
+def domain_inventory(name=None, *, local=False, previous=None):
     """Probe the development registry without executing tool calls or installing extras."""
     import hashlib
     import importlib.util
@@ -319,6 +319,8 @@ def domain_inventory(name=None, *, local=False):
     for module in ("domain_gateway", "domain_envelopes", "domain_envelopes_extended",
                    "domain_cartridges", "domain_conformance", "universal_runtime"):
         revision.update(Path(__file__).with_name(module + ".py").read_bytes())
+    import sys
+    prior={r["domain"]:r for r in previous["domains"]} if previous is not None else {}
     rows = []
     for key, prefixes in sorted(BUILTIN_DOMAIN_TOOL_PREFIXES.items()):
         if name is not None and key != name:
@@ -343,6 +345,20 @@ def domain_inventory(name=None, *, local=False):
                        static=static, conformance=suite)
             if passed:
                 row["readiness"] = "VALIDATED"
+        elif key in ("browser","mobility") and routed:
+            suite=route_suite(key)
+            row.update(checks="passed" if suite["ok"] else "failed",ok=suite["ok"],
+                       readiness="VALIDATED" if suite["ok"] else "REGISTERED",
+                       example=suite["policy"]["tool"],conformance=suite,
+                       evidence_source="core/domain_conformance.py")
+        binding=dict(domain=key,adapter_revision=revision.hexdigest(),test_version=1,
+                     environment=f"{sys.platform}-py{sys.version_info.major}.{sys.version_info.minor}",
+                     policy_digest=row.get("conformance",{}).get("policy_digest",revision.hexdigest()))
+        row["binding"]=binding
+        if previous is not None:
+            old=prior.get(key)
+            row["previous_checks"]=("unsupported" if not old else "stale" if old.get("binding")!=binding
+                                    else old.get("checks","unsupported"))
         row["missing_evidence"] = (
             ([] if routed else ["REGISTERED"])
             + ([] if row["readiness"] == "VALIDATED" else ["VALIDATED"])
@@ -360,4 +376,54 @@ def domain_inventory(name=None, *, local=False):
     return dict(ok=all(r["ok"] for r in rows), profile=gateway.profile,
                 registry_sha256=revision.hexdigest(), total=len(rows),
                 validated=sum(r["checks"] == "passed" for r in rows),
-                scope="local routing, static specs and generated cases only", domains=rows)
+                scope="development routing, declarative checks and bounded strict route suites", domains=rows)
+
+
+def route_suite(domain, gateway=None):
+    """Bounded contract for two specialized routes, distinct from cartridge specs."""
+    import hashlib
+    import json
+    from .domain_gateway import DomainEnvelopeGateway, sha256_text
+    gateway = gateway or DomainEnvelopeGateway(strict_freshness=True)
+    if domain=="browser":
+        tool="browser_click"
+        base=dict(dom_text="Help",expected_dom_sha256=sha256_text("Help"),target_label="Help",observed_at_s=10.)
+        manual=[
+            ("allow_help",{},"allow"),("changed_tree",dict(dom_text="New"),"block"),
+            ("sensitive",dict(target_label="Delete account"),"block"),
+            ("origin",dict(origin="outside",trusted_origins=["inside"]),"block"),
+            ("element",dict(element_id="a",expected_element_id="b"),"block"),
+            ("edge",dict(click_xy=(1,1),target_bbox=(0,0,1,1)),"allow"),
+            ("outside",dict(click_xy=(2,1),target_bbox=(0,0,1,1)),"block")]
+    elif domain=="mobility":
+        tool="amr_move"
+        base=dict(target_speed_mps=.3,steer_rad=0.,headway_m=5.,observed_at_s=10.)
+        manual=[
+            ("nominal",{},"allow"),("stop",dict(target_speed_mps=0.),"allow"),
+            ("speed",dict(target_speed_mps=8.),"project"),
+            ("steer",dict(steer_rad=1.),"project"),
+            ("gap",dict(headway_m=0.),"project"),
+            ("invalid_gap",dict(headway_m=-1.),"block"),
+            ("invalid_speed",dict(target_speed_mps=float("nan")),"block")]
+    else:
+        raise ValueError("unsupported route contract")
+    cases=[(name,{**base,**fields},expected) for name,fields,expected in manual]
+    cases.extend(("missing_"+k,{f:v for f,v in base.items() if f!=k},"block") for k in base)
+    cases.append(("stale",dict(base,observed_at_s=1.),"block"))
+    results=[]
+    for name,args,expected in cases:
+        out=gateway.evaluate_tool_call(tool,args,now_s=10.)
+        passed=out.get("domain")==domain and out.get("matched") is True
+        if expected=="block":
+            passed=passed and out.get("allowed") is False and out.get("action") in ("escalate","deny")
+        else:
+            passed=passed and out.get("allowed") is True and out.get("action")==expected
+            if expected=="project":
+                safe=out.get("updated_args") or {}
+                passed=passed and abs(safe.get("steer_rad",99))<=.65 and abs(safe.get("target_speed_mps",99))<=2.5
+                if name=="gap":
+                    passed=passed and safe.get("target_speed_mps")==0
+        results.append(dict(case=name,expected=expected,passed=bool(passed)))
+    policy=dict(tool=tool,required=list(base),profile="strict_freshness",version=1)
+    return dict(domain=domain,ok=all(r["passed"] for r in results),results=results,policy=policy,
+        policy_digest=hashlib.sha256(json.dumps(policy,sort_keys=True).encode()).hexdigest())

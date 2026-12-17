@@ -1041,6 +1041,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_rp.add_argument("--json", action="store_true", help="Output replay report as JSON")
 
     p_rr = sub.add_parser("robo-replay", help="Verify and counterfactually replay a JSONL robot flight log")
+    p_rr.add_argument("--simulation",choices=["panda","go2"],help="Run offline matched simulation checks")
+    p_rr.add_argument("--backend",choices=["analytical","mujoco"],default="analytical")
     p_rr.add_argument("--log", help="Path to JSONL flight recorder dump")
     p_rr.add_argument("--explain-tick", type=int)
     p_rr.add_argument("--compare", nargs=2, metavar=("BASELINE", "CANDIDATE"))
@@ -1177,6 +1179,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         page = views.add_parser(view)
         page.add_argument("--json", action="store_true")
         page.add_argument("--local", action="store_true")
+        page.add_argument("--previous", type=Path, help="Compare prior domain inventory JSON")
         if view == "doctor":
             page.add_argument("domain")
 
@@ -1555,8 +1558,17 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     if known.command == "robo-replay":
-        if sum(bool(x) for x in (known.log, known.compare, known.trajectory)) != 1:
-            parser.error("Choose one of --log, --compare or --trajectory")
+        if sum(bool(x) for x in (known.log, known.compare, known.trajectory, known.simulation)) != 1:
+            parser.error("Choose one of --log, --compare, --trajectory or --simulation")
+        if known.simulation:
+            if known.synthesize_safety_patch or known.conformal_margin or any(x is not None for x in (known.max_vel,known.max_ke,known.max_force)):
+                parser.error("Flight replay options require --log")
+            try:
+                from .world.replay import run
+                print(json.dumps(run(known.simulation,known.backend,known.explain_tick),allow_nan=False))
+                return 0
+            except (ImportError,ValueError,RuntimeError) as exc:
+                parser.error(str(exc))
         if known.compare or known.trajectory:
             if (known.explain_tick is not None or known.synthesize_safety_patch or known.conformal_margin
                     or any(x is not None for x in (known.max_vel, known.max_ke, known.max_force))):
@@ -2164,8 +2176,9 @@ def main(argv: Optional[List[str]] = None) -> int:
 
         try:
             report = domain_inventory(getattr(known, "domain", None),
-                                      local=known.local or known.view == "doctor")
-        except ValueError as exc:
+                                      local=known.local or known.view == "doctor",
+                                      previous=json.loads(known.previous.read_bytes()) if known.previous else None)
+        except (ValueError,TypeError,KeyError,OSError) as exc:
             print(str(exc), file=sys.stderr)
             return 2
         if known.json or known.view == "doctor":
@@ -2190,6 +2203,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             for spec in specs:
                 adapter = EngineConformanceAdapter(UniversalDomainEngine(spec), spec.domain)
                 reports.append(run_conformance(adapter, generate_cases(spec.domain, spec), domain=spec.domain).to_dict())
+            from .core.domain_conformance import route_suite
+            reports.extend(route_suite(d) for d in ("browser","mobility"))
             conf_ok = all(r["ok"] for r in reports)
             rep["conformance"] = {"ok": conf_ok, "domains": reports}
             if not conf_ok and known.strict:

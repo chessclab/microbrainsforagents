@@ -10,13 +10,31 @@ def register(actions):
     sub = actions.add_parser(
         "trial", help="Offline fixed-horizon evaluation"
     ).add_subparsers(dest="operation", required=True)
-    for op in ("register", "explain", "rebuild", "prioritize", "sweep", "rehearse"):
+    for op in (
+        "register",
+        "reserve",
+        "preview",
+        "finalize",
+        "migration-report",
+        "explain",
+        "rebuild",
+        "prioritize",
+        "sweep",
+        "rehearse",
+        "study",
+    ):
         parser = sub.add_parser(op)
         parser.add_argument("--workspace", type=Path, default=argparse.SUPPRESS)
         if op == "register":
             parser.add_argument("--plan", type=Path, required=True)
             parser.add_argument("--release", action="store_true")
-        if op in ("explain", "rehearse"):
+        if op == "reserve":
+            parser.add_argument("--retry", action="store_true")
+        if op == "explain":
+            parser.add_argument("--verify", action="store_true")
+        if op == "study":
+            parser.add_argument("--execute-reviewed-tests", action="store_true")
+        if op in ("explain", "rehearse", "reserve", "preview", "finalize", "study"):
             parser.add_argument("--plan-id", required=True)
         if op == "rehearse":
             parser.add_argument("--run", type=Path, required=True)
@@ -37,8 +55,33 @@ def run(args):
         if op == "register":
             plan = json.loads(registry.inside(root, args.plan).read_bytes())
             return registry.register(root, plan, release=args.release)
+        if op == "migration-report":
+            with registry.ledger(root, readonly=True) as (db, _):
+                return {
+                    "dry_run": True,
+                    "plans": [
+                        dict(
+                            plan_id=pid,
+                            protocol=json.loads(body)["sealed"].get("protocol", 1),
+                        )
+                        for pid, body in db.execute("SELECT id,body FROM plans")
+                    ],
+                }
+        if op == "study":
+            from .study import run_study
+
+            return run_study(root, args.plan_id, execute=args.execute_reviewed_tests)
+        if op == "reserve":
+            return registry.reserve(root, args.plan_id, args.retry)
+        if op == "preview":
+            return registry.preview(root, args.plan_id)
+        if op == "finalize":
+            return registry.decide(root, args.plan_id)
         if op == "explain":
-            return registry.explain(root, args.plan_id)
+            state = registry.explain(root, args.plan_id)
+            if args.verify:
+                state["live"] = registry.preview(root, args.plan_id)
+            return state
         if op == "rehearse":
             return analysis.rehearse(root, args.plan_id, args.run)
         if op == "rebuild":

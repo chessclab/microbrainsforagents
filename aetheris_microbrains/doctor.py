@@ -778,7 +778,18 @@ def main(argv: Optional[List[str]] = None) -> int:
         action="store_true",
         help="Report missing .claude/settings*.json as a warning instead of FAIL (useful on fresh clones)",
     )
+    parser.epilog = "Example: aetheris doctor --overview --workspace . --verify --json"
+    parser.add_argument("--overview", action="store_true", help="Read local counts without scanning judge logs")
+    parser.add_argument("--workspace")
+    parser.add_argument("--verify", action="store_true", help="Check trial, recall and domain evidence")
     args = parser.parse_args(argv)
+    if args.overview:
+        if not args.workspace:
+            parser.error("--overview requires --workspace")
+        from .operator_overview import display
+        return display(args)
+    if args.workspace or args.verify:
+        parser.error("--workspace and --verify require --overview")
 
     if hasattr(sys.stdout, "reconfigure"):
         try:

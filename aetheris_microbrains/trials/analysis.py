@@ -123,6 +123,7 @@ CHECKS = {"known_failures", "workspace", "redaction", "stale_evidence", "rollbac
 def rehearse(root, pid, run):
     """Replay the registered result and require a separate, bound judge suite."""
     state = explain(root, pid)
+    require(state["protocol"]==2,"historical v1 decision cannot authorize review")
     decision = state["decision"]
     require(decision, "trial not closed")
     report = decide(root, pid, decision["cases"])

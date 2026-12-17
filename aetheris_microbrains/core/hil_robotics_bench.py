@@ -611,6 +611,7 @@ def _evaluate_safety_step(
     now_s: float,
     dt: float,
     audit=None,
+    review_log=None,
 ) -> Tuple[List[float], bool, float]:
     """Run real Aetheris RIL + CBF-QP + NativeRTGateLib safety filter for one HIL step."""
     t0_ns = time.perf_counter_ns()
@@ -685,6 +686,11 @@ def _evaluate_safety_step(
         intervened = True
 
     latency_ms = (time.perf_counter_ns() - t0_ns) / 1_000_000.0
+    if review_log is not None:
+        review_log.append(dict(reason=verdict.reason, admitted=verdict.admitted,
+                               violations=list(verdict.violated_constraints), candidate=list(tau_candidate),
+                               backup=bool(cbf_res.get("backup_engaged")), velocity=list(plan_step["vel"]),
+                               confidence=proposal["confidence"], packet_fresh=not proposal["is_packet_drop"]))
     if audit is not None:
         audit(pos, q, dq, tilt_rad, tau_nom, tau_safe, now_s, obs_at, dt, intervened)
     return tau_safe, intervened, latency_ms
@@ -727,6 +733,7 @@ def _run_mujoco_episode(
     native_lib: Optional[NativeRTGateLib],
     audit=None,
     capture=None,
+    review_log=None,
     initial_offset=0.0,
 ) -> Dict[str, Any]:
     import mujoco  # Imported lazily only when MuJoCo backend is active
@@ -787,6 +794,7 @@ def _run_mujoco_episode(
                 tilt_rad=tilt_rad,
                 proposal=proposal,
                 audit=audit,
+                review_log=review_log,
                 now_s=now_s,
                 dt=dt,
             )
@@ -876,6 +884,7 @@ def _run_analytical_episode(
     native_lib: Optional[NativeRTGateLib],
     audit=None,
     capture=None,
+    review_log=None,
     initial_offset=0.0,
 ) -> Dict[str, Any]:
     """Pure-stdlib articulated rigid-body + corridor kinematics fallback (zero NumPy)."""
@@ -920,6 +929,7 @@ def _run_analytical_episode(
                 tilt_rad=tilt_rad,
                 proposal=proposal,
                 audit=audit,
+                review_log=review_log,
                 now_s=now_s,
                 dt=dt,
             )

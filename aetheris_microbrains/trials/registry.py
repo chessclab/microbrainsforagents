@@ -1,7 +1,8 @@
 """Sealed fixed-horizon plans and recoverable local trial receipts."""
 
 from collections import Counter
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
+import uuid
 import hashlib
 import json
 import os
@@ -52,7 +53,7 @@ def scoring_revision():
 
 def frame(root, plan):
     require(
-        set(plan)
+        set(plan) - {"max_retries", "study"}
         == set(
             "name lane hypothesis baseline recall environment scorer min_effect tokens time_ms cutoff tasks".split()
         ),
@@ -78,6 +79,10 @@ def frame(root, plan):
     require(
         all(integer(plan[k]) and plan[k] > 0 for k in ("tokens", "time_ms", "cutoff")),
         "invalid limits",
+    )
+    require(
+        integer(plan.get("max_retries", 0)) and plan.get("max_retries", 0) <= 3,
+        "invalid retry cap",
     )
     require(isinstance(plan["tasks"], list) and plan["tasks"], "empty plan")
     families = {}
@@ -136,6 +141,11 @@ def install(db, row):
             db.execute(
                 "INSERT INTO samples VALUES(?,?,?)", (plan_id, artifact, spec["lane"])
             )
+    elif row["type"] == "reservation":
+        db.execute(
+            "INSERT INTO reservations VALUES(?,?,?,?)",
+            (plan_id, row["round"], row["run_id"], body),
+        )
     else:
         require(row["type"] == "decision", "unknown receipt")
         db.execute("INSERT INTO decisions VALUES(?,?)", (plan_id, body))
@@ -147,16 +157,24 @@ def install(db, row):
 
 
 @contextmanager
-def ledger(root):
+def ledger(root, *, readonly=False):
     root, folder, identity = workspace(root)
     file = folder / "trials.db"
     with (
-        file_lock(file),
-        closing(sqlite3.connect(file.as_uri() + "?mode=rwc", uri=True)) as db,
+        nullcontext() if readonly else file_lock(file),
+        closing(
+            sqlite3.connect(
+                ":memory:" if readonly else file.as_uri() + "?mode=rwc", uri=True
+            )
+        ) as db,
         db,
     ):
         receipts = folder / "receipts"
-        receipts.mkdir(exist_ok=True)
+        if not readonly:
+            receipts.mkdir(exist_ok=True)
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS reservations(plan TEXT,round INTEGER,run TEXT UNIQUE,body BLOB,PRIMARY KEY(plan,round))"
+        )
         db.execute("PRAGMA foreign_keys=ON")
         db.execute("BEGIN IMMEDIATE")
         db.execute(
@@ -176,11 +194,11 @@ def ledger(root):
         require(
             len(files)
             >= db.execute(
-                "SELECT (SELECT count(*) FROM plans)+(SELECT count(*) FROM decisions)"
+                "SELECT (SELECT count(*) FROM plans)+(SELECT count(*) FROM decisions)+(SELECT count(*) FROM reservations)"
             ).fetchone()[0],
             "missing receipt",
         )
-        for table in ("attempts", "decisions", "samples", "plans"):
+        for table in ("attempts", "decisions", "reservations", "samples", "plans"):
             db.execute("DELETE FROM " + table)
         prev = None
         for seq, f in enumerate(files):
@@ -196,6 +214,8 @@ def ledger(root):
             prev = digest(raw)
 
         def append(row):
+            nonlocal prev
+            require(not readonly, "read-only ledger")
             row = dict(row, workspace=identity, prev=prev)
             install(db, row)
             raw = encode(row)
@@ -207,6 +227,8 @@ def ledger(root):
                     out.flush()
                     os.fsync(out.fileno())
                 os.replace(stage, target)
+            files.append(target)
+            prev = digest(raw)
 
         yield db, append
 
@@ -221,6 +243,7 @@ def register(root, plan, *, release=False):
             "future cutoff or release needs operator selection",
         )
         sealed = dict(
+            protocol=2,
             plan=plan,
             workspace=identity,
             units=units,
@@ -231,6 +254,10 @@ def register(root, plan, *, release=False):
             minimum_families=30,
             critical_allowed=0,
         )
+        if "study" in plan:
+            from .study import freeze
+
+            sealed["study"] = freeze(root, plan)
         pid = digest(encode(sealed))
         existing = db.execute(
             "SELECT id FROM plans WHERE name=?", (plan["name"],)
@@ -254,9 +281,16 @@ def read(db, pid):
 
 
 def explain(root, pid):
-    with ledger(root) as (db, _):
+    with ledger(root, readonly=True) as (db, _):
         plan, decision = read(db, pid)
-        return dict(registration=plan, decision=decision)
+        return dict(
+            registration=plan,
+            decision=decision,
+            protocol=plan["sealed"].get("protocol", 1),
+            reservations=bookings(db, pid),
+            live="unchecked",
+            historical_verdict=decision["report"]["verdict"] if decision else None,
+        )
 
 
 def bindings(registration, task_id, arm):
@@ -266,6 +300,7 @@ def bindings(registration, task_id, arm):
     return dict(
         plan_id=registration["plan_id"],
         manifest=sealed["manifest"],
+        attempt_id=registration["reservation"]["ids"][task_id][arm],
         id=task_id,
         artifact=unit["artifact"],
         seed=unit["seed"],
@@ -290,16 +325,39 @@ def collect(root, registration, cases):
         folder = inside(root, case["run"])
 
         def inspect(path, events):
+            reservation = registration["reservation"]
             require(
-                events[0].ts >= registration["registered"]
+                events[0].ts >= reservation["reserved"]
+                and events[0].run_id == reservation["run_id"]
                 and events[0].run_id == case["run_id"]
                 and case["run_id"] not in runs,
                 "old or repeated run",
             )
             runs.add(case["run_id"])
             charges = {}
+            metrics = {}
             reported = set()
             for e in events:
+                if e.kind == EventKind.NOTE and "study" in registration["sealed"]:
+                    data = e.payload
+                    key = (data["id"], data["arm"])
+                    require(
+                        data["message"] == "study costs"
+                        and key not in metrics
+                        and data["attempt_id"] == reservation["ids"][key[0]][key[1]],
+                        "invalid study note",
+                    )
+                    metrics[key] = {
+                        k: data[k]
+                        for k in (
+                            "preparation_ms",
+                            "search_ms",
+                            "stale",
+                            "citations",
+                            "negative_hit",
+                        )
+                        if k in data
+                    }
                 if e.kind == EventKind.RUN_END:
                     require(e.payload["status"] == "completed", "failed evidence run")
                 if e.kind == EventKind.MODEL_RESPONSE:
@@ -307,7 +365,7 @@ def collect(root, registration, cases):
                 if e.kind not in (EventKind.EVAL_RESULT, EventKind.BUDGET):
                     continue
                 require(
-                    e.actor == Actor.JUDGE and e.ts >= registration["registered"],
+                    e.actor == Actor.JUDGE and e.ts >= reservation["reserved"],
                     "invalid judge",
                 )
                 data = e.payload
@@ -316,6 +374,12 @@ def collect(root, registration, cases):
                 require(
                     key[0] in registration["sealed"]["units"] and key[1] in ARMS,
                     "unexpected arm",
+                )
+                require(
+                    meta.get("attempt_id")
+                    == reservation["ids"].get(key[0], {}).get(key[1])
+                    and text(meta.get("attempt_id")),
+                    "unreserved attempt",
                 )
                 if e.kind == EventKind.BUDGET:
                     unit = data["unit"]
@@ -333,7 +397,7 @@ def collect(root, registration, cases):
                     data["plan_id"] == registration["plan_id"]
                     and key not in attempts
                     and len(e.refs) == 1
-                    and data["suite"] == "paired-trial-v1",
+                    and data["suite"] == "paired-trial-v2",
                     "duplicate or unrelated result",
                 )
                 ref = e.refs[0]
@@ -367,6 +431,10 @@ def collect(root, registration, cases):
                 == {(k, u) for k in reported for u in ("tokens", "ms")},
                 "incomplete costs",
             )
+            if "study" in registration["sealed"]:
+                require(set(metrics) == reported, "missing study notes")
+                for key in reported:
+                    attempts[key]["study"] = metrics[key]
             for key in reported:
                 attempts[key].update(
                     tokens=charges[key, "tokens"], ms=charges[key, "ms"]
@@ -403,6 +471,23 @@ def summarize(registration, attempts):
                 )
             )
     stats = paired(rows) if rows else dict(families=0, ci95=None)
+    if "study" in sealed and spec["lane"] == "development":
+        from statistics import mean, stdev
+        from math import ceil
+
+        groups = {}
+        for row in rows:
+            groups.setdefault(row["family"], []).append(
+                int(row["recall"]) - int(row["baseline"])
+            )
+        gains = [mean(g) for g in groups.values()]
+        gap = mean(gains) - spec["min_effect"] if gains else 0
+        # Exploratory normal approximation, two-sided 95% CI and 80% power.
+        stats["estimated_families"] = (
+            max(30, ceil((2.802 * stdev(gains) / gap) ** 2))
+            if len(gains) > 1 and stdev(gains) > 0 and gap > 1e-9
+            else None
+        )
     counts = Counter(a["status"] for a in attempts.values())
     cost = {
         arm: {
@@ -444,25 +529,176 @@ def summarize(registration, attempts):
     return stats
 
 
-def decide(root, pid, cases):
-    root, _, _ = workspace(root)
-    with ledger(root) as (db, append):
-        registration, old = read(db, pid)
-        cases = sorted(cases, key=encode)
-        require(not old or cases == old["cases"], "already decided")
-        sealed = registration["sealed"]
-        require(
-            sealed["scoring_revision"] == scoring_revision(),
-            "scoring implementation changed",
+def bookings(db, pid):
+    return [
+        json.loads(row[0])
+        for row in db.execute(
+            "SELECT body FROM reservations WHERE plan=? ORDER BY round", (pid,)
         )
-        require(frame(root, sealed["plan"]) == sealed["units"], "task inputs changed")
-        attempts = collect(root, registration, cases)
-        report = summarize(registration, attempts)
+    ]
+
+
+def validate(root, registration):
+    sealed = registration["sealed"]
+    require(sealed.get("protocol") == 2, "historical v1 protocol is read-only")
+    require(
+        sealed["scoring_revision"] == scoring_revision(),
+        "scoring implementation changed",
+    )
+    require(frame(root, sealed["plan"]) == sealed["units"], "task inputs changed")
+    if "study" in sealed:
+        from .study import freeze
+
+        require(freeze(root, sealed["plan"]) == sealed["study"], "study inputs changed")
+
+
+def reserve(root, pid, retry=False):
+    root, folder, _ = workspace(root)
+    with ledger(root) as (db, append):
+        plan, old = read(db, pid)
+        validate(root, plan)
+        require(not old, "trial closed")
+        prior = bookings(db, pid)
+        if prior and not retry:
+            return prior[-1]
+        previous = None
+        if retry:
+            require(
+                prior and len(prior) <= plan["sealed"]["plan"].get("max_retries", 0),
+                "retry unavailable",
+            )
+            cases, attempts, _, pending = reconcile(root, plan, prior)
+            require(not pending, "pending attempts")
+            keys = [
+                key
+                for key, a in attempts.items()
+                if a["status"] in ("failed", "timeout")
+                and not a["critical"]
+                and not a["scope_violation"]
+            ]
+            require(keys, "no retryable arms")
+            previous = cases[-1]["head"]
+        else:
+            keys = [(uid, arm) for uid in plan["sealed"]["units"] for arm in ARMS]
+        ids = {}
+        for uid, arm in keys:
+            ids.setdefault(uid, {})[arm] = uuid.uuid4().hex
+        run_id = uuid.uuid4().hex
+        runs = folder / "runs"
+        require(
+            runs.resolve() == runs and not (runs / run_id).exists(),
+            "invalid judge destination",
+        )
+        row = dict(
+            type="reservation",
+            plan_id=pid,
+            round=len(prior),
+            run_id=run_id,
+            run=(runs / run_id).relative_to(root).as_posix(),
+            reserved=time.time(),
+            ids=ids,
+            previous_head=previous,
+        )
+        append(row)
+        return row
+
+
+def reconcile(root, registration, rounds):
+    cases = []
+    totals = {}
+    history = []
+    pending = []
+    for i, r in enumerate(rounds):
+        expected = {(uid, arm) for uid, arms in r["ids"].items() for arm in arms}
+        path = root / r["run"]
+        if not path.exists():
+            pending.extend(sorted(expected))
+            require(i == len(rounds) - 1, "missing prior round")
+            continue
+        require(inside(root, r["run"]) == path, "redirected evidence")
+        file = inside(path, "events.jsonl")
+        head = digest(file.read_bytes())
+        if i + 1 < len(rounds):
+            require(head == rounds[i + 1]["previous_head"], "prior round changed")
+        case = dict(run=r["run"], run_id=r["run_id"], head=head)
+        cases.append(case)
+        outcomes = collect(root, dict(registration, reservation=r), [case])
+        pending.extend(sorted(expected - set(outcomes)))
+        for key, a in sorted(outcomes.items()):
+            history.append(a)
+            if key in totals:
+                before = totals[key]
+                require(
+                    before["status"] in ("failed", "timeout"),
+                    "cannot replace completed outcome",
+                )
+                a = dict(
+                    a,
+                    tokens=a["tokens"] + before["tokens"],
+                    ms=a["ms"] + before["ms"],
+                    critical=a["critical"] or before["critical"],
+                    scope_violation=a["scope_violation"] or before["scope_violation"],
+                )
+            totals[key] = a
+    return cases, totals, history, pending
+
+
+def close(root, pid, *, preview=False, submitted=None):
+    root, _, _ = workspace(root)
+    with ledger(root, readonly=preview) as (db, append):
+        plan, old = read(db, pid)
+        validate(root, plan)
+        rounds = bookings(db, pid)
+        require(rounds, "reserve first")
+        cases, attempts, history, pending = reconcile(root, plan, rounds)
+        if submitted is not None:
+            require(
+                sorted(submitted, key=encode) == sorted(cases, key=encode),
+                "unexpected or missing runs",
+            )
+        report = summarize(plan, attempts)
+        spec = plan["sealed"]["plan"]
+        remaining = [
+            dict(
+                id=k[0],
+                arm=k[1],
+                tokens=spec["tokens"] - v["tokens"],
+                ms=spec["time_ms"] - v["ms"],
+            )
+            for k, v in sorted(attempts.items())
+        ]
+        report.update(
+            protocol=2,
+            rounds=len(rounds),
+            charged_attempts=len(history),
+            pending=[list(k) for k in pending],
+        )
+        if "study" in plan["sealed"]:
+            report["study"] = {
+                arm: {
+                    k: sum(a["study"].get(k, 0) for a in history if a["arm"] == arm)
+                    for k in (
+                        "preparation_ms",
+                        "search_ms",
+                        "stale",
+                        "citations",
+                        "negative_hit",
+                    )
+                }
+                for arm in ARMS
+            }
+        if pending:
+            report.update(
+                verified=False,
+                review_candidate=False,
+                verdict="INCONCLUSIVE" if report["verdict"] != "BLOCKED" else "BLOCKED",
+            )
         receipt = dict(
             type="decision",
             plan_id=pid,
             cases=cases,
             attempts=[attempts[k] for k in sorted(attempts)],
+            history=history,
             report=report,
         )
         if old:
@@ -470,9 +706,109 @@ def decide(root, pid, cases):
                 all(old[k] == v for k, v in receipt.items()),
                 "changed evidence or scoring",
             )
-        else:
+        if preview:
+            return dict(
+                protocol=2,
+                live="pending" if pending else "verified",
+                closed=bool(old),
+                remaining=remaining,
+                pending=report["pending"],
+                dispositions=report["dispositions"],
+                cost=report["cost"],
+                failed_checks=["scope_or_budget_or_critical"]
+                if report["verdict"] == "BLOCKED"
+                else [],
+            )
+        if not old:
             append(receipt)
         return report
+
+
+def preview(root, pid, submitted=None):
+    state = explain(root, pid)
+    if state["protocol"] == 1:
+        return dict(
+            protocol=1,
+            live="legacy",
+            historical_verdict=state["historical_verdict"],
+            review_candidate=False,
+        )
+    if not state["reservations"]:
+        return dict(protocol=2, live="unreserved", closed=False)
+    try:
+        return close(root, pid, preview=True, submitted=submitted)
+    except (ValueError, OSError, RuntimeError, KeyError, TypeError) as exc:
+        reason = str(exc)
+        # A worker can stop after claiming its directory or writing RUN_START.
+        # Keep every unclosed arm visible without accepting partial evidence.
+        if not state["decision"] and (
+            reason in {"missing start", "incomplete"}
+            or isinstance(exc, FileNotFoundError)
+        ):
+            last = state["reservations"][-1]
+            run = Path(root) / last["run"]
+            if run.is_dir() and (
+                reason in {"missing start", "incomplete"}
+                or not (run / "events.jsonl").exists()
+                or not (run / "manifest.json").exists()
+            ):
+                return dict(
+                    protocol=2,
+                    live="pending",
+                    closed=False,
+                    failed_checks=["unfinished_run"],
+                    pending=[
+                        [uid, arm] for uid, arms in last["ids"].items() for arm in arms
+                    ],
+                )
+        known = {
+            "duplicate or unrelated result",
+            "unexpected or missing runs",
+            "invalid budget event",
+            "unreserved attempt",
+            "incomplete costs",
+            "task inputs changed",
+            "prior round changed",
+            "study inputs changed",
+            "changed evidence or scoring",
+            "scoring implementation changed",
+            "old or repeated run",
+            "missing prior round",
+            "snapshot changed",
+        }
+        return dict(
+            protocol=2,
+            live="invalid",
+            closed=bool(state["decision"]),
+            failed_checks=[
+                reason.replace(" ", "_") if reason in known else type(exc).__name__
+            ],
+            ok=False,
+        )
+
+
+def decide(root, pid, cases=None):
+    """Explicit v2 finalization. Supplied locators are assertions, never selectors."""
+    return close(root, pid, submitted=cases)
+
+
+def judge(root, pid):
+    """Open the reserved directory exactly once. A crash leaves an observable gap."""
+    from ..blackbox.recorder import Recorder
+
+    state = explain(root, pid)
+    require(
+        state["protocol"] == 2 and state["reservations"] and not state["decision"],
+        "open reservation required",
+    )
+    r = state["reservations"][-1]
+    root = Path(root).resolve()
+    folder = root / r["run"]
+    require(folder.resolve() == folder, "redirected evidence")
+    folder.mkdir(parents=True, exist_ok=False)
+    return Recorder.open(folder, run_id=r["run_id"], agent="trial-judge"), dict(
+        state["registration"], reservation=r
+    )
 
 
 def record_arm(
@@ -498,6 +834,7 @@ def record_arm(
         and (status == "complete" or not success),
         "invalid arm",
     )
+    require(recorder.run_id == registration["reservation"]["run_id"], "wrong judge run")
     binding = bindings(registration, task_id, arm)
     result = dict(
         binding,
@@ -507,7 +844,12 @@ def record_arm(
         scope_violation=scope_violation,
     )
     ref = recorder.blob(encode(result))
-    meta = dict(plan_id=registration["plan_id"], id=task_id, arm=arm)
+    meta = dict(
+        plan_id=registration["plan_id"],
+        id=task_id,
+        arm=arm,
+        attempt_id=registration["reservation"]["ids"][task_id][arm],
+    )
     for unit, amount in (("tokens", tokens), ("ms", ms)):
         recorder.record(
             EventKind.BUDGET,
@@ -516,7 +858,7 @@ def record_arm(
         )
     return recorder.record(
         EventKind.EVAL_RESULT,
-        dict(meta, suite="paired-trial-v1"),
+        dict(meta, suite="paired-trial-v2"),
         refs=[ref],
         actor=Actor.JUDGE,
     )

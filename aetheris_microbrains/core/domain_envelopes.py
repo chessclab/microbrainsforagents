@@ -663,7 +663,7 @@ class BrowserDomFirewall(PolytopeSafetyEnvelope):
                 self._record([action], ["deny"], -1.0, "secret_exfil")
                 return EnvelopeVerdict(self.domain, False, "deny", "secret_in_form_input")
 
-        low_target = str(target_label or "").strip().lower()
+        low_target = "_".join(str(target_label or "").lower().replace("-", " ").split())
         if any(tok in low_target for tok in _HIGH_RISK_DOM_TARGETS):
             self._record([action], ["escalate"], 0.0, f"high_risk_ui:{low_target}")
             return EnvelopeVerdict(self.domain, False, "escalate", f"high_consequence_ui:{low_target}")

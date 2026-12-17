@@ -59,7 +59,7 @@ def collect(
         "analytical": hil._run_analytical_episode,
         "mujoco": hil._run_mujoco_episode,
     }[backend]
-    frames, audit = [], []
+    frames, audit, review_log = [], [], []
 
     def observe(pos, q, dq, tilt, nominal, filtered, now, observed, dt, intervention):
         audit.append(
@@ -82,6 +82,7 @@ def collect(
         native_lib=None,
         audit=observe,
         capture=frames,
+        review_log=review_log,
         initial_offset=offset,
     )
     n = spec.n_dof
@@ -103,7 +104,7 @@ def collect(
     )
     ts = []
     for i, dt, x, u, y, target in frames:
-        details = audit[i] if guarded else {}
+        details = dict(audit[i],review=review_log[i]) if guarded else {}
         ts.append(
             Transition(
                 obs=dict(vector=x),

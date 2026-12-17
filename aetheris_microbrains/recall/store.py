@@ -175,16 +175,22 @@ def reviewed(item, history, now):
     )
 
 
-def search(workspace_path, query, *, tokens=400, limit=5, approved=False, scope=None):
+def search(workspace_path, query, *, tokens=400, limit=5, approved=False, scope=None, lexical=None, signature=None):
     root, path, identity = workspace(workspace_path)
     with connection(path, identity) as db:
         history = reviews(path, identity)
         now = time.time()
         cache = {}
         counts = dict(invalid=0, hidden=0)
-        exact = db.execute("SELECT 1 FROM items WHERE signature=?", (query,)).fetchone()
+        if lexical not in (None,"substring","fts"):
+            raise ValueError("invalid backend")
+        exact = db.execute("SELECT 1 FROM items WHERE signature=?", (signature or query,)).fetchone()
+        if exact and signature:
+            query=signature
+        if lexical=="fts" and not ranking.has_fts(db):
+            raise ValueError("missing FTS5")
         backend = (
-            "signature" if exact else ("fts" if ranking.has_fts(db) else "substring")
+            "signature" if exact else (lexical or ("fts" if ranking.has_fts(db) else "substring"))
         )
 
         def visible(item_id, source, data):
