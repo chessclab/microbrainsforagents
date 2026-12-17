@@ -126,6 +126,7 @@ exclude = ["aetheris_microbrains.tests*"]
 "check_microbrain.py" = ["S310"]  # local daemon health/MCP probe
 "examples/*.py" = ["S311"]  # seeded simulation/benchmark examples (non-cryptographic)
 "aetheris_microbrains/core/layered_decision_engine.py" = ["S108"]  # /tmp literals inside destructive-rm denylist
+"aetheris_microbrains/core/lde_shell_analyzer.py" = ["S108"]  # /tmp literals inside destructive-rm denylist
 "aetheris_microbrains/mcp_proxy.py" = ["S310"]  # SSRF-validated proxy fetch
 "aetheris_microbrains/core/urdf_spatial_kinematics.py" = ["S314"]  # explicit DTD/entity-forbidding XML fallback
 "aetheris_microbrains/core/analytical_micro_transformer.py" = ["S105"]  # abstention marker token name

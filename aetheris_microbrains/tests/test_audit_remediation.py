@@ -313,3 +313,44 @@ def test_independent_audit_dlp_url_at_password_and_shell_hazards():
     ):
         v = decide({"tool": "execute_shell", "cmd": cmd})
         assert v["decision"] == "deny", (cmd, v)
+
+
+def test_lde_decomposition_acyclic_imports_and_reexport_parity():
+    import subprocess
+    import sys
+
+    from aetheris_microbrains.core import layered_decision_engine as lde
+
+    # Import in strict leaf-to-orchestrator order inside an isolated process without numpy.
+    code = (
+        "import sys\n"
+        "from aetheris_microbrains.core import lde_policy_paths\n"
+        "from aetheris_microbrains.core import lde_code_analyzer\n"
+        "from aetheris_microbrains.core import lde_shell_analyzer\n"
+        "from aetheris_microbrains.core import layered_decision_engine\n"
+        "assert 'numpy' not in sys.modules\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-I", "-c", code],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+    for sym in (
+        "PolicyConfig",
+        "is_protected_path",
+        "evaluate_layer0_policy",
+        "analyze_code_diff",
+        "analyze_shell_command",
+        "decide",
+        "diagnose_patch",
+    ):
+        assert hasattr(lde, sym), f"missing re-export {sym}"
+
+    lde_lines = (REPO_ROOT / "aetheris_microbrains" / "core" / "layered_decision_engine.py").read_text(
+        encoding="utf-8"
+    ).splitlines()
+    assert len(lde_lines) < 2000
