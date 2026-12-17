@@ -3,21 +3,34 @@
 from __future__ import annotations
 
 import json
+import re
+import shutil
 import sqlite3
+import time
 from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, Field
 
 from .budget import BudgetEntry, BudgetLedger
+from .consolidate import consolidate_run
+from .events import Actor, EventKind
 from .failuredb import FailureDB, FailureRecord, FixAttempt
+from .log import EventLog
+from .recorder import Recorder
 from .serve import Registry
+from .signing import load_key, sign_epoch
 from .store import Index
 
 __all__ = [
     "FixCheckResult",
+    "PruneReport",
+    "RolloverReport",
     "WorkspaceSyncReport",
     "check_fix",
+    "parse_duration_seconds",
+    "prune_runs",
+    "rollover_run",
     "sync_workspace",
 ]
 
@@ -253,3 +266,279 @@ def check_fix(
                 }
             )
     return FixCheckResult(already_failed=already_failed, matches=matches)
+
+
+_DURATION_RE = re.compile(r"^(\d+)([smhdw])$")
+_DURATION_UNITS = {"s": 1.0, "m": 60.0, "h": 3600.0, "d": 86400.0, "w": 604800.0}
+
+
+def parse_duration_seconds(spec: str) -> float:
+    """Parse a positive duration such as ``30d``, ``12h``, or ``45m``."""
+    match = _DURATION_RE.fullmatch(str(spec or "").strip().lower())
+    if not match or int(match[1]) <= 0:
+        raise ValueError(f"Expected positive duration like 30d or 12h, got {spec!r}")
+    return float(int(match[1]) * _DURATION_UNITS[match[2]])
+
+
+class PruneReport(BaseModel):
+    """Summary of chain-safe run retention and blob garbage collection."""
+
+    root: str
+    db: str
+    dry_run: bool
+    blobs_only: bool
+    consolidated: bool
+    runs_examined: int
+    runs_pruned: int
+    blobs_pruned: int
+    bytes_reclaimed: int
+    pruned_run_ids: list[str] = Field(default_factory=list)
+    kept_run_ids: list[str] = Field(default_factory=list)
+
+
+class RolloverReport(BaseModel):
+    """Summary of checkpointing a long run into a linked child run."""
+
+    parent_run_id: str
+    child_run_id: str
+    child_run_dir: str
+    parent_head_hash: str | None
+    parent_events: int
+    signed_epoch: str | None = None
+    bytes_reclaimed: int = 0
+
+
+def _dir_bytes(path: Path) -> int:
+    if not path.exists():
+        return 0
+    total = 0
+    for item in path.rglob("*"):
+        if item.is_file():
+            try:
+                total += item.stat().st_size
+            except OSError:
+                continue
+    return total
+
+
+def _prune_blob_dir(blob_dir: Path, *, dry_run: bool) -> tuple[int, int]:
+    if not blob_dir.is_dir():
+        return 0, 0
+    files = 0
+    reclaimed = 0
+    for item in list(blob_dir.rglob("*")):
+        if item.is_file():
+            try:
+                size = item.stat().st_size
+            except OSError:
+                size = 0
+            files += 1
+            reclaimed += size
+            if not dry_run:
+                item.unlink(missing_ok=True)
+    if not dry_run:
+        for subdir in sorted(blob_dir.rglob("*"), reverse=True):
+            if subdir.is_dir():
+                try:
+                    subdir.rmdir()
+                except OSError:
+                    continue
+    return files, reclaimed
+
+
+def prune_runs(
+    root: Path | str,
+    *,
+    db_path: Path | str | None = None,
+    older_than: str | None = None,
+    keep_last: int | None = None,
+    max_mb: float | None = None,
+    blobs_only: bool = False,
+    consolidate_first: bool = True,
+    dry_run: bool = False,
+    now: float | None = None,
+) -> PruneReport:
+    """Prune old Black Box runs or raw blobs safely without breaking active hash chains.
+
+    By default, consolidates and syncs runs into ``workspace.db`` before removing
+    directories so deduplicated FailureDB signatures, fix history, spend totals,
+    and run lineage survive disk cleanup.
+    """
+    root_path = Path(root).resolve()
+    target_db = Path(db_path).resolve() if db_path is not None else (root_path / "workspace.db")
+    if keep_last is not None and keep_last < 0:
+        raise ValueError("keep_last must be non-negative")
+    if max_mb is not None and max_mb < 0:
+        raise ValueError("max_mb must be non-negative")
+
+    cutoff: float | None = None
+    if older_than is not None:
+        ref_now = time.time() if now is None else float(now)
+        cutoff = ref_now - parse_duration_seconds(older_than)
+
+    runs = Registry(root_path).runs()
+
+    def _sort_key(info: Any) -> tuple[float, str]:
+        if info.created_at is not None:
+            ts = float(info.created_at)
+        else:
+            try:
+                ts = Path(info.path).stat().st_mtime
+            except OSError:
+                ts = 0.0
+        return (ts, info.run_id)
+
+    ordered = sorted(runs, key=_sort_key, reverse=True)
+    protected_ids: set[str] = set()
+    if keep_last is not None and keep_last > 0:
+        protected_ids = {info.run_id for info in ordered[:keep_last]}
+
+    entries: list[tuple[Any, Path, int, float]] = []
+    for info in ordered:
+        rdir = Path(info.path).resolve()
+        if not rdir.is_relative_to(root_path) or rdir == root_path:
+            continue
+        size = _dir_bytes(rdir / "blobs" if blobs_only else rdir)
+        ts = _sort_key(info)[0]
+        entries.append((info, rdir, size, ts))
+
+    selected_ids: set[str] = set()
+    if cutoff is not None:
+        for info, _rdir, _size, ts in entries:
+            if info.run_id not in protected_ids and ts < cutoff:
+                selected_ids.add(info.run_id)
+
+    if max_mb is not None:
+        max_bytes = int(max_mb * 1024 * 1024)
+        remaining_bytes = sum(
+            size for info, _rdir, size, _ts in entries if info.run_id not in selected_ids
+        )
+        # Evict oldest unprotected runs first until total size fits within max_mb.
+        for info, _rdir, size, _ts in reversed(entries):
+            if remaining_bytes <= max_bytes:
+                break
+            if info.run_id in protected_ids or info.run_id in selected_ids:
+                continue
+            selected_ids.add(info.run_id)
+            remaining_bytes -= size
+
+    # Preserve oldest-to-newest eviction order in the report.
+    targets = [(info, rdir, size) for info, rdir, size, _ts in reversed(entries) if info.run_id in selected_ids]
+    kept = [info.run_id for info, _rdir, _size, _ts in entries if info.run_id not in selected_ids]
+
+    consolidated = False
+    if targets and not dry_run and consolidate_first and not blobs_only:
+        for _info, rdir, _size in targets:
+            if (rdir / "events.jsonl").is_file():
+                consolidate_run(rdir)
+        sync_workspace(root_path, target_db)
+        consolidated = True
+
+    blobs_pruned = 0
+    bytes_reclaimed = 0
+    runs_pruned = 0
+    pruned_ids: list[str] = []
+
+    for info, rdir, size in targets:
+        if blobs_only:
+            count, freed = _prune_blob_dir(rdir / "blobs", dry_run=dry_run)
+            if count > 0:
+                blobs_pruned += count
+                bytes_reclaimed += freed
+                pruned_ids.append(info.run_id)
+        else:
+            b_count, _ = _prune_blob_dir(rdir / "blobs", dry_run=True)
+            blobs_pruned += b_count
+            bytes_reclaimed += size
+            runs_pruned += 1
+            pruned_ids.append(info.run_id)
+            if not dry_run:
+                shutil.rmtree(rdir)
+
+    return PruneReport(
+        root=str(root_path),
+        db=str(target_db),
+        dry_run=dry_run,
+        blobs_only=blobs_only,
+        consolidated=consolidated,
+        runs_examined=len(entries),
+        runs_pruned=runs_pruned,
+        blobs_pruned=blobs_pruned,
+        bytes_reclaimed=bytes_reclaimed,
+        pruned_run_ids=pruned_ids,
+        kept_run_ids=kept,
+    )
+
+
+def rollover_run(
+    run_dir: Path | str,
+    next_run_dir: Path | str,
+    *,
+    key_file: Path | str | None = None,
+    key_id: str = "default",
+    prune_parent_blobs: bool = False,
+    archive_parent: bool = False,
+    workspace_db: Path | str | None = None,
+) -> RolloverReport:
+    """Verify a run, optionally sign its epoch, and roll over into a linked child run."""
+    parent = Path(run_dir).resolve()
+    child_path = Path(next_run_dir).resolve()
+    if parent == child_path:
+        raise ValueError("next_run_dir must differ from run_dir")
+    if archive_parent and workspace_db is None:
+        raise ValueError("archive_parent requires workspace_db so lineage and failures are preserved")
+
+    parent_log = EventLog(parent / "events.jsonl")
+    parent_count = parent_log.verify()
+    parent_head = parent_log.last.hash if parent_log.last is not None else None
+    manifest = _read_manifest(parent)
+    agent = str(manifest.get("agent") or "unknown")
+
+    signed_sig: str | None = None
+    if key_file is not None:
+        anchor = sign_epoch(parent, load_key(key_file), key_id=key_id)
+        signed_sig = anchor.signature
+
+    child = Recorder.open(
+        child_path,
+        agent=agent,
+        parent_run_id=parent_log.run_id,
+        metadata={"rollover_from": str(parent), "parent_head_hash": parent_head},
+    )
+    try:
+        child.record(
+            EventKind.NOTE,
+            {
+                "event": "rollover_checkpoint",
+                "parent_run_id": parent_log.run_id,
+                "parent_head_hash": parent_head,
+                "parent_events": parent_count,
+                "epoch_signature": signed_sig,
+            },
+            actor=Actor.SYSTEM,
+        )
+        child_id = child.run_id
+    finally:
+        child.index.close()
+
+    if workspace_db is not None:
+        sync_workspace(parent.parent, workspace_db)
+
+    reclaimed = 0
+    if archive_parent:
+        consolidate_run(parent)
+        sync_workspace(parent.parent, workspace_db)
+        reclaimed = _dir_bytes(parent)
+        shutil.rmtree(parent)
+    elif prune_parent_blobs:
+        _, reclaimed = _prune_blob_dir(parent / "blobs", dry_run=False)
+
+    return RolloverReport(
+        parent_run_id=parent_log.run_id,
+        child_run_id=child_id,
+        child_run_dir=str(child_path),
+        parent_head_hash=parent_head,
+        parent_events=parent_count,
+        signed_epoch=signed_sig,
+        bytes_reclaimed=reclaimed,
+    )

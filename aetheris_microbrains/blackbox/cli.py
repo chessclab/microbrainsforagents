@@ -253,6 +253,43 @@ def _cmd_failures(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_prune(args: argparse.Namespace) -> int:
+    from .workspace import prune_runs
+
+    report = prune_runs(
+        args.root,
+        db_path=args.db,
+        older_than=args.older_than,
+        keep_last=args.keep_last,
+        max_mb=args.max_mb,
+        blobs_only=args.blobs_only,
+        consolidate_first=not args.no_consolidate,
+        dry_run=args.dry_run,
+    )
+    print(json.dumps(report.model_dump(), indent=2))
+    return 0
+
+
+def _cmd_rollover(args: argparse.Namespace) -> int:
+    from .workspace import rollover_run
+
+    try:
+        report = rollover_run(
+            args.run_dir,
+            args.next_run_dir,
+            key_file=args.key_file,
+            key_id=args.key_id,
+            prune_parent_blobs=args.prune_parent_blobs,
+            archive_parent=args.archive_parent,
+            workspace_db=args.db,
+        )
+    except (ChainError, OSError, ValueError) as exc:
+        print(f"FAILED: {exc}")
+        return 1
+    print(json.dumps(report.model_dump(), indent=2))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="bb", description="Black Box agent recorder")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -363,6 +400,27 @@ def main(argv: list[str] | None = None) -> int:
     failures.add_argument("query", nargs="?", default="")
     failures.add_argument("--limit", type=int, default=20)
     failures.set_defaults(func=_cmd_failures)
+
+    prune_p = sub.add_parser("prune", help="consolidate and prune old runs or raw blobs safely")
+    prune_p.add_argument("root", type=Path)
+    prune_p.add_argument("--db", type=Path, default=None)
+    prune_p.add_argument("--older-than", default=None, help="prune runs older than e.g. 30d or 12h")
+    prune_p.add_argument("--keep-last", type=int, default=None, help="always keep the N newest runs")
+    prune_p.add_argument("--max-mb", type=float, default=None, help="cap remaining storage under root to N MiB")
+    prune_p.add_argument("--blobs-only", action="store_true", help="evict blobs while keeping verifiable events.jsonl")
+    prune_p.add_argument("--no-consolidate", action="store_true", help="skip consolidating/syncing before deletion")
+    prune_p.add_argument("--dry-run", action="store_true", help="report what would be pruned without deleting")
+    prune_p.set_defaults(func=_cmd_prune)
+
+    rollover_p = sub.add_parser("rollover", help="verify and checkpoint a run into a linked child run")
+    rollover_p.add_argument("run_dir", type=Path)
+    rollover_p.add_argument("next_run_dir", type=Path)
+    rollover_p.add_argument("--key-file", type=Path, default=None, help="HMAC key file to sign the parent epoch")
+    rollover_p.add_argument("--key-id", default="default")
+    rollover_p.add_argument("--prune-parent-blobs", action="store_true")
+    rollover_p.add_argument("--archive-parent", action="store_true", help="sync to --db then delete parent dir")
+    rollover_p.add_argument("--db", type=Path, default=None, help="workspace.db path for lineage & archive sync")
+    rollover_p.set_defaults(func=_cmd_rollover)
 
     args = parser.parse_args(argv)
     return int(args.func(args))

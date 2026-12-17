@@ -161,3 +161,89 @@ def test_blackbox_failuredb_and_cli_passthrough(tmp_path, capsys):
     assert "caught" in out and "0 missed" in out
     assert main(["bb", "failures", str(db_path), "task_progress_stall"]) == 0
     assert "robotics_stall" in capsys.readouterr().out
+
+
+def test_blackbox_prune_and_rollover_preserve_chains_and_memory(tmp_path, capsys):
+    pytest.importorskip("pydantic")
+    import json
+    from aetheris_microbrains.blackbox.events import Actor, EventKind
+    from aetheris_microbrains.blackbox.failuredb import FailureDB
+    from aetheris_microbrains.blackbox.log import EventLog
+    from aetheris_microbrains.blackbox.recorder import Recorder
+    from aetheris_microbrains.blackbox.signing import generate_key, load_key, verify_epochs
+    from aetheris_microbrains.blackbox.store import Index
+    from aetheris_microbrains.blackbox.workspace import prune_runs
+    from aetheris_microbrains.cli import main
+
+    runs_root = tmp_path / "runs"
+    for i, ts in enumerate((100.0, 200.0, 300.0)):
+        rdir = runs_root / f"run_{i}"
+        with Recorder.open(rdir, agent="panda", run_id=f"run-{i}") as rec:
+            rec.record_blob(
+                EventKind.OBSERVATION,
+                {"step": i},
+                f"raw telemetry payload {i} " * 20,
+            )
+            if i == 0:
+                rec.record(
+                    EventKind.FAILURE,
+                    {"reason": "panda task_progress_stall", "failure_class": "robotics_stall"},
+                    actor=Actor.SYSTEM,
+                )
+        mpath = rdir / "manifest.json"
+        manifest = json.loads(mpath.read_text(encoding="utf-8"))
+        manifest["created_at"] = ts
+        mpath.write_text(json.dumps(manifest), encoding="utf-8")
+
+    # 1. Dry-run never removes blobs or directories
+    dry = prune_runs(runs_root, older_than="1s", keep_last=1, dry_run=True, now=300.0)
+    assert dry.dry_run is True
+    assert set(dry.pruned_run_ids) == {"run-0", "run-1"}
+    assert dry.kept_run_ids == ["run-2"]
+    assert (runs_root / "run_0").is_dir()
+
+    # 2. Blobs-only eviction reclaims blob space while EventLog.verify() remains intact
+    blobs_rep = prune_runs(runs_root, older_than="50s", keep_last=2, blobs_only=True, now=300.0)
+    assert blobs_rep.blobs_only is True
+    assert blobs_rep.blobs_pruned == 1 and blobs_rep.bytes_reclaimed > 0
+    assert blobs_rep.runs_pruned == 0
+    assert (runs_root / "run_0").is_dir()
+    assert EventLog(runs_root / "run_0" / "events.jsonl").verify() >= 3
+
+    # 3. Consolidate-then-prune deletes old run dirs while keeping FailureDB memory & lineage
+    ws_db = tmp_path / "workspace.db"
+    assert main([
+        "bb", "prune", str(runs_root),
+        "--db", str(ws_db),
+        "--keep-last", "1",
+        "--max-mb", "0",
+    ]) == 0
+    cli_rep = json.loads(capsys.readouterr().out)
+    assert cli_rep["consolidated"] is True
+    assert set(cli_rep["pruned_run_ids"]) == {"run-0", "run-1"}
+    assert cli_rep["kept_run_ids"] == ["run-2"]
+    assert not (runs_root / "run_0").exists()
+    assert not (runs_root / "run_1").exists()
+    assert (runs_root / "run_2").is_dir()
+    with Index(ws_db) as idx:
+        assert any("task_progress_stall" in r.summary for r in FailureDB(idx).all())
+        assert idx.lineage("run-0") == ["run-0"]
+
+    # 4. Epoch rollover verifies parent, signs epoch, links child, and prunes parent blobs
+    key_file = tmp_path / "epoch.key"
+    generate_key(key_file)
+    child_dir = runs_root / "run_3"
+    assert main([
+        "bb", "rollover", str(runs_root / "run_2"), str(child_dir),
+        "--key-file", str(key_file),
+        "--prune-parent-blobs",
+        "--db", str(ws_db),
+    ]) == 0
+    roll_rep = json.loads(capsys.readouterr().out)
+    assert roll_rep["parent_run_id"] == "run-2"
+    assert roll_rep["signed_epoch"]
+    assert roll_rep["bytes_reclaimed"] > 0
+    assert verify_epochs(runs_root / "run_2", load_key(key_file)) == 1
+    assert EventLog(child_dir / "events.jsonl").verify() >= 2
+    with Index(ws_db) as idx:
+        assert idx.lineage(roll_rep["child_run_id"]) == [roll_rep["child_run_id"], "run-2"]
