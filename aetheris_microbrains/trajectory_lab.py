@@ -8,7 +8,7 @@ from pathlib import Path
 FIELDS = ("episode_index", "frame_index", "timestamp", "observation.state", "action")
 
 
-def _rows(path):
+def _rows(path, *, optional=()):
     if path.suffix == ".jsonl":
         with path.open(encoding="utf-8") as file:
             for line in file:
@@ -22,7 +22,7 @@ def _rows(path):
         raise ValueError("Parquet input requires the optional pyarrow package") from exc
     reader = pq.ParquetFile(path)
     try:
-        for batch in reader.iter_batches(columns=list(FIELDS), batch_size=512):
+        for batch in reader.iter_batches(columns=list(FIELDS) + [key for key in optional if key in reader.schema_arrow.names], batch_size=512):
             yield from batch.to_pylist()
     finally:
         reader.close()

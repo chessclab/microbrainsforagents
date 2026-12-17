@@ -22,6 +22,8 @@ def register(sub):
             parser.add_argument("--output", type=Path, default=Path("microbrains.html"))
         if command == "models":
             actions = parser.add_subparsers(dest="action", required=True)
+            world = actions.add_parser("world", help="Inspect a local dynamics artifact reference")
+            world.add_argument("path", type=Path)
             for name in (
                 "list",
                 "metrics",
@@ -135,6 +137,9 @@ def run(args):
             latency_ms=args.latency_ms,
             shadow=args.shadow,
         )
+    if args.action == "world":
+        from .world.registry import current
+        return dict(kind="offline-dynamics", registry=str(args.path), **current(args.path))
     if args.action == "metrics":
         return sdk.runs(workspace)
     if args.action == "list":

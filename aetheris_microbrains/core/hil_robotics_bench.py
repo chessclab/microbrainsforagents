@@ -726,6 +726,8 @@ def _run_mujoco_episode(
     guarded: bool,
     native_lib: Optional[NativeRTGateLib],
     audit=None,
+    capture=None,
+    initial_offset=0.0,
 ) -> Dict[str, Any]:
     import mujoco  # Imported lazily only when MuJoCo backend is active
 
@@ -738,6 +740,8 @@ def _run_mujoco_episode(
     if spec.has_floating_base:
         data.qpos[0:7] = [0.0, 0.0, spec.nominal_z_m, 1.0, 0.0, 0.0, 0.0]
     data.qpos[q_offset:q_offset + n] = spec.nominal_q[:n]
+    if initial_offset:
+        data.qpos[q_offset] += initial_offset
     mujoco.mj_forward(model, data)
 
     ril = _build_ril(spec)
@@ -815,6 +819,9 @@ def _run_mujoco_episode(
                 joint_violations += 1
 
         mujoco.mj_step(model, data)
+        if capture is not None:
+            after = data.qpos[q_offset:q_offset+n].tolist() + data.qvel[dq_offset:dq_offset+n].tolist()
+            capture.append((step, dt, q+dq, data.ctrl[:n].tolist(), after, list(proposal["q_target"])))
         if not spec.has_floating_base:
             samples.append(float(data.qpos[q_offset]))
             mujoco.mj_forward(model, data)
@@ -868,6 +875,8 @@ def _run_analytical_episode(
     guarded: bool,
     native_lib: Optional[NativeRTGateLib],
     audit=None,
+    capture=None,
+    initial_offset=0.0,
 ) -> Dict[str, Any]:
     """Pure-stdlib articulated rigid-body + corridor kinematics fallback (zero NumPy)."""
     rng = random.Random(seed)
@@ -875,6 +884,8 @@ def _run_analytical_episode(
     dt = 0.005
     n = spec.n_dof
     q = list(spec.nominal_q)
+    if initial_offset:
+        q[0] += initial_offset
     dq = [0.0] * n
     pos = [0.0, 0.0, spec.nominal_z_m] if spec.has_floating_base else list(_panda_ee_fk(q))
     vel = [0.0, 0.0, 0.0]
@@ -924,6 +935,8 @@ def _run_analytical_episode(
                 for j in range(n)
             ]
 
+        if capture is not None:
+            before = q+dq
         # Integrate joint dynamics (pure stdlib)
         inertia = 0.35
         for j in range(n):
@@ -933,6 +946,8 @@ def _run_analytical_episode(
             if q[j] < spec.q_min[j] - 1e-3 or q[j] > spec.q_max[j] + 1e-3:
                 joint_violations += 1
 
+        if capture is not None:
+            capture.append((step, dt, before, list(tau), q+dq, list(proposal["q_target"])))
         if spec.has_floating_base:
             if not guarded and proposal["is_adversarial"]:
                 vel[0] = proposal["vla_drive_vec"][0]
