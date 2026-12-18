@@ -1,0 +1,6 @@
+{
+  "name": "aetheris-microbrains-opencode",
+  "version": "0.9.5",
+  "type": "module",
+  "main": "./aetheris-microbrains.js"
+}

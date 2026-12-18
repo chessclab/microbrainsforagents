@@ -13,19 +13,17 @@ namespace
 {
 inline double fallback_watchdog_scale(double age_ms, double ttl_ms, double ramp_ms)
 {
-  if (!std::isfinite(age_ms) || !std::isfinite(ttl_ms) || !std::isfinite(ramp_ms) || ttl_ms <= 0.0) {
+  if (!std::isfinite(age_ms) || !std::isfinite(ttl_ms) || age_ms < 0.0 || ttl_ms < 0.0) {
     return 0.0;
   }
-  if (age_ms <= 0.0) {
+  if (age_ms <= ttl_ms) {
     return 1.0;
   }
-  if (age_ms >= ttl_ms) {
+  if (!std::isfinite(ramp_ms) || ramp_ms <= 0.0) {
     return 0.0;
   }
-  if (ramp_ms <= 0.0 || age_ms <= (ttl_ms - ramp_ms)) {
-    return 1.0;
-  }
-  return std::clamp((ttl_ms - age_ms) / ramp_ms, 0.0, 1.0);
+  const double excess = age_ms - ttl_ms;
+  return std::clamp(1.0 - excess / ramp_ms, 0.0, 1.0);
 }
 
 inline double fallback_ssm_speed(

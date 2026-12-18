@@ -7,6 +7,8 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from aetheris_microbrains import install_openhands, install_zcode
 from aetheris_microbrains.cli import main as cli_main
 from aetheris_microbrains.core import ast_inspector, ifc_journal, policy_paths, rust_shim, shell_inspector
@@ -101,7 +103,7 @@ def test_use_rust_shim_across_claude_codex_zcode_openhands(tmp_path, monkeypatch
 
 def test_rust_aetheris_gate_release_binary_live_probes():
     if not RUST_GATE_RELEASE.is_file():
-        return
+        pytest.skip(f"Rust aetheris-gate release binary not built at {RUST_GATE_RELEASE}")
 
     st = subprocess.run([str(RUST_GATE_RELEASE), "--self-test"], capture_output=True, text=True, check=False)
     assert st.returncode == 0, st.stderr
