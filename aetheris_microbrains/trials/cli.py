@@ -23,6 +23,7 @@ def register(actions):
         "rehearse",
         "study",
         "mine",
+        "review-cases",
     ):
         parser = sub.add_parser(op)
         parser.add_argument("--workspace", type=Path, default=argparse.SUPPRESS)
@@ -41,7 +42,7 @@ def register(actions):
             parser.add_argument("--plan-id", required=True)
         if op == "rehearse":
             parser.add_argument("--run", type=Path, required=True)
-        if op in ("prioritize", "sweep"):
+        if op in ("prioritize", "sweep", "review-cases"):
             parser.add_argument("--cases", type=Path, required=True)
         if op == "sweep":
             parser.add_argument("--tokens", nargs="+", type=int, required=True)
@@ -61,6 +62,9 @@ def run(args):
         if op == "mine":
             from .study import mine
             return mine(root, args.out)
+        if op == "review-cases":
+            from .review import review
+            return review(root,args.cases)
         if op == "migration-report":
             with registry.ledger(root, readonly=True) as (db, _):
                 return {

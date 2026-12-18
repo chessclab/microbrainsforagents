@@ -5,6 +5,18 @@ from .evidence import digest, encode
 from ..core.robotics_runtime_factory import build_hardened_stack
 
 
+def vector_match(left, right, tolerance=1e-6):
+    if left is None or right is None:
+        return "unavailable"
+    if len(left) != len(right):
+        return "mismatched"
+    return (
+        "matched"
+        if all(abs(a - b) <= tolerance for a, b in zip(left, right))
+        else "mismatched"
+    )
+
+
 def go2(record):
     spec = sim.hil.HIL_ROBOT_SPECS["unitree_go2"]
     n = spec.n_dof
@@ -43,6 +55,8 @@ def go2(record):
             )
             if name in ("velocity", "aligned"):
                 plan.update(pos=list(info["pos"]), vel=list(review["velocity"]))
+            if name == "original":
+                original_plan = dict(plan)
             result = stack.step(
                 list(info["pos"]),
                 [list(nominal)],
@@ -141,7 +155,59 @@ def go2(record):
             unmatched.append("packet_flag")
         if review["confidence"] != 0.9:
             unmatched.append("confidence")
-        unmatched.append("position_velocity_context")
+        if any(
+            original_plan.get(k) != v
+            for k, v in (("pos", info["pos"]), ("vel", review["velocity"]))
+        ):
+            unmatched.append("position_velocity_context")
+        execution = full["execution"]
+        chunk = full["chunk_result"].get("verified_chunk")
+        stages = dict(
+            measured_state=dict(
+                status=vector_match(q, original_plan.get("q")),
+                dq=vector_match(dq, original_plan.get("dq")),
+                reason=measured.reason,
+            ),
+            target_input=dict(status=vector_match(info["target"], original_plan["q"])),
+            shared_target_review=dict(
+                status="mismatched" if comparison["disagreement"] else "matched"
+            ),
+            recovery_aligned=dict(
+                status="mismatched"
+                if comparison["recovery_disagreement"]
+                else "matched"
+            ),
+            chunk=dict(status="unavailable", stack_output=chunk[0] if chunk else None),
+            cbf=dict(
+                status="unavailable",
+                benchmark_input=review["candidate"],
+                benchmark_output=info["filtered"],
+                backup=review["backup"],
+            ),
+            final_action=dict(status=vector_match(info["filtered"], full["action"])),
+            simulator_input=dict(
+                status=vector_match(info["filtered"], t.action.vector)
+            ),
+        )
+        first = next(
+            (name for name, stage in stages.items() if stage["status"] == "mismatched"),
+            None,
+        )
+        comparison.update(
+            stages=stages,
+            first_mismatch=first,
+            stack_stages=execution["stages"],
+            assessed=execution["assessed"],
+            returned=execution["returned"],
+            clock=execution["clock"],
+            stack_revision=execution["config_digest"],
+            units=execution["units"],
+            joint_order=record.contract.joints,
+            simulator_clock=record.contract.clock,
+            output_difference_unattributed=stages["final_action"]["status"]
+            == "mismatched"
+            and not comparison["disagreement"],
+        )
         rows.append(
             dict(
                 tick=tick,
@@ -170,6 +236,21 @@ def go2(record):
         )
     return dict(
         traces=rows,
+        comparison_counts={
+            stage: {
+                status: sum(
+                    r["shared_review"]["stages"][stage]["status"] == status
+                    for r in rows
+                )
+                for status in ("matched", "mismatched", "unavailable")
+            }
+            for stage in rows[0]["shared_review"]["stages"]
+        },
+        unattributed_ticks=[
+            r["tick"]
+            for r in rows
+            if r["shared_review"]["output_difference_unattributed"]
+        ],
         recovery_disagreements=sum(
             r["shared_review"]["recovery_disagreement"] for r in rows
         ),
@@ -200,7 +281,36 @@ def progress(record):
             and abs(x - result["goal_rad"][len(reached)]) <= result["tolerance_rad"]
         ):
             reached.append(round(i * dt, 6))
+    segments = []
+    start = 0
+    for end in [round(t / dt) for t in reached] + (
+        [len(ts)] if len(reached) < 3 else []
+    ):
+        part = ts[start:end]
+        active = [bool(t.info.get("intervened", False)) for t in part]
+        segments.append(
+            dict(
+                waypoint=len(segments) + 1,
+                duration_s=round(len(part) * dt, 6),
+                intervention_s=round(sum(active) * dt, 6),
+                recovery_s=round(
+                    sum(
+                        str(t.info.get("review", {}).get("reason", "")).startswith(
+                            "recovery_hysteresis"
+                        )
+                        for t in part
+                    )
+                    * dt,
+                    6,
+                ),
+                intervention_runs=sum(
+                    a and (i == 0 or not active[i - 1]) for i, a in enumerate(active)
+                ),
+            )
+        )
+        start = end
     result.update(ts[0].info["scenario"]["outcomes"])
+    result["segments"] = segments
     result.update(
         waypoint_times_s=reached,
         interventions=sum(t.info.get("intervened", False) for t in ts),
@@ -237,13 +347,22 @@ def panda(backend):
                 )
             ):
                 raise ValueError("unmatched initial conditions")
+
+            base, guard = progress(a), progress(b)
             pairs.append(
                 dict(
                     seed=seed,
                     offset=offset,
                     disturbed=disturbed,
-                    baseline=progress(a),
-                    guarded=progress(b),
+                    baseline=base,
+                    guarded=guard,
+                    segment_delta_s=[
+                        round(y["duration_s"] - x["duration_s"], 6)
+                        for x, y in zip(
+                            base["segments"][: base["reached"]],
+                            guard["segments"][: guard["reached"]],
+                        )
+                    ],
                 )
             )
     return dict(

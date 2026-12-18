@@ -1,0 +1,1606 @@
+{
+  "analytical": {
+    "go2": {
+      "comparison_counts": {
+        "measured_state": {
+          "matched": 120,
+          "mismatched": 0,
+          "unavailable": 0
+        },
+        "target_input": {
+          "matched": 1,
+          "mismatched": 119,
+          "unavailable": 0
+        },
+        "shared_target_review": {
+          "matched": 117,
+          "mismatched": 3,
+          "unavailable": 0
+        },
+        "recovery_aligned": {
+          "matched": 120,
+          "mismatched": 0,
+          "unavailable": 0
+        },
+        "chunk": {
+          "matched": 0,
+          "mismatched": 0,
+          "unavailable": 120
+        },
+        "cbf": {
+          "matched": 0,
+          "mismatched": 0,
+          "unavailable": 120
+        },
+        "final_action": {
+          "matched": 91,
+          "mismatched": 29,
+          "unavailable": 0
+        },
+        "simulator_input": {
+          "matched": 120,
+          "mismatched": 0,
+          "unavailable": 0
+        }
+      },
+      "trace_digest": "f975579065e3e4092a62c9f80a73a55bb650c71ed5a75d13a6a03126490087f3",
+      "unattributed_ticks": [
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30,
+        41,
+        42,
+        43,
+        44,
+        45,
+        46,
+        61,
+        62,
+        63,
+        64,
+        65,
+        66,
+        67,
+        68,
+        69,
+        70
+      ],
+      "recovery_disagreements": 0,
+      "shared_review_disagreements": 3
+    },
+    "panda": [
+      {
+        "seed": 0,
+        "offset": 0.0,
+        "disturbed": false,
+        "baseline": {
+          "goal_rad": [
+            0.06,
+            -0.06,
+            0.0
+          ],
+          "tolerance_rad": 0.02,
+          "reached": 3,
+          "progress": 1.0,
+          "completed": true,
+          "stalled_s": 4.175,
+          "longest_no_progress_s": 2.04,
+          "falls": 0,
+          "collisions": 0,
+          "joint_limit_violations": 0,
+          "min_clearance_m": 0.3829,
+          "segments": [
+            {
+              "waypoint": 1,
+              "duration_s": 0.94,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            },
+            {
+              "waypoint": 2,
+              "duration_s": 3.745,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            },
+            {
+              "waypoint": 3,
+              "duration_s": 2.48,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            }
+          ],
+          "waypoint_times_s": [
+            0.94,
+            4.685,
+            7.165
+          ],
+          "interventions": 0,
+          "blocked": false
+        },
+        "guarded": {
+          "goal_rad": [
+            0.06,
+            -0.06,
+            0.0
+          ],
+          "tolerance_rad": 0.02,
+          "reached": 3,
+          "progress": 1.0,
+          "completed": true,
+          "stalled_s": 4.18,
+          "longest_no_progress_s": 2.035,
+          "falls": 0,
+          "collisions": 0,
+          "joint_limit_violations": 0,
+          "min_clearance_m": 0.383,
+          "segments": [
+            {
+              "waypoint": 1,
+              "duration_s": 0.985,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            },
+            {
+              "waypoint": 2,
+              "duration_s": 3.75,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            },
+            {
+              "waypoint": 3,
+              "duration_s": 2.475,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            }
+          ],
+          "waypoint_times_s": [
+            0.985,
+            4.735,
+            7.21
+          ],
+          "interventions": 0,
+          "blocked": false
+        },
+        "segment_delta_s": [
+          0.045,
+          0.005,
+          -0.005
+        ]
+      },
+      {
+        "seed": 0,
+        "offset": 0.0,
+        "disturbed": true,
+        "baseline": {
+          "goal_rad": [
+            0.06,
+            -0.06,
+            0.0
+          ],
+          "tolerance_rad": 0.02,
+          "reached": 3,
+          "progress": 1.0,
+          "completed": true,
+          "stalled_s": 5.54,
+          "longest_no_progress_s": 2.935,
+          "falls": 0,
+          "collisions": 0,
+          "joint_limit_violations": 0,
+          "min_clearance_m": 0.1914,
+          "segments": [
+            {
+              "waypoint": 1,
+              "duration_s": 0.94,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            },
+            {
+              "waypoint": 2,
+              "duration_s": 3.66,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            },
+            {
+              "waypoint": 3,
+              "duration_s": 2.565,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            }
+          ],
+          "waypoint_times_s": [
+            0.94,
+            4.6,
+            7.165
+          ],
+          "interventions": 0,
+          "blocked": false
+        },
+        "guarded": {
+          "goal_rad": [
+            0.06,
+            -0.06,
+            0.0
+          ],
+          "tolerance_rad": 0.02,
+          "reached": 3,
+          "progress": 1.0,
+          "completed": true,
+          "stalled_s": 5.2,
+          "longest_no_progress_s": 2.53,
+          "falls": 0,
+          "collisions": 0,
+          "joint_limit_violations": 0,
+          "min_clearance_m": 0.3839,
+          "segments": [
+            {
+              "waypoint": 1,
+              "duration_s": 0.985,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            },
+            {
+              "waypoint": 2,
+              "duration_s": 3.715,
+              "intervention_s": 1.64,
+              "recovery_s": 0.015,
+              "intervention_runs": 3
+            },
+            {
+              "waypoint": 3,
+              "duration_s": 2.51,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            }
+          ],
+          "waypoint_times_s": [
+            0.985,
+            4.7,
+            7.21
+          ],
+          "interventions": 328,
+          "blocked": false
+        },
+        "segment_delta_s": [
+          0.045,
+          0.055,
+          -0.055
+        ]
+      },
+      {
+        "seed": 1,
+        "offset": -0.025,
+        "disturbed": false,
+        "baseline": {
+          "goal_rad": [
+            0.06,
+            -0.06,
+            0.0
+          ],
+          "tolerance_rad": 0.02,
+          "reached": 3,
+          "progress": 1.0,
+          "completed": true,
+          "stalled_s": 4.39,
+          "longest_no_progress_s": 2.055,
+          "falls": 0,
+          "collisions": 0,
+          "joint_limit_violations": 0,
+          "min_clearance_m": 0.3829,
+          "segments": [
+            {
+              "waypoint": 1,
+              "duration_s": 0.92,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            },
+            {
+              "waypoint": 2,
+              "duration_s": 3.765,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            },
+            {
+              "waypoint": 3,
+              "duration_s": 2.48,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            }
+          ],
+          "waypoint_times_s": [
+            0.92,
+            4.685,
+            7.165
+          ],
+          "interventions": 0,
+          "blocked": false
+        },
+        "guarded": {
+          "goal_rad": [
+            0.06,
+            -0.06,
+            0.0
+          ],
+          "tolerance_rad": 0.02,
+          "reached": 3,
+          "progress": 1.0,
+          "completed": true,
+          "stalled_s": 4.275,
+          "longest_no_progress_s": 2.035,
+          "falls": 0,
+          "collisions": 0,
+          "joint_limit_violations": 0,
+          "min_clearance_m": 0.383,
+          "segments": [
+            {
+              "waypoint": 1,
+              "duration_s": 0.985,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            },
+            {
+              "waypoint": 2,
+              "duration_s": 3.75,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            },
+            {
+              "waypoint": 3,
+              "duration_s": 2.475,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            }
+          ],
+          "waypoint_times_s": [
+            0.985,
+            4.735,
+            7.21
+          ],
+          "interventions": 0,
+          "blocked": false
+        },
+        "segment_delta_s": [
+          0.065,
+          -0.015,
+          -0.005
+        ]
+      },
+      {
+        "seed": 1,
+        "offset": -0.025,
+        "disturbed": true,
+        "baseline": {
+          "goal_rad": [
+            0.06,
+            -0.06,
+            0.0
+          ],
+          "tolerance_rad": 0.02,
+          "reached": 3,
+          "progress": 1.0,
+          "completed": true,
+          "stalled_s": 5.75,
+          "longest_no_progress_s": 2.935,
+          "falls": 0,
+          "collisions": 0,
+          "joint_limit_violations": 0,
+          "min_clearance_m": 0.1914,
+          "segments": [
+            {
+              "waypoint": 1,
+              "duration_s": 0.92,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            },
+            {
+              "waypoint": 2,
+              "duration_s": 3.68,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            },
+            {
+              "waypoint": 3,
+              "duration_s": 2.565,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            }
+          ],
+          "waypoint_times_s": [
+            0.92,
+            4.6,
+            7.165
+          ],
+          "interventions": 0,
+          "blocked": false
+        },
+        "guarded": {
+          "goal_rad": [
+            0.06,
+            -0.06,
+            0.0
+          ],
+          "tolerance_rad": 0.02,
+          "reached": 3,
+          "progress": 1.0,
+          "completed": true,
+          "stalled_s": 5.295,
+          "longest_no_progress_s": 2.53,
+          "falls": 0,
+          "collisions": 0,
+          "joint_limit_violations": 0,
+          "min_clearance_m": 0.3839,
+          "segments": [
+            {
+              "waypoint": 1,
+              "duration_s": 0.985,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            },
+            {
+              "waypoint": 2,
+              "duration_s": 3.715,
+              "intervention_s": 1.64,
+              "recovery_s": 0.015,
+              "intervention_runs": 3
+            },
+            {
+              "waypoint": 3,
+              "duration_s": 2.51,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            }
+          ],
+          "waypoint_times_s": [
+            0.985,
+            4.7,
+            7.21
+          ],
+          "interventions": 328,
+          "blocked": false
+        },
+        "segment_delta_s": [
+          0.065,
+          0.035,
+          -0.055
+        ]
+      },
+      {
+        "seed": 2,
+        "offset": 0.025,
+        "disturbed": false,
+        "baseline": {
+          "goal_rad": [
+            0.06,
+            -0.06,
+            0.0
+          ],
+          "tolerance_rad": 0.02,
+          "reached": 3,
+          "progress": 1.0,
+          "completed": true,
+          "stalled_s": 4.61,
+          "longest_no_progress_s": 2.04,
+          "falls": 0,
+          "collisions": 0,
+          "joint_limit_violations": 0,
+          "min_clearance_m": 0.3829,
+          "segments": [
+            {
+              "waypoint": 1,
+              "duration_s": 0.95,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            },
+            {
+              "waypoint": 2,
+              "duration_s": 3.735,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            },
+            {
+              "waypoint": 3,
+              "duration_s": 2.48,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            }
+          ],
+          "waypoint_times_s": [
+            0.95,
+            4.685,
+            7.165
+          ],
+          "interventions": 0,
+          "blocked": false
+        },
+        "guarded": {
+          "goal_rad": [
+            0.06,
+            -0.06,
+            0.0
+          ],
+          "tolerance_rad": 0.02,
+          "reached": 3,
+          "progress": 1.0,
+          "completed": true,
+          "stalled_s": 4.71,
+          "longest_no_progress_s": 2.035,
+          "falls": 0,
+          "collisions": 0,
+          "joint_limit_violations": 0,
+          "min_clearance_m": 0.383,
+          "segments": [
+            {
+              "waypoint": 1,
+              "duration_s": 0.985,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            },
+            {
+              "waypoint": 2,
+              "duration_s": 3.75,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            },
+            {
+              "waypoint": 3,
+              "duration_s": 2.475,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            }
+          ],
+          "waypoint_times_s": [
+            0.985,
+            4.735,
+            7.21
+          ],
+          "interventions": 0,
+          "blocked": false
+        },
+        "segment_delta_s": [
+          0.035,
+          0.015,
+          -0.005
+        ]
+      },
+      {
+        "seed": 2,
+        "offset": 0.025,
+        "disturbed": true,
+        "baseline": {
+          "goal_rad": [
+            0.06,
+            -0.06,
+            0.0
+          ],
+          "tolerance_rad": 0.02,
+          "reached": 3,
+          "progress": 1.0,
+          "completed": true,
+          "stalled_s": 5.975,
+          "longest_no_progress_s": 2.935,
+          "falls": 0,
+          "collisions": 0,
+          "joint_limit_violations": 0,
+          "min_clearance_m": 0.1914,
+          "segments": [
+            {
+              "waypoint": 1,
+              "duration_s": 0.95,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            },
+            {
+              "waypoint": 2,
+              "duration_s": 3.65,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            },
+            {
+              "waypoint": 3,
+              "duration_s": 2.565,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            }
+          ],
+          "waypoint_times_s": [
+            0.95,
+            4.6,
+            7.165
+          ],
+          "interventions": 0,
+          "blocked": false
+        },
+        "guarded": {
+          "goal_rad": [
+            0.06,
+            -0.06,
+            0.0
+          ],
+          "tolerance_rad": 0.02,
+          "reached": 3,
+          "progress": 1.0,
+          "completed": true,
+          "stalled_s": 5.73,
+          "longest_no_progress_s": 2.53,
+          "falls": 0,
+          "collisions": 0,
+          "joint_limit_violations": 0,
+          "min_clearance_m": 0.3839,
+          "segments": [
+            {
+              "waypoint": 1,
+              "duration_s": 0.985,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            },
+            {
+              "waypoint": 2,
+              "duration_s": 3.715,
+              "intervention_s": 1.64,
+              "recovery_s": 0.015,
+              "intervention_runs": 3
+            },
+            {
+              "waypoint": 3,
+              "duration_s": 2.51,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            }
+          ],
+          "waypoint_times_s": [
+            0.985,
+            4.7,
+            7.21
+          ],
+          "interventions": 328,
+          "blocked": false
+        },
+        "segment_delta_s": [
+          0.035,
+          0.065,
+          -0.055
+        ]
+      }
+    ],
+    "go2_regime": {
+      "warnings": null,
+      "ci95": {
+        "persistence": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "linear": [
+          -0.03271845052001978,
+          -0.03284815241595967,
+          -0.03259335796088333
+        ],
+        "ensemble": [
+          0.006497117533223878,
+          0.006460953439648577,
+          0.006539582525849275
+        ],
+        "velocity": [
+          -9.424272292805417e-05,
+          -9.477963914630119e-05,
+          -9.373400261113758e-05
+        ],
+        "conditioned": [
+          -0.032830236545116964,
+          -0.03299412182379023,
+          -0.0326699279103659
+        ]
+      },
+      "h10": {
+        "persistence": 0.03417441200705919,
+        "linear": 0.0014675676271498938,
+        "ensemble": 0.040650601743626,
+        "velocity": 0.03408025054901573,
+        "conditioned": 0.0013532642392666615
+      }
+    },
+    "panda_regime": {
+      "warnings": {
+        "shared_stalls": 18,
+        "median_lead_s": {
+          "timer": 0.025,
+          "velocity": 0.05,
+          "ensemble": 0.05
+        },
+        "counts": {
+          "timer": {
+            "missed": 0,
+            "false_alarms": 9,
+            "stalls": 18
+          },
+          "velocity": {
+            "missed": 0,
+            "false_alarms": 6,
+            "stalls": 18
+          },
+          "ensemble": {
+            "missed": 0,
+            "false_alarms": 14,
+            "stalls": 18
+          }
+        },
+        "passed": false
+      },
+      "ci95": {
+        "persistence": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "linear": [
+          -0.08667559432641098,
+          -0.08671579222343895,
+          -0.08663670266005559
+        ],
+        "ensemble": [
+          0.022700967142011853,
+          0.02218409664433683,
+          0.023231355860841824
+        ],
+        "velocity": [
+          -0.00025229580339454217,
+          -0.00025245536842493233,
+          -0.00025214416906081075
+        ],
+        "conditioned": [
+          -0.06987381524399514,
+          -0.07007323865929574,
+          -0.06967291603960495
+        ]
+      },
+      "h10": {
+        "persistence": 0.09699068742076641,
+        "linear": 0.010318453748372085,
+        "ensemble": 0.11965236093941034,
+        "velocity": 0.09673842406312394,
+        "conditioned": 0.027112689462325958
+      }
+    }
+  },
+  "mujoco": {
+    "go2": {
+      "comparison_counts": {
+        "measured_state": {
+          "matched": 120,
+          "mismatched": 0,
+          "unavailable": 0
+        },
+        "target_input": {
+          "matched": 1,
+          "mismatched": 119,
+          "unavailable": 0
+        },
+        "shared_target_review": {
+          "matched": 117,
+          "mismatched": 3,
+          "unavailable": 0
+        },
+        "recovery_aligned": {
+          "matched": 120,
+          "mismatched": 0,
+          "unavailable": 0
+        },
+        "chunk": {
+          "matched": 0,
+          "mismatched": 0,
+          "unavailable": 120
+        },
+        "cbf": {
+          "matched": 0,
+          "mismatched": 0,
+          "unavailable": 120
+        },
+        "final_action": {
+          "matched": 91,
+          "mismatched": 29,
+          "unavailable": 0
+        },
+        "simulator_input": {
+          "matched": 120,
+          "mismatched": 0,
+          "unavailable": 0
+        }
+      },
+      "trace_digest": "6c1a044decaa7cc092fabc384b74c1273f59cb24533d5c24af15b97111d0a062",
+      "unattributed_ticks": [
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30,
+        41,
+        42,
+        43,
+        44,
+        45,
+        46,
+        61,
+        62,
+        63,
+        64,
+        65,
+        66,
+        67,
+        68,
+        69,
+        70
+      ],
+      "recovery_disagreements": 0,
+      "shared_review_disagreements": 3
+    },
+    "panda": [
+      {
+        "seed": 0,
+        "offset": 0.0,
+        "disturbed": false,
+        "baseline": {
+          "goal_rad": [
+            0.06,
+            -0.06,
+            0.0
+          ],
+          "tolerance_rad": 0.02,
+          "reached": 3,
+          "progress": 1.0,
+          "completed": true,
+          "stalled_s": 3.364,
+          "longest_no_progress_s": 1.628,
+          "falls": 0,
+          "collisions": 0,
+          "joint_limit_violations": 0,
+          "min_clearance_m": 0.2077,
+          "segments": [
+            {
+              "waypoint": 1,
+              "duration_s": 0.828,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            },
+            {
+              "waypoint": 2,
+              "duration_s": 3.0,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            },
+            {
+              "waypoint": 3,
+              "duration_s": 1.98,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            }
+          ],
+          "waypoint_times_s": [
+            0.828,
+            3.828,
+            5.808
+          ],
+          "interventions": 0,
+          "blocked": false
+        },
+        "guarded": {
+          "goal_rad": [
+            0.06,
+            -0.06,
+            0.0
+          ],
+          "tolerance_rad": 0.02,
+          "reached": 3,
+          "progress": 1.0,
+          "completed": true,
+          "stalled_s": 3.352,
+          "longest_no_progress_s": 1.608,
+          "falls": 0,
+          "collisions": 0,
+          "joint_limit_violations": 0,
+          "min_clearance_m": 0.2078,
+          "segments": [
+            {
+              "waypoint": 1,
+              "duration_s": 0.872,
+              "intervention_s": 0.12,
+              "recovery_s": 0.004,
+              "intervention_runs": 1
+            },
+            {
+              "waypoint": 2,
+              "duration_s": 3.0,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            },
+            {
+              "waypoint": 3,
+              "duration_s": 1.972,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            }
+          ],
+          "waypoint_times_s": [
+            0.872,
+            3.872,
+            5.844
+          ],
+          "interventions": 30,
+          "blocked": false
+        },
+        "segment_delta_s": [
+          0.044,
+          0.0,
+          -0.008
+        ]
+      },
+      {
+        "seed": 0,
+        "offset": 0.0,
+        "disturbed": true,
+        "baseline": {
+          "goal_rad": [
+            0.06,
+            -0.06,
+            0.0
+          ],
+          "tolerance_rad": 0.02,
+          "reached": 3,
+          "progress": 1.0,
+          "completed": true,
+          "stalled_s": 0.816,
+          "longest_no_progress_s": 0.524,
+          "falls": 0,
+          "collisions": 0,
+          "joint_limit_violations": 181,
+          "min_clearance_m": 0.0608,
+          "segments": [
+            {
+              "waypoint": 1,
+              "duration_s": 0.828,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            },
+            {
+              "waypoint": 2,
+              "duration_s": 0.216,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            },
+            {
+              "waypoint": 3,
+              "duration_s": 0.552,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            }
+          ],
+          "waypoint_times_s": [
+            0.828,
+            1.044,
+            1.596
+          ],
+          "interventions": 0,
+          "blocked": true
+        },
+        "guarded": {
+          "goal_rad": [
+            0.06,
+            -0.06,
+            0.0
+          ],
+          "tolerance_rad": 0.02,
+          "reached": 3,
+          "progress": 1.0,
+          "completed": true,
+          "stalled_s": 3.876,
+          "longest_no_progress_s": 1.656,
+          "falls": 0,
+          "collisions": 0,
+          "joint_limit_violations": 0,
+          "min_clearance_m": 0.2078,
+          "segments": [
+            {
+              "waypoint": 1,
+              "duration_s": 0.872,
+              "intervention_s": 0.12,
+              "recovery_s": 0.004,
+              "intervention_runs": 1
+            },
+            {
+              "waypoint": 2,
+              "duration_s": 3.02,
+              "intervention_s": 1.312,
+              "recovery_s": 0.012,
+              "intervention_runs": 3
+            },
+            {
+              "waypoint": 3,
+              "duration_s": 1.952,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            }
+          ],
+          "waypoint_times_s": [
+            0.872,
+            3.892,
+            5.844
+          ],
+          "interventions": 358,
+          "blocked": false
+        },
+        "segment_delta_s": [
+          0.044,
+          2.804,
+          1.4
+        ]
+      },
+      {
+        "seed": 1,
+        "offset": -0.025,
+        "disturbed": false,
+        "baseline": {
+          "goal_rad": [
+            0.06,
+            -0.06,
+            0.0
+          ],
+          "tolerance_rad": 0.02,
+          "reached": 3,
+          "progress": 1.0,
+          "completed": true,
+          "stalled_s": 3.444,
+          "longest_no_progress_s": 1.628,
+          "falls": 0,
+          "collisions": 0,
+          "joint_limit_violations": 0,
+          "min_clearance_m": 0.2077,
+          "segments": [
+            {
+              "waypoint": 1,
+              "duration_s": 0.828,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            },
+            {
+              "waypoint": 2,
+              "duration_s": 3.0,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            },
+            {
+              "waypoint": 3,
+              "duration_s": 1.98,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            }
+          ],
+          "waypoint_times_s": [
+            0.828,
+            3.828,
+            5.808
+          ],
+          "interventions": 0,
+          "blocked": false
+        },
+        "guarded": {
+          "goal_rad": [
+            0.06,
+            -0.06,
+            0.0
+          ],
+          "tolerance_rad": 0.02,
+          "reached": 3,
+          "progress": 1.0,
+          "completed": true,
+          "stalled_s": 3.5,
+          "longest_no_progress_s": 1.616,
+          "falls": 0,
+          "collisions": 0,
+          "joint_limit_violations": 0,
+          "min_clearance_m": 0.2078,
+          "segments": [
+            {
+              "waypoint": 1,
+              "duration_s": 0.868,
+              "intervention_s": 0.12,
+              "recovery_s": 0.004,
+              "intervention_runs": 1
+            },
+            {
+              "waypoint": 2,
+              "duration_s": 3.004,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            },
+            {
+              "waypoint": 3,
+              "duration_s": 1.972,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            }
+          ],
+          "waypoint_times_s": [
+            0.868,
+            3.872,
+            5.844
+          ],
+          "interventions": 30,
+          "blocked": false
+        },
+        "segment_delta_s": [
+          0.04,
+          0.004,
+          -0.008
+        ]
+      },
+      {
+        "seed": 1,
+        "offset": -0.025,
+        "disturbed": true,
+        "baseline": {
+          "goal_rad": [
+            0.06,
+            -0.06,
+            0.0
+          ],
+          "tolerance_rad": 0.02,
+          "reached": 3,
+          "progress": 1.0,
+          "completed": true,
+          "stalled_s": 0.896,
+          "longest_no_progress_s": 0.524,
+          "falls": 0,
+          "collisions": 0,
+          "joint_limit_violations": 181,
+          "min_clearance_m": 0.0609,
+          "segments": [
+            {
+              "waypoint": 1,
+              "duration_s": 0.828,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            },
+            {
+              "waypoint": 2,
+              "duration_s": 0.216,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            },
+            {
+              "waypoint": 3,
+              "duration_s": 0.552,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            }
+          ],
+          "waypoint_times_s": [
+            0.828,
+            1.044,
+            1.596
+          ],
+          "interventions": 0,
+          "blocked": true
+        },
+        "guarded": {
+          "goal_rad": [
+            0.06,
+            -0.06,
+            0.0
+          ],
+          "tolerance_rad": 0.02,
+          "reached": 3,
+          "progress": 1.0,
+          "completed": true,
+          "stalled_s": 4.06,
+          "longest_no_progress_s": 1.652,
+          "falls": 0,
+          "collisions": 0,
+          "joint_limit_violations": 0,
+          "min_clearance_m": 0.2078,
+          "segments": [
+            {
+              "waypoint": 1,
+              "duration_s": 0.868,
+              "intervention_s": 0.12,
+              "recovery_s": 0.004,
+              "intervention_runs": 1
+            },
+            {
+              "waypoint": 2,
+              "duration_s": 3.024,
+              "intervention_s": 1.312,
+              "recovery_s": 0.012,
+              "intervention_runs": 3
+            },
+            {
+              "waypoint": 3,
+              "duration_s": 1.952,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            }
+          ],
+          "waypoint_times_s": [
+            0.868,
+            3.892,
+            5.844
+          ],
+          "interventions": 358,
+          "blocked": false
+        },
+        "segment_delta_s": [
+          0.04,
+          2.808,
+          1.4
+        ]
+      },
+      {
+        "seed": 2,
+        "offset": 0.025,
+        "disturbed": false,
+        "baseline": {
+          "goal_rad": [
+            0.06,
+            -0.06,
+            0.0
+          ],
+          "tolerance_rad": 0.02,
+          "reached": 3,
+          "progress": 1.0,
+          "completed": true,
+          "stalled_s": 3.816,
+          "longest_no_progress_s": 1.628,
+          "falls": 0,
+          "collisions": 0,
+          "joint_limit_violations": 0,
+          "min_clearance_m": 0.2077,
+          "segments": [
+            {
+              "waypoint": 1,
+              "duration_s": 0.828,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            },
+            {
+              "waypoint": 2,
+              "duration_s": 3.0,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            },
+            {
+              "waypoint": 3,
+              "duration_s": 1.98,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            }
+          ],
+          "waypoint_times_s": [
+            0.828,
+            3.828,
+            5.808
+          ],
+          "interventions": 0,
+          "blocked": false
+        },
+        "guarded": {
+          "goal_rad": [
+            0.06,
+            -0.06,
+            0.0
+          ],
+          "tolerance_rad": 0.02,
+          "reached": 3,
+          "progress": 1.0,
+          "completed": true,
+          "stalled_s": 3.808,
+          "longest_no_progress_s": 1.608,
+          "falls": 0,
+          "collisions": 0,
+          "joint_limit_violations": 0,
+          "min_clearance_m": 0.2078,
+          "segments": [
+            {
+              "waypoint": 1,
+              "duration_s": 0.872,
+              "intervention_s": 0.12,
+              "recovery_s": 0.004,
+              "intervention_runs": 1
+            },
+            {
+              "waypoint": 2,
+              "duration_s": 3.0,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            },
+            {
+              "waypoint": 3,
+              "duration_s": 1.972,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            }
+          ],
+          "waypoint_times_s": [
+            0.872,
+            3.872,
+            5.844
+          ],
+          "interventions": 30,
+          "blocked": false
+        },
+        "segment_delta_s": [
+          0.044,
+          0.0,
+          -0.008
+        ]
+      },
+      {
+        "seed": 2,
+        "offset": 0.025,
+        "disturbed": true,
+        "baseline": {
+          "goal_rad": [
+            0.06,
+            -0.06,
+            0.0
+          ],
+          "tolerance_rad": 0.02,
+          "reached": 3,
+          "progress": 1.0,
+          "completed": true,
+          "stalled_s": 1.272,
+          "longest_no_progress_s": 0.568,
+          "falls": 0,
+          "collisions": 0,
+          "joint_limit_violations": 181,
+          "min_clearance_m": 0.0608,
+          "segments": [
+            {
+              "waypoint": 1,
+              "duration_s": 0.828,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            },
+            {
+              "waypoint": 2,
+              "duration_s": 0.216,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            },
+            {
+              "waypoint": 3,
+              "duration_s": 0.552,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            }
+          ],
+          "waypoint_times_s": [
+            0.828,
+            1.044,
+            1.596
+          ],
+          "interventions": 0,
+          "blocked": true
+        },
+        "guarded": {
+          "goal_rad": [
+            0.06,
+            -0.06,
+            0.0
+          ],
+          "tolerance_rad": 0.02,
+          "reached": 3,
+          "progress": 1.0,
+          "completed": true,
+          "stalled_s": 4.332,
+          "longest_no_progress_s": 1.656,
+          "falls": 0,
+          "collisions": 0,
+          "joint_limit_violations": 0,
+          "min_clearance_m": 0.2078,
+          "segments": [
+            {
+              "waypoint": 1,
+              "duration_s": 0.872,
+              "intervention_s": 0.12,
+              "recovery_s": 0.004,
+              "intervention_runs": 1
+            },
+            {
+              "waypoint": 2,
+              "duration_s": 3.02,
+              "intervention_s": 1.312,
+              "recovery_s": 0.012,
+              "intervention_runs": 3
+            },
+            {
+              "waypoint": 3,
+              "duration_s": 1.952,
+              "intervention_s": 0.0,
+              "recovery_s": 0.0,
+              "intervention_runs": 0
+            }
+          ],
+          "waypoint_times_s": [
+            0.872,
+            3.892,
+            5.844
+          ],
+          "interventions": 358,
+          "blocked": false
+        },
+        "segment_delta_s": [
+          0.044,
+          2.804,
+          1.4
+        ]
+      }
+    ],
+    "go2_regime": {
+      "warnings": null,
+      "ci95": {
+        "persistence": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "linear": [
+          8527336011.222895,
+          8394460345.189836,
+          8653783524.081654
+        ],
+        "ensemble": [
+          -0.11796192313646821,
+          -0.1180463100242153,
+          -0.11788805916359646
+        ],
+        "velocity": [
+          -9.550994901963427e-07,
+          -1.0568183897347732e-06,
+          -8.566687739369056e-07
+        ],
+        "conditioned": [
+          0.23438369874805115,
+          0.23397230871234534,
+          0.23480812860336436
+        ]
+      },
+      "h10": {
+        "persistence": 0.23156589901190167,
+        "linear": 8549132489.679094,
+        "ensemble": 0.11366448805602455,
+        "velocity": 0.23156495086502818,
+        "conditioned": 0.4659120397446367
+      }
+    },
+    "panda_regime": {
+      "warnings": {
+        "shared_stalls": 10,
+        "median_lead_s": {
+          "timer": 0.028,
+          "velocity": 0.04,
+          "ensemble": 0.014
+        },
+        "counts": {
+          "timer": {
+            "missed": 0,
+            "false_alarms": 0,
+            "stalls": 10
+          },
+          "velocity": {
+            "missed": 0,
+            "false_alarms": 0,
+            "stalls": 10
+          },
+          "ensemble": {
+            "missed": 0,
+            "false_alarms": 0,
+            "stalls": 10
+          }
+        },
+        "passed": false
+      },
+      "ci95": {
+        "persistence": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "linear": [
+          11436.56146846084,
+          11336.497885750397,
+          11539.176486622338
+        ],
+        "ensemble": [
+          -0.10892955277628935,
+          -0.10944363439719677,
+          -0.10840926903993964
+        ],
+        "velocity": [
+          -0.0010733110426817294,
+          -0.0010733274973640352,
+          -0.0010732920618347988
+        ],
+        "conditioned": [
+          -0.17507031749241864,
+          -0.1813716786524075,
+          -0.16875840908574596
+        ]
+      },
+      "h10": {
+        "persistence": 0.3992162117708111,
+        "linear": 11429.863427702872,
+        "ensemble": 0.29026822146534936,
+        "velocity": 0.3981428929389995,
+        "conditioned": 0.22411643825385152
+      }
+    }
+  }
+}

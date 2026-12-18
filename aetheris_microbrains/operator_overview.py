@@ -101,9 +101,32 @@ def display(args):
     except (OSError, ValueError, RuntimeError):
         print(json.dumps(dict(reason="invalid_workspace_or_checks")))
         return 2
+    failed = False
+    if args.probe_runtime:
+        from .runtime_probe import probe
+
+        runtime = probe()
+        report["runtime"] = runtime
+        checks = runtime["checks"]
+        failed = any(c["status"] == "failed" for c in checks.values())
+        failed |= args.require_native and checks["native"]["status"] != "passed"
+        failed |= args.require_mcp and checks["hosts"].get("mcp") != "passed"
+        if args.previous_runtime:
+            try:
+                old = json.loads(args.previous_runtime.read_bytes())["runtime"]
+                runtime["previous"] = (
+                    "current"
+                    if all(
+                        old[k] == runtime[k]
+                        for k in ("python", "platform", "package_sha256", "checks")
+                    )
+                    else "stale"
+                )
+            except (OSError, ValueError, KeyError, TypeError):
+                runtime["previous"] = "unavailable"
     if args.json:
         print(json.dumps(report))
     else:
         for name, value in report.items():
             print(name, json.dumps(value))
-    return int(any("reason" in report[k] for k in ("trials", "recall")))
+    return int(failed or any("reason" in report[k] for k in ("trials", "recall")))

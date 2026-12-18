@@ -14,6 +14,10 @@ def test_matched_go2():
         r["tick"] for r in report["traces"] if r["shared_review"]["disagreement"]
     ] == [31, 47, 71]
     assert report["recovery_disagreements"] == 0
+    assert report["comparison_counts"]["shared_target_review"]["mismatched"] == 3
+    assert report["comparison_counts"]["simulator_input"]["matched"] == 120
+    assert report["comparison_counts"]["cbf"]["unavailable"] == 120
+    assert replay.vector_match([1.0], [1.00001]) == "mismatched"
     assert (
         report["first_difference"],
         report["action_differences"],
@@ -29,6 +33,12 @@ def test_panda_controls():
     report = replay.panda("analytical")
     assert len(report["pairs"]) == 6 and not report["control_authority"]
     assert not report["stationary"]["completed"]
+    for pair in report["pairs"]:
+        for arm in ("baseline", "guarded"):
+            metrics = pair[arm]
+            assert sum(s["duration_s"] for s in metrics["segments"]) == pytest.approx(
+                metrics["waypoint_times_s"][-1]
+            )
     assert all("waypoint_times_s" in p["guarded"] for p in report["pairs"])
 
 

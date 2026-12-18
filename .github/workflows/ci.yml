@@ -371,3 +371,39 @@ jobs:
       - run: python -m pip check
       - run: python scripts/build_native_dist.py
       - run: python -m pytest -q aetheris_microbrains/tests/test_architecture_conformance.py aetheris_microbrains/tests/test_native_rt_ffi_and_wasm_teleop.py aetheris_microbrains/tests/test_trials.py aetheris_microbrains/tests/test_recall.py aetheris_microbrains/tests/world
+
+  controller-core:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        compiler: [g++, clang++]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Exercise standalone C++ and the Rust ABI on identical vectors
+        env:
+          CXX: ${{ matrix.compiler }}
+        run: |
+          src=ros2_ws/src/aetheris_safety_controller
+          flags=(-std=c++17 -Wall -Wextra -Werror -I"$src/include" "$src/test/safety_core_test.cpp")
+          "$CXX" "${flags[@]}" -o /tmp/controller-test
+          /tmp/controller-test
+          cargo build --locked --release --lib --manifest-path rust/aetheris-gate/Cargo.toml
+          lib="$PWD/rust/aetheris-gate/target/release"
+          "$CXX" "${flags[@]}" -DAETHERIS_HAVE_NATIVE_GATE -Irust/aetheris-rt-core/include -L"$lib" -laetheris_gate -Wl,-rpath,"$lib" -o /tmp/controller-native
+          /tmp/controller-native
+
+  controller-adapter-humble:
+    runs-on: ubuntu-latest
+    container: ros:humble-ros-base
+    steps:
+      - uses: actions/checkout@v6
+      - name: Test loaned hardware interfaces in isolation
+        shell: bash
+        run: |
+          apt-get update -qq
+          apt-get install -y --no-install-recommends build-essential cmake ros-humble-controller-interface
+          source /opt/ros/humble/setup.bash
+          cmake -S ros2_ws/src/aetheris_safety_controller -B /tmp/controller -DBUILD_TESTING=ON
+          cmake --build /tmp/controller -j2
+          ctest --test-dir /tmp/controller --output-on-failure --no-tests=error

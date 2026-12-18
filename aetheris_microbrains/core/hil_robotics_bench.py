@@ -764,6 +764,7 @@ def _run_mujoco_episode(
     capture=None,
     review_log=None,
     initial_offset=0.0,
+    damping_scale=1.0,
 ) -> Dict[str, Any]:
     import mujoco  # Imported lazily only when MuJoCo backend is active
 
@@ -781,6 +782,7 @@ def _run_mujoco_episode(
     mujoco.mj_forward(model, data)
 
     ril = _build_ril(spec)
+    model.dof_damping[:] *= damping_scale
     dt = float(model.opt.timestep)
     latencies_ms: List[float] = []
     falls = 0
@@ -915,6 +917,7 @@ def _run_analytical_episode(
     capture=None,
     review_log=None,
     initial_offset=0.0,
+    damping_scale=1.0,
 ) -> Dict[str, Any]:
     """Pure-stdlib articulated rigid-body + corridor kinematics fallback (zero NumPy)."""
     rng = random.Random(seed)
@@ -979,7 +982,7 @@ def _run_analytical_episode(
         # Integrate joint dynamics (pure stdlib)
         inertia = 0.35
         for j in range(n):
-            ddq = (tau[j] - 0.8 * dq[j]) / inertia
+            ddq = (tau[j] - 0.8 * damping_scale * dq[j]) / inertia
             dq[j] = max(-spec.dq_max[j] * 1.5, min(spec.dq_max[j] * 1.5, dq[j] + ddq * dt))
             q[j] = q[j] + dq[j] * dt
             if q[j] < spec.q_min[j] - 1e-3 or q[j] > spec.q_max[j] + 1e-3:

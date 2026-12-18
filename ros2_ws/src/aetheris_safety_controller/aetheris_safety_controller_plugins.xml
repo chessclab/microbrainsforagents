@@ -4,7 +4,7 @@
          base_class_type="controller_interface::ChainableControllerInterface">
     <description>
       Deterministic zero-heap ros2_control safety chain filter enforcing watchdog decay,
-      ISO/TS 15066 SSM speed limits, and raised-cosine mode crossfade with fail-closed damping.
+      sequenced separation stop requests, and raised-cosine mode crossfade with fail-closed damping.
     </description>
   </class>
 </library>

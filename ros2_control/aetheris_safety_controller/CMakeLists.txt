@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 project(aetheris_safety_controller LANGUAGES CXX)
+message(DEPRECATION "Legacy controller. Use ros2_ws/src/aetheris_safety_controller for all controller development.")
 
 if(NOT CMAKE_CXX_STANDARD)
   set(CMAKE_CXX_STANDARD 17)

@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 project(aetheris_isaac_guard)
+message(DEPRECATION "Legacy controller. Use ros2_ws/src/aetheris_safety_controller for all controller development.")
 
 if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
   add_compile_options(-Wall -Wextra -Wpedantic)

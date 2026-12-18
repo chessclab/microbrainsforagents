@@ -7,10 +7,62 @@ from statistics import median
 from aetheris_microbrains.world import simulation, registry, experiment
 
 
-def evaluate(robot, backend, size):
+def warning_gate(rows):
+    if not rows:
+        return None
+    methods = ("timer", "velocity", "ensemble")
+    shared = [
+        triple
+        for r in rows
+        for triple in zip(*(r[m]["lead_by_stall_s"] for m in methods), strict=True)
+        if all(triple)
+    ]
+    lead = {
+        m: median(t[i] for t in shared) if shared else None
+        for i, m in enumerate(methods)
+    }
+    counts = {
+        m: {k: sum(r[m][k] for r in rows) for k in ("missed", "false_alarms", "stalls")}
+        for m in methods
+    }
+    passed = bool(shared) and all(
+        lead["ensemble"] > lead[m]
+        and all(
+            counts["ensemble"][k] <= counts[m][k] for k in ("missed", "false_alarms")
+        )
+        for m in methods[:2]
+    )
+    return dict(
+        shared_stalls=len(shared), median_lead_s=lead, counts=counts, passed=passed
+    )
+
+
+def evaluate(robot, backend, size, regimes=False):
     with tempfile.TemporaryDirectory() as work:
         root = Path(work)
-        manifest = simulation.fixtures(root / "data", robot, size, 120, backend)
+        if regimes:
+            # Allocate whole regimes before seeds. Ten offsets are repeats within each regime.
+            groups = {}
+            for lane, start, damping, disturbed, origin in [
+                ("train", 0, 1.0, False, -0.04),
+                ("calibration", 100, 0.95, False, -0.02),
+                ("evaluation", 200, 1.25, True, 0.02),
+            ]:
+                groups[lane] = [
+                    simulation.collect(
+                        robot,
+                        start + i,
+                        120,
+                        backend=backend,
+                        offset=origin + 0.01 * i / size,
+                        disturbed=disturbed,
+                        damping_scale=damping,
+                    )
+                    for i in range(size)
+                ]
+            manifest = simulation.save_split(root / "data", groups)
+        else:
+            manifest = simulation.fixtures(root / "data", robot, size, 120, backend)
         split, contract, groups = registry.load_split(manifest)
         held = groups["evaluation"]
         families = [r.family for rows in groups.values() for r in rows]
@@ -33,6 +85,23 @@ def evaluate(robot, backend, size):
         shadow = simulation.shadow(model, held)
         return dict(
             scores=scores,
+            warning_gate=warning_gate(shadow["panda"]),
+            coverage=shadow["counters"],
+            regimes=regimes,
+            paired_episode_ci95_vs_persistence={
+                name: experiment.paired_bootstrap_ci(
+                    [
+                        a - b
+                        for a, b in zip(
+                            results[10]["episode_rmse"],
+                            scores["persistence"][10]["episode_rmse"],
+                            strict=True,
+                        )
+                    ]
+                )
+                for name, results in scores.items()
+            },
+            manifests={k: [r.source for r in group] for k, group in groups.items()},
             fit=fit,
             units=contract.units,
             evaluation=[r.family for r in held],
@@ -45,13 +114,14 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--regimes", action="store_true")
     args = parser.parse_args()
     reports = {}
     for backend in ("analytical", "mujoco"):
         for robot in ("go2", "panda"):
-            for size in (2, 10):
+            for size in (10,) if args.regimes else (2, 10):
                 key = f"{backend}-{robot}-{size}"
-                report = evaluate(robot, backend, size)
+                report = evaluate(robot, backend, size, args.regimes)
                 print(
                     key,
                     {

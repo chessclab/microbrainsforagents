@@ -53,8 +53,18 @@ install(
 )
 
 install(
-  DIRECTORY include/ launch/
+  DIRECTORY launch
   DESTINATION share/${PROJECT_NAME}
 )
+
+install(DIRECTORY include/ DESTINATION include)
+ament_export_include_directories(include)
+if(BUILD_TESTING)
+  enable_testing()
+  add_executable(controller_mock_test test/ros_adapter_test.cpp)
+  target_link_libraries(controller_mock_test ${PROJECT_NAME})
+  ament_target_dependencies(controller_mock_test controller_interface hardware_interface rclcpp rclcpp_lifecycle)
+  add_test(NAME controller_mock_test COMMAND controller_mock_test)
+endif()
 
 ament_package()

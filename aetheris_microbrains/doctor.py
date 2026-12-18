@@ -782,7 +782,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--overview", action="store_true", help="Read local counts without scanning judge logs")
     parser.add_argument("--workspace")
     parser.add_argument("--verify", action="store_true", help="Check trial, recall and domain evidence")
+    parser.add_argument("--probe-runtime",action="store_true",help="Run synthetic installed-runtime probes")
+    parser.add_argument("--require-native",action="store_true")
+    parser.add_argument("--require-mcp",action="store_true")
+    parser.add_argument("--previous-runtime",type=Path)
     args = parser.parse_args(argv)
+    if (args.require_native or args.require_mcp or args.previous_runtime) and not args.probe_runtime:
+        parser.error("runtime requirements need --probe-runtime")
+    if args.probe_runtime and not args.overview:
+        parser.error("--probe-runtime requires --overview")
     if args.overview:
         if not args.workspace:
             parser.error("--overview requires --workspace")

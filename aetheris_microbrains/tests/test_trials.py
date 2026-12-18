@@ -474,3 +474,54 @@ def test_interrupted_judge_claim(tmp_path):
     with pytest.raises(FileNotFoundError):
         reg.decide(tmp_path, pid)
     assert reg.explain(tmp_path, pid)["decision"] is None
+
+
+def test_reproduction_funnel(tmp_path, monkeypatch):
+    from aetheris_microbrains.trials import review
+
+    test = b"def test_repair(): pass"
+    parent = "b" * 40
+    fix = "a" * 40
+    monkeypatch.setattr(
+        review, "git", lambda root, *args: parent.encode() if "--format=%P" in args else test
+    )
+
+    def pin(name, raw):
+        (tmp_path / name).write_bytes(raw)
+        return dict(path=name, sha256=reg.digest(raw))
+
+    lock = pin("image", b"fixture")
+    selector = "aetheris_microbrains/tests/test_fixture.py::test_repair"
+    item = dict(
+        fix=fix,
+        parent=parent,
+        test_sha256=reg.digest(test),
+        selector=selector,
+        family="fixture",
+        development=True,
+        runs=[],
+        lock=lock,
+        signature="failure",
+    )
+    assert review.check(tmp_path, item) == "awaiting_reproduction"
+    for idx, rev in enumerate([parent, fix] * 2):
+        data = dict(
+            id=str(idx),
+            revision=rev,
+            signature="failure",
+            test_sha256=reg.digest(test),
+            lock_sha256=lock["sha256"],
+            selector=selector,
+            disposable=True,
+            offline=True,
+            credential_free=True,
+            bounded=True,
+            status="passed" if rev == fix else "failed",
+        )
+        item["runs"].append(pin(str(idx), reg.encode(data)))
+    assert review.check(tmp_path, item) == "development_only"
+    (tmp_path / "0").write_bytes(b"bad")
+    with pytest.raises(ValueError):
+        review.check(tmp_path, item)
+    pin("rows", reg.encode(item) + b"\n" + reg.encode(item))
+    assert review.review(tmp_path, Path("rows"))["funnel"] == {"overlap": 2}

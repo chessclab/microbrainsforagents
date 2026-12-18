@@ -59,6 +59,17 @@ jobs:
         run: |
           python -m build
           python -m aetheris_microbrains.cli sbom --output dist/sbom.cdx.json
+      - name: Probe pure wheel from a clean environment
+        run: |
+          python -m venv "$RUNNER_TEMP/pure"
+          "$RUNNER_TEMP/pure/bin/python" -m pip install --no-deps dist/*.whl
+          cd "$RUNNER_TEMP"
+          pure/bin/python -m aetheris_microbrains.cli doctor --overview --workspace . --probe-runtime --json > pure-runtime.json
+          python -c "import json; r=json.load(open('pure-runtime.json')); assert r['runtime']['checks']['native']['status']=='unavailable'"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pure-runtime-${{ github.sha }}
+          path: ${{ runner.temp }}/pure-runtime.json
       - name: Upload distribution artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -123,6 +134,17 @@ jobs:
           assert rt_lib is not None, 'Failed to load native cdylib via C-ABI'
           print('native_shim_verified', found_gate, found_cdylib)
           "
+
+      - name: Probe installed runtime and adapters
+        shell: bash
+        run: |
+          python -m pip install dist/*.whl "pydantic>=2.6" "mcp>=1.30.0,<2"
+          python -m aetheris_microbrains.cli doctor --overview --workspace . --probe-runtime --require-native --require-mcp --json > runtime-${{ matrix.label }}.json
+          python -c "import json; r=json.load(open('runtime-${{ matrix.label }}.json')); assert all(v['status']=='passed' for v in r['runtime']['checks'].values())"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runtime-${{ matrix.label }}-${{ github.sha }}
+          path: runtime-${{ matrix.label }}.json
 
   publish-github-release:
     if: startsWith(github.ref, 'refs/tags/v')

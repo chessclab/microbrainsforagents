@@ -52,7 +52,10 @@ def collect(
     disturbed=True,
     guarded=True,
     offset=0.0,
+    damping_scale=1.0,
 ):
+    if not math.isfinite(damping_scale) or damping_scale <= 0:
+        raise ValueError("invalid simulated damping")
     (name,) = hil._resolve_robots(robot)
     spec = hil.HIL_ROBOT_SPECS[name]
     runner = {
@@ -84,6 +87,7 @@ def collect(
         capture=frames,
         review_log=review_log,
         initial_offset=offset,
+        damping_scale=damping_scale,
     )
     n = spec.n_dof
     joints = [f"joint{i}" for i in range(n)]
@@ -130,6 +134,9 @@ def collect(
         },
     )
     family = ("disturbed" if disturbed else "healthy") + f"-offset-{offset}"
+    if damping_scale != 1.0:
+        family += f"-damping-{damping_scale}"
+        ts[0].info["scenario"]["damping_scale"] = damping_scale
     ep = Episode(
         episode_id=f"{name}-{c.policy}-{seed}", env=c.env, seed=seed, transitions=ts
     )
@@ -240,6 +247,7 @@ def panda_warnings(record, adapter, eligible):
             stalls=len(onsets),
             missed=leads.count(0),
             lead_s=[v * dt for v in leads if v],
+            lead_by_stall_s=[v * dt for v in leads],
             coverage=len(rows) / (len(ts) - h + 1),
             false_alarms=sum(not any(i <= j < i + h for j in onsets) for i in alarms),
             distance_mae=float(np.mean(errors)) if errors else None,

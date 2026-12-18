@@ -298,3 +298,13 @@ def test_fail_closed_when_decision_engine_unavailable(monkeypatch, capsys):
     captured = capsys.readouterr()
     assert rc == 2
     assert "hook_internal_error" in captured.err
+
+
+def test_explicit_runtime_probe_failure(monkeypatch, tmp_path):
+    import argparse
+    from aetheris_microbrains import operator_overview, runtime_probe
+    args=argparse.Namespace(workspace=tmp_path,verify=False,json=True,probe_runtime=True,
+                            require_native=True,require_mcp=False,previous_runtime=None)
+    monkeypatch.setattr(runtime_probe,"probe",lambda:dict(checks=dict(native=dict(status="unavailable"))))
+    assert operator_overview.display(args)==1
+    assert not list(tmp_path.iterdir())
