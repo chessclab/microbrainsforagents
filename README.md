@@ -1441,7 +1441,7 @@ Reading the table:
 ---
 
 > [!NOTE]
-> **What the "neuro brains" are:** the shipped `memory/store/neuro_brains/*` models are analytically compiled from logic specifications (structured projection matrices plus Hopfield associations over a symbolic vocabulary), not gradient-trained neural networks. Headline routing/intent numbers therefore describe deterministic compiled lookup logic. Likewise, `ToolRoutingMoE`'s default conformal quantiles are calibrated on synthetic lexical probes; a guarantee on real traffic requires `fit_from_traces()` with held-out traces.
+> **What the "neuro brains" are:** the shipped `memory/store/neuro_brains/*` models are analytically compiled from logic specifications (structured projection matrices plus Hopfield associations over a symbolic vocabulary), not gradient-trained neural networks. Across the 41 bundled models, attention projection matrices (`W_Q`/`W_V`) are shared structural templates while per-domain specialization lives in the MLP (`W_up`/`W_down`) layers. Headline routing/intent numbers therefore describe deterministic compiled lookup logic. Likewise, `ToolRoutingMoE`'s default conformal quantiles are calibrated on synthetic lexical probes; a guarantee on real traffic requires `fit_from_traces()` with held-out traces.
 
 ## 🔬 Experimental & Research Extensions (Optional Modules)
 

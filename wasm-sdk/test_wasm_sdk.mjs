@@ -12,7 +12,7 @@ const WASM_PATH = process.env.AETHERIS_WASM_PATH || DEFAULT_WASM_PATH;
 const WASM_MISSING_SKIP =
   process.env.AETHERIS_REQUIRE_WASM === "1" || fs.existsSync(WASM_PATH)
     ? false
-    : "wasm32 artifact not built; run cargo build --target wasm32-unknown-unknown --release (set AETHERIS_REQUIRE_WASM=1 to fail)";
+    : "wasm32 artifact not built; run cargo build --target wasm32-unknown-unknown --release --lib --manifest-path rust/aetheris-gate/Cargo.toml (set AETHERIS_REQUIRE_WASM=1 to fail)";
 
 describe("@aetheris/gate-wasm SDK", { skip: WASM_MISSING_SKIP }, () => {
   it("loadAetherisWasm evaluates pretool vetoes and scrubs secrets", async () => {

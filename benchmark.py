@@ -3,6 +3,7 @@
 Run with: python benchmark.py
 """
 import asyncio
+import sys
 import time
 import json
 import statistics
@@ -43,6 +44,19 @@ def broken_function(x):
     print("=== REAL MICROBRAINS MEASUREMENTS ===")
     
     async with httpx.AsyncClient(timeout=30.0) as client:
+        # Preflight check so missing server fails with actionable instructions instead of a raw traceback
+        try:
+            probe = await client.get(f"{base_url}/health", timeout=2.0)
+            probe.raise_for_status()
+        except httpx.HTTPError as exc:
+            print(
+                f"Microbrain server is not reachable at {base_url} ({type(exc).__name__}).\n"
+                "Start it first with: aetheris-serve\n"
+                "Or run the offline reproducible benchmark: python examples/05_reproducible_25step_benchmark.py",
+                file=sys.stderr,
+            )
+            return None
+
         # Measure intent classification latency (multiple runs)
         intent_times = []
         for _ in range(5):
@@ -206,6 +220,8 @@ def broken_function(x):
 
 if __name__ == "__main__":
     results = asyncio.run(benchmark_microbrains())
+    if results is None:
+        sys.exit(1)
     print("\n=== FULL RESULTS ===")
     print(json.dumps(results, indent=2))
     
