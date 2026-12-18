@@ -99,7 +99,8 @@ class OuroborosAdapter:
             if error is not None:
                 report.skip(error)
                 continue
-            assert record is not None
+            if record is None:
+                raise RuntimeError("expected parsed record after error check")
             if not self._matches(record):
                 continue
             try:

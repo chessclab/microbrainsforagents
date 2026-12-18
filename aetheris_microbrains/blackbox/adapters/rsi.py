@@ -80,7 +80,8 @@ class RSIAdapter:
             if error is not None:
                 report.skip(error)
                 continue
-            assert record is not None
+            if record is None:
+                raise RuntimeError("expected parsed record after error check")
             try:
                 recognised = self._map_evidence(record, recorder, report)
             except Exception as exc:  # tolerance
@@ -138,7 +139,8 @@ class RSIAdapter:
             if error is not None:
                 report.skip(error)
                 continue
-            assert record is not None
+            if record is None:
+                raise RuntimeError("expected parsed record after error check")
             try:
                 self._map_eval(record, recorder, report)
             except Exception as exc:  # tolerance

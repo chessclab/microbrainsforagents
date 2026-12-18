@@ -89,7 +89,8 @@ class AuraAdapter:
             if error is not None:
                 report.skip(error)
                 continue
-            assert record is not None
+            if record is None:
+                raise RuntimeError("expected parsed record after error check")
             try:
                 current_prev = record.get("prevHash")
                 if current_prev != prev_hash:

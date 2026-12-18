@@ -95,7 +95,8 @@ class MicrobrainsAdapter:
                 source_integrity_ok = False
                 report.skip(error)
                 continue
-            assert record is not None
+            if record is None:
+                raise RuntimeError("expected parsed record after error check")
             try:
                 if header is None and record.get("record_type") == "flight_log_header":
                     header = record
