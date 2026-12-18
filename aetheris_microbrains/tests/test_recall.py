@@ -376,8 +376,60 @@ def test_resumed_runs_stale_crowding_and_split_fix_levels(tmp_path):
     assert store.index(split_ws, "run")["indexed"] == 1
     (split_hit,) = store.search(split_ws, "build")["hits"]
     assert len(split_hit["supported_fix"]) == 1
-    assert split_hit["supported_fix"][0]["evidence_level"] == "dataset_split"
+    assert split_hit["supported_fix"][0]["evidence_level"] == "declared_split"
+    assert split_hit["supported_fix"][0]["split_artifact_verified"] is False
     assert split_hit["supported_fix"][0]["split"] == split_hex
+
+    # Attached split blob upgrades evidence_level from declared_split to dataset_split
+    with Recorder.open(split_ws / "run_with_split_blob") as rec:
+        real_split = rec.blob(b'{"split":"eval"}')
+        ev2 = rec.record(
+            EventKind.FAILURE,
+            dict(
+                summary="verified split build failure",
+                candidate=cand_hex,
+                revision=rev_hex,
+                split=real_split,
+            ),
+        )
+        rec.record(
+            EventKind.EVAL_RESULT,
+            dict(
+                suite="evolution",
+                verdict="IMPROVED",
+                passed=True,
+                fix_outcome="succeeded",
+                failure_event_hash=ev2.hash,
+                revision=rev_hex,
+                subject=cand_hex,
+                split=real_split,
+            ),
+            actor=Actor.JUDGE,
+            refs=[rec.blob(b"verified split report"), real_split],
+        )
+    assert store.index(split_ws, "run_with_split_blob")["indexed"] == 1
+    (verified_hit,) = [
+        h
+        for h in store.search(split_ws, "verified split build failure")["hits"]
+        if h["split"] == real_split
+    ]
+    assert verified_hit["supported_fix"][0]["evidence_level"] == "dataset_split"
+    assert verified_hit["supported_fix"][0]["split_artifact_verified"] is True
+
+    # 4. Stale exact signature must not block lexical fallback to another valid hit
+    fallback_ws = tmp_path / "stale_sig_fallback"
+    fallback_ws.mkdir()
+    make(fallback_ws, name="stale_sig_run", summary="lock stale error", reason="stale_only")
+    make(fallback_ws, name="live_lex_run", summary="lock live error", reason="live_other")
+    assert store.index(fallback_ws, "stale_sig_run")["indexed"] == 1
+    assert store.index(fallback_ws, "live_lex_run")["indexed"] == 1
+    stale_sig = store.search(fallback_ws, "stale_only")["hits"][0]["signature"]
+    shutil.rmtree(fallback_ws / "stale_sig_run")
+    res_fallback = store.search(fallback_ws, "lock", signature=stale_sig)
+    assert res_fallback["backend"] in ("fts", "substring")
+    assert len(res_fallback["hits"]) == 1
+    assert "live error" in res_fallback["hits"][0]["body"]
+    assert res_fallback["invalid"] == 1
 
 
 def test_batch_revalidates_all_blobs(tmp_path):

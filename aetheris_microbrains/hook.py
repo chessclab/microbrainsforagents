@@ -368,6 +368,27 @@ _PATH_KEYS = (
 _CMD_KEYS = ("command", "cmd", "CommandLine")
 
 
+def _cmd_alias_equivalent(a: Any, b: Any) -> bool:
+    """Return True when two shell command alias values represent the same command."""
+    if a == b:
+        return True
+    if isinstance(a, str) and isinstance(b, (list, tuple)):
+        seq, raw_str = b, a
+    elif isinstance(b, str) and isinstance(a, (list, tuple)):
+        seq, raw_str = a, b
+    else:
+        return False
+    tokens = [str(tok) for tok in seq if tok is not None]
+    if not tokens:
+        return raw_str.strip() == ""
+    if shlex.join(tokens) == raw_str.strip():
+        return True
+    try:
+        return shlex.split(raw_str) == tokens
+    except ValueError:
+        return False
+
+
 def _extract_tool_and_input(payload: Dict[str, Any]) -> tuple[str, Dict[str, Any]]:
     """Extract raw tool name and normalized tool-input dict across host payload schemas."""
     tool_call = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else None
@@ -724,9 +745,13 @@ def evaluate_hook_payload(
 
     norm = _normalize_hook_payload(payload)
     _, intent_args = _extract_tool_and_input(payload)
-    aliases = _CMD_KEYS if norm.get("tool") == "execute_shell" else ("path", "file_path")
+    is_shell_intent = norm.get("tool") == "execute_shell"
+    aliases = _CMD_KEYS if is_shell_intent else ("path", "file_path")
     provided = [intent_args[k] for k in aliases if k in intent_args and intent_args[k] is not None]
-    ambiguous_intent = any(value != provided[0] for value in provided[1:])
+    if is_shell_intent:
+        ambiguous_intent = any(not _cmd_alias_equivalent(provided[0], value) for value in provided[1:])
+    else:
+        ambiguous_intent = any(value != provided[0] for value in provided[1:])
     policy = _resolve_hook_policy(PolicyConfig, strict_ast=strict_ast, profile=profile, policy_path=policy_path)
     ctx: Dict[str, Any] = {}
     if isinstance(payload, dict) and payload.get("cwd"):

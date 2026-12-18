@@ -117,3 +117,25 @@ def test_scrubber_fallback_receipt(monkeypatch, stage):
     assert receipt["scrub_backend"]=="python_fallback"
     assert receipt["scrub_failure"]==stage
     assert "private diagnostic" not in json.dumps(receipt)
+
+
+def test_equivalent_and_conflicting_shell_aliases():
+    from aetheris_microbrains.hook import evaluate_hook_payload
+
+    eq_res = evaluate_hook_payload(
+        {"tool_name": "bash", "tool_input": {"command": "git status", "cmd": ["git", "status"]}},
+        host="generic",
+        profile="dev",
+        log_decisions=False,
+    )
+    assert eq_res["decision"] == "allow"
+
+    conflict_res = evaluate_hook_payload(
+        {"tool_name": "bash", "tool_input": {"command": "git status", "cmd": ["rm", "-rf", "/"]}},
+        host="generic",
+        profile="dev",
+        log_decisions=False,
+    )
+    assert conflict_res["decision"] == "deny"
+    assert conflict_res["reason_code"] == "conflicting_tool_arguments"
+

@@ -222,20 +222,21 @@ def batch_search(
             counts = dict(invalid=0, hidden=0)
             if lexical not in (None, "substring", "fts"):
                 raise ValueError("invalid backend")
-            exact = db.execute(
-                "SELECT 1 FROM items WHERE signature=?", (signature or query,)
-            ).fetchone()
-            if exact and signature:
-                query = signature
             if lexical == "fts" and not ranking.has_fts(db):
                 raise ValueError("missing FTS5")
-            backend = (
-                "signature"
-                if exact
-                else (lexical or ("fts" if ranking.has_fts(db) else "substring"))
+            fallback_backend = (
+                lexical or ("fts" if ranking.has_fts(db) else "substring")
             )
+            sig_query = signature or query
+            exact = db.execute(
+                "SELECT 1 FROM items WHERE signature=?", (sig_query,)
+            ).fetchone()
+
+            seen_bad = set()
 
             def visible(item_id, source, data):
+                if item_id in seen_bad:
+                    return 0
                 raw = json.loads(data)
                 item = reviewed(raw, history, now)
                 if (
@@ -247,24 +248,34 @@ def batch_search(
                         and any(item["scope"].get(k) != v for k, v in scope.items())
                     )
                 ):
+                    seen_bad.add(item_id)
                     counts["hidden"] += 1
                     return 0
                 live = verified(root, identity, source, cache).get(item_id)
                 if not live or live != raw:
+                    seen_bad.add(item_id)
                     counts["invalid"] += 1
                     return 0
                 return 1
 
-            def candidates():
-                for row in ranking.ranked(db, query, backend, visible=visible):
-                    item = resolve(row, root, identity, cache, history, now)
-                    if not item:
-                        continue
-                    yield dict(item, matched_by=backend)
+            def run_backend(search_query, backend_name):
+                def candidates():
+                    for row in ranking.ranked(
+                        db, search_query, backend_name, visible=visible
+                    ):
+                        item = resolve(row, root, identity, cache, history, now)
+                        if not item:
+                            continue
+                        yield dict(item, matched_by=backend_name)
 
-            return dict(
-                ranking.pack(candidates(), tokens, limit), backend=backend, **counts
-            )
+                return ranking.pack(candidates(), tokens, limit)
+
+            if exact:
+                packed = run_backend(sig_query, "signature")
+                if packed["hits"]:
+                    return dict(packed, backend="signature", **counts)
+            packed = run_backend(query, fallback_backend)
+            return dict(packed, backend=fallback_backend, **counts)
 
         return [lookup(q) for q in queries]
 

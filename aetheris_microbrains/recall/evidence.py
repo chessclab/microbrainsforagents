@@ -100,12 +100,22 @@ def project(root, workspace, *, check_index=True):
                     and data.get("split") == split
                     and data.get("fix_outcome") == "succeeded"
                 ):
+                    split_artifact_verified = bool(
+                        split and (split in report.refs or split in refs)
+                    )
+                    if split_artifact_verified:
+                        level = "dataset_split"
+                    elif split:
+                        level = "declared_split"
+                    else:
+                        level = "local_test"
                     support.append(
                         dict(
                             event=report.hash,
                             artifacts=report.refs,
-                            evidence_level="dataset_split" if split else "local_test",
+                            evidence_level=level,
                             split=split,
+                            split_artifact_verified=split_artifact_verified,
                         )
                     )
         entries.append(
