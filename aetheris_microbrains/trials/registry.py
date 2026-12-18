@@ -53,7 +53,7 @@ def scoring_revision():
 
 def frame(root, plan):
     require(
-        set(plan) - {"max_retries", "study"}
+        set(plan) - {"max_retries", "study", "family_test"}
         == set(
             "name lane hypothesis baseline recall environment scorer min_effect tokens time_ms cutoff tasks".split()
         ),
@@ -85,6 +85,21 @@ def frame(root, plan):
         "invalid retry cap",
     )
     require(isinstance(plan["tasks"], list) and plan["tasks"], "empty plan")
+    if "family_test" in plan:
+        cfg = plan["family_test"]
+        require(
+            set(cfg) == {"group", "allocation", "powered_families"}
+            and text(cfg["group"])
+            and integer(cfg["powered_families"])
+            and cfg["powered_families"] >= 30
+            and isinstance(cfg["allocation"], dict)
+            and plan["hypothesis"] in cfg["allocation"]
+            and all(
+                text(k) and integer(v) and v > 0 for k, v in cfg["allocation"].items()
+            )
+            and sum(cfg["allocation"].values()) <= 50000,
+            "invalid family test",
+        )
     families = {}
     seen = set()
     units = {}
@@ -263,6 +278,17 @@ def register(root, plan, *, release=False):
             "SELECT id FROM plans WHERE name=?", (plan["name"],)
         ).fetchone()
         require(not existing or existing[0] == pid, "plan already frozen")
+        if not existing and "family_test" in plan:
+            cfg = plan["family_test"]
+            for (raw,) in db.execute("SELECT body FROM plans"):
+                prior = json.loads(raw)["sealed"]["plan"]
+                other = prior.get("family_test")
+                if other and other["group"] == cfg["group"]:
+                    require(
+                        other["allocation"] == cfg["allocation"]
+                        and prior["hypothesis"] != plan["hypothesis"],
+                        "allocation changed or spent",
+                    )
         if not existing:
             append(dict(type="plan", plan_id=pid, registered=now, sealed=sealed))
         return dict(
@@ -355,9 +381,34 @@ def collect(root, registration, cases):
                             "stale",
                             "citations",
                             "negative_hit",
+                            "failed_context",
+                            "displaced",
+                            "retrieval_tokens",
+                            "repeated_approach",
+                            "usage_missing",
+                            "model_tokens",
+                            "tool_tokens",
+                            "microusd",
                         )
                         if k in data
                     }
+                    require(
+                        all(
+                            integer(metrics[key][k])
+                            for k in (
+                                "failed_context",
+                                "displaced",
+                                "retrieval_tokens",
+                                "repeated_approach",
+                                "usage_missing",
+                                "model_tokens",
+                                "tool_tokens",
+                                "microusd",
+                            )
+                            if k in metrics[key]
+                        ),
+                        "invalid study usage",
+                    )
                 if e.kind == EventKind.RUN_END:
                     require(e.payload["status"] == "completed", "failed evidence run")
                 if e.kind == EventKind.MODEL_RESPONSE:
@@ -434,6 +485,25 @@ def collect(root, registration, cases):
             if "study" in registration["sealed"]:
                 require(set(metrics) == reported, "missing study notes")
                 for key in reported:
+                    if (
+                        registration["sealed"]["plan"]["recall"]
+                        == "signature+fts+failed"
+                    ):
+                        note = metrics[key]
+                        require(
+                            note.get("usage_missing") in (0, 1)
+                            and "retrieval_tokens" in note
+                            and sum(
+                                note.get(k, 0)
+                                for k in (
+                                    "retrieval_tokens",
+                                    "model_tokens",
+                                    "tool_tokens",
+                                )
+                            )
+                            == charges[key, "tokens"],
+                            "incomplete costs",
+                        )
                     attempts[key]["study"] = metrics[key]
             for key in reported:
                 attempts[key].update(
@@ -512,6 +582,33 @@ def summarize(registration, attempts):
         and stats["families"] >= 30
         and stats["ci95"][0] > spec["min_effect"]
     )
+    if spec.get("family_test") or spec["recall"] == "signature+fts+failed":
+        import math
+
+        changes = Counter()
+        for row in rows:
+            changes[row["family"]] += int(row["recall"]) - int(row["baseline"])
+        wins = sum(d > 0 for d in changes.values())
+        losses = sum(d < 0 for d in changes.values())
+        n = wins + losses
+        p = min(
+            1.0,
+            2 * sum(math.comb(n, i) for i in range(min(wins, losses) + 1)) / (1 << n),
+        )
+        cfg = spec.get("family_test", {})
+        alpha = cfg.get("allocation", {}).get(spec["hypothesis"], 0) / 1_000_000
+        stats["paired_test"] = dict(
+            wins=wins,
+            losses=losses,
+            ties=len(changes) - n,
+            p_value=p,
+            alpha=alpha,
+            net_win_fraction=(wins - losses) / len(changes) if changes else None,
+            external_costs_verified=False,
+        )
+        candidate = bool(
+            candidate and p <= alpha and len(changes) >= cfg.get("powered_families", 30)
+        )
     verdict = "BLOCKED" if blocked else ("REVIEW" if candidate else "INCONCLUSIVE")
     stats.update(
         verified=True,
@@ -683,10 +780,30 @@ def close(root, pid, *, preview=False, submitted=None):
                         "stale",
                         "citations",
                         "negative_hit",
+                        *(
+                            (
+                                "failed_context",
+                                "displaced",
+                                "retrieval_tokens",
+                                "repeated_approach",
+                                "usage_missing",
+                                "model_tokens",
+                                "tool_tokens",
+                                "microusd",
+                            )
+                            if plan["sealed"]["plan"]["recall"]
+                            == "signature+fts+failed"
+                            else ()
+                        ),
                     )
                 }
                 for arm in ARMS
             }
+        if spec["recall"] == "signature+fts+failed" and "study" in spec:
+            summary = report["study"]
+            report["efficiency_claim"] = False
+            if not summary["recall"]["failed_context"] and report["review_candidate"]:
+                report.update(review_candidate=False, verdict="INCONCLUSIVE")
         if pending:
             report.update(
                 verified=False,

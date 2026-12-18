@@ -27,12 +27,18 @@ def normalized(value):
 def freeze(root, plan):
     """Pin inputs, tests and source heads independently. No execution here."""
     config = plan["study"]
+    if plan["recall"] == "signature+fts+failed" and plan["lane"] != "development":
+        require("family_test" in plan, "confirmation requires fixed allocation")
     require(
         set(config) == {"solver", "cases", "corpus"} and config["corpus"],
         "invalid study",
     )
     require(
-        plan["baseline"] == "signature+substring" and plan["recall"] == "signature+fts",
+        (plan["baseline"], plan["recall"])
+        in (
+            ("signature+substring", "signature+fts"),
+            ("signature+fts", "signature+fts+failed"),
+        ),
         "unknown study arms",
     )
     require(
@@ -159,6 +165,111 @@ def execute_script(folder, name, deadline):
     ).returncode
 
 
+def failed_history(events):
+    """Only explicit judge failures with a pinned artifact and a categorical approach."""
+    failures = set()
+    for e in events:
+        if e.kind == reg.EventKind.FAILURE:
+            failures.add(e.hash)
+        if (
+            e.kind != reg.EventKind.EVAL_RESULT
+            or e.actor != reg.Actor.JUDGE
+            or not e.refs
+        ):
+            continue
+        d = e.payload
+        key = d.get("failure_event_hash")
+        category = d.get("approach")
+        if (
+            isinstance(key, str)
+            and key in failures
+            and d.get("passed") is False
+            and d.get("fix_outcome") == "failed"
+            and isinstance(category, str)
+            and re.fullmatch(r"[a-z][a-z0-9_]{0,39}", category)
+        ):
+            yield (
+                key,
+                dict(
+                    id=e.hash,
+                    signature=key,
+                    status="failed",
+                    approach=category,
+                    body=f"Prior unsuccessful approach: {category}",
+                ),
+            )
+
+
+def augment(result, history, budget):
+    from ..recall.ranking import pack
+
+    hits = result["hits"]
+    extra = [
+        item for hit in hits for h in hit["event_hashes"] for item in history.get(h, ())
+    ]
+    if not extra:
+        return result, 0, 0
+    packed = pack(extra[:1] + hits, budget)
+    selected = {h["id"] for h in packed["hits"]}
+    return (
+        dict(result, **packed),
+        int(extra[0]["id"] in selected),
+        sum(hit["id"] not in selected for hit in hits),
+    )
+
+
+def _preflight(spec, tokens, elapsed):
+    from ..blackbox.budget_guard import BudgetGuard, BudgetPolicy
+    from ..blackbox.budget import BudgetLedger
+    from ..blackbox.store import Index
+    from contextlib import closing
+
+    with closing(Index(":memory:")) as index:
+        guard = BudgetGuard(
+            BudgetLedger(index),
+            BudgetPolicy(max_tokens=spec["tokens"], max_wall_s=spec["time_ms"] / 1000),
+        )
+        require(
+            guard.check("attempt", next_tokens=tokens, next_wall_s=elapsed).allowed,
+            "over budget",
+        )
+
+
+def _usage(path, matched):
+    """Optional instrumented solver report. Third party spend remains unverified."""
+    import json
+
+    if not path.exists():
+        return dict(usage_missing=1)
+    require(not path.is_symlink() and path.stat().st_size <= 65536, "invalid usage")
+    usage = json.loads(path.read_bytes())
+    require(
+        isinstance(usage, dict)
+        and set(usage) == {"approach", "events"}
+        and isinstance(usage["approach"], str)
+        and re.fullmatch(r"[a-z][a-z0-9_]{0,39}", usage["approach"])
+        and isinstance(usage["events"], list),
+        "invalid usage",
+    )
+    seen = set()
+    totals = dict(model_tokens=0, tool_tokens=0, microusd=0)
+    for event in usage["events"]:
+        require(
+            isinstance(event, dict)
+            and set(event) == {"id", *totals}
+            and reg.text(event["id"])
+            and event["id"] not in seen
+            and all(reg.integer(event[k]) for k in totals),
+            "invalid charge",
+        )
+        seen.add(event["id"])
+        for k in totals:
+            totals[k] += event[k]
+    return dict(
+        totals, usage_missing=0, repeated_approach=int(usage["approach"] in matched)
+    )
+
+
 def attempt(root, registration, task, arm):
     sealed = registration["sealed"]
     spec = sealed["plan"]
@@ -177,15 +288,24 @@ def attempt(root, registration, task, arm):
     tokens = 0
     success = critical = scope = False
     status = "complete"
-    telemetry = {}
+    telemetry = (
+        {"usage_missing": 1, "retrieval_tokens": 0}
+        if spec["recall"] == "signature+fts+failed"
+        else {}
+    )
     try:
         with tempfile.TemporaryDirectory() as temp:
             bench = Path(temp).resolve()
+            history = {}
+            experiment = spec["recall"] == "signature+fts+failed"
             # Copy only the pinned evidence, never labels, live DB files or future sources.
             for i, (path, head) in enumerate(sorted(frozen["heads"].items())):
                 raw = source(root, path)
 
                 def copy(folder, events):
+                    if experiment:
+                        for key, item in failed_history(events):
+                            history.setdefault(key, []).append(item)
                     target = bench / str(i)
                     target.mkdir()
                     (target / "manifest.json").write_bytes(
@@ -207,8 +327,17 @@ def attempt(root, registration, task, arm):
                 query,
                 tokens=spec["tokens"],
                 signature=case["signature"],
-                lexical="substring" if arm == "baseline" else "fts",
+                lexical="substring" if arm == "baseline" and not experiment else "fts",
             )
+            matched = {
+                item["approach"]
+                for hit in result["hits"]
+                for key in hit["event_hashes"]
+                for item in history.get(key, ())
+            }
+            added = displaced = 0
+            if experiment and arm == "recall":
+                result, added, displaced = augment(result, history, spec["tokens"])
             tokens = result["estimated_tokens"]
             telemetry = dict(
                 search_ms=round(1000 * (time.monotonic() - search_start), 3),
@@ -217,6 +346,14 @@ def attempt(root, registration, task, arm):
                 citations=len(result["hits"]),
                 negative_hit=bool(case["negative"] and result["hits"]),
             )
+            if experiment:
+                require("usage.json" not in case["files"], "reserved solver report")
+                telemetry.update(
+                    failed_context=added,
+                    displaced=displaced,
+                    usage_missing=1,
+                    retrieval_tokens=tokens,
+                )
             with tempfile.TemporaryDirectory() as scratch:
                 work = Path(scratch).resolve()
                 for name, path in case["files"].items():
@@ -242,8 +379,18 @@ def attempt(root, registration, task, arm):
                         dict(query=query, context=result["context"], seed=task["seed"])
                     )
                 )
+                if experiment:
+                    _preflight(spec, tokens, time.monotonic() - started)
                 original_names = {p.name for p in work.iterdir()}
                 exit_code = execute_script(work, "solver.py", deadline)
+                if experiment:
+                    usage = work / "usage.json"
+                    if usage.exists():
+                        original_names.add("usage.json")
+                    telemetry.update(_usage(usage, matched))
+                    tokens += telemetry.get("model_tokens", 0) + telemetry.get(
+                        "tool_tokens", 0
+                    )
                 scope = original_names != {p.name for p in work.iterdir()} or any(
                     p.is_symlink() for p in work.iterdir()
                 )

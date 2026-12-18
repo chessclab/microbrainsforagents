@@ -108,7 +108,7 @@ def collect(
     )
     ts = []
     for i, dt, x, u, y, target in frames:
-        details = dict(audit[i],review=review_log[i]) if guarded else {}
+        details = dict(audit[i], review=review_log[i]) if guarded else {}
         ts.append(
             Transition(
                 obs=dict(vector=x),
@@ -190,7 +190,7 @@ def advance(progress, q):
     return (goal, error, 0) if best - error >= 0.001 else (goal, best, ticks + 1)
 
 
-def panda_warnings(record, adapter, eligible):
+def panda_warnings(record, adapter, eligible, residual=None):
     # Hold the last known input. Never peek at future recorded actions.
     dt = record.contract.dt
     limit = math.ceil(0.05 / dt)
@@ -198,12 +198,24 @@ def panda_warnings(record, adapter, eligible):
     h = min(limit, 10)
     progress = (0, 0.06, 0)
     warnings, onsets = [], []
+    fallback_windows = 0
     for i, t in enumerate(ts):
         x = t.obs.vector
         goal, _, ticks = progress
         if goal < 3 and ticks < limit and i + h <= len(ts) and i in eligible:
             target = (0.06, -0.06, 0.0)[goal]
-            paths = adapter.paths(x, [t.action.vector] * h)[:, 1:, 0]
+            if residual is None:
+                paths = adapter.paths(x, [t.action.vector] * h)[:, 1:, 0]
+            else:
+                state = np.array([x])
+                trace = []
+                fallback = False
+                for _ in range(h):
+                    state, mask = residual.with_mask(state, np.array([t.action.vector]))
+                    fallback |= bool(mask[0])
+                    trace.append(state[0, 0])
+                paths = np.array([trace])
+                fallback_windows += int(fallback)
             stationary = np.full((1, h), x[0])
             velocity = stationary + np.arange(1, h + 1) * dt * x[len(x) // 2]
             for key, series in (
@@ -243,6 +255,20 @@ def panda_warnings(record, adapter, eligible):
             for i, _, target, dist, p in rows
         ]
         results[key] = dict(
+            fallback_windows=fallback_windows if key == "ensemble" else 0,
+            calibration_error=sum(
+                abs(
+                    sum(
+                        p - int(any(i <= j < i + h for j in onsets))
+                        for i, _, _, _, p in rows
+                        if min(9, int(10 * p)) == b
+                    )
+                )
+                for b in range(10)
+            )
+            / len(rows)
+            if rows
+            else None,
             windows=len(rows),
             stalls=len(onsets),
             missed=leads.count(0),
@@ -262,6 +288,8 @@ def panda_warnings(record, adapter, eligible):
             if rows
             else None,
         )
+    if residual is not None:
+        results["residual"] = results.pop("ensemble")
     return results
 
 

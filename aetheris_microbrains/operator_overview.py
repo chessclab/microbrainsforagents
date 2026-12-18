@@ -124,6 +124,31 @@ def display(args):
                 )
             except (OSError, ValueError, KeyError, TypeError):
                 runtime["previous"] = "unavailable"
+    import os
+
+    if os.getenv("AETHERIS_REVIEW_MODEL"):
+        from .model_registry import review
+        from pathlib import Path
+
+        name = os.environ["AETHERIS_REVIEW_MODEL"]
+        try:
+            holdout = os.environ["AETHERIS_REVIEW_HOLDOUT"]
+            rows = [
+                json.loads(line)
+                for line in Path(holdout).read_bytes().splitlines()
+                if line.strip()
+            ]
+            report["review"] = review(name, rows, args.workspace)
+        except (
+            ValueError,
+            TypeError,
+            KeyError,
+            ImportError,
+            OSError,
+            RuntimeError,
+        ) as exc:
+            report["review"] = dict(safety="unreviewed", reason=type(exc).__name__)
+            failed = True
     if args.json:
         print(json.dumps(report))
     else:

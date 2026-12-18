@@ -19,11 +19,15 @@ def gap(model, contract, sim, real, horizon=10):
     def signature(c):
         return c.model_dump(exclude={"env", "clock", "revision", "semantics"})
 
+    cross = all(
+        r.contract.semantics == "simulator_input" and r.contract.env != contract.env
+        for r in real
+    )
     if (
         contract.semantics != "simulator_input"
         or any(r.contract != contract for r in sim)
         or any(
-            r.contract.semantics != "confirmed_applied"
+            (not cross and r.contract.semantics != "confirmed_applied")
             or signature(r.contract) != signature(contract)
             for r in real
         )
@@ -31,9 +35,19 @@ def gap(model, contract, sim, real, horizon=10):
     ):
         return dict(available=False)
     report = compute_sim_to_real_gap(
-        model, [r.episode for r in sim], [r.episode for r in real], horizon=horizon
+        model,
+        [r.episode for r in sim],
+        [r.episode for r in real],
+        horizon=horizon,
+        units=contract.units,
+        provenance="cross_simulator" if cross else "recorded",
     )
-    return dict(available=True, **report.model_dump())
+    result = report.model_dump()
+    for prefix in ("sim", "real"):
+        result[prefix + "_rmse"] = result[prefix + "_rmse_h10"]
+        if horizon != 10:
+            del result[prefix + "_rmse_h10"]
+    return dict(available=True, **result)
 
 
 def execute(a):

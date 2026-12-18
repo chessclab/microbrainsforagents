@@ -230,7 +230,7 @@ def evaluate(brain: MicroBrain, examples, workspace=None):
     return report
 
 
-def compare(champion, challenger, examples, workspace=None):
+def compare(champion, challenger, examples, workspace=None, *, record=True):
     examples = list(examples)
     a, b = [_measure(model, examples) for model in (champion, challenger)]
     eligible = (
@@ -240,7 +240,8 @@ def compare(champion, challenger, examples, workspace=None):
         and (a["calibration_error"] is None or b["calibration_error"] <= a["calibration_error"])
         and b["p95_ms"] <= max(1, a["p95_ms"] * 1.1)
     )
-    _record(workspace, a, b)
+    if record:
+        _record(workspace, a, b)
     return dict(champion=a, challenger=b, eligible=eligible)
 
 

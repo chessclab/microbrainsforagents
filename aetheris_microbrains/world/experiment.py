@@ -82,12 +82,19 @@ def predictors(contract, training, model):
     return methods
 
 
-def forecast(fn, record, h):
+def forecast(fn, record, h, *, fallback=None):
     x, u, y = arrays([record])
     n = len(x) - h + 1
     state = x[:n]
+    used = np.zeros(n, dtype=bool)
     for i in range(h):
-        state = fn(state, u[i : i + n])
+        if fallback is not None and hasattr(fn, "with_mask"):
+            state, mask = fn.with_mask(state, u[i : i + n])
+            used |= mask
+        else:
+            state = fn(state, u[i : i + n])
+    if fallback is not None:
+        fallback.append(int(used.sum()))
     if state.shape != y[h - 1 :].shape or not np.isfinite(state).all():
         raise ValueError("invalid forecast")
     return state - y[h - 1 :]
@@ -99,15 +106,26 @@ def score(fn, calibration, evaluation, h):
         return None
     scale = np.maximum(1e-12, np.mean(np.vstack(cal) ** 2, axis=0))
     start = perf_counter()
-    residual = [forecast(fn, r, h) for r in evaluation if r.count >= h]
+    fallback = []
+    residual = [
+        forecast(fn, r, h, fallback=fallback) for r in evaluation if r.count >= h
+    ]
     elapsed = perf_counter() - start
     if not residual:
         return None
     errors = np.vstack(residual)
     return dict(
         windows=len(errors),
+        **(
+            dict(
+                fallback_windows=sum(fallback),
+                direct_coverage=1 - sum(fallback) / len(errors),
+            )
+            if hasattr(fn, "with_mask")
+            else {}
+        ),
         episodes=len(residual),
-        abstained=0,
+        abstained=sum(fallback),
         coverage=1.0,
         batch_us_per_window=elapsed * 1e6 / len(errors),
         episode_rmse=[float(np.sqrt(np.mean(e**2))) for e in residual],
@@ -153,7 +171,26 @@ def compare(model, contract, groups, parent=None):
     ).model_dump()
     if not known or not labels:
         legacy["ece"] = legacy["brier"] = None
+    from ..blackbox.judge.gates import paired_profile
+
+    def metrics(values):
+        if not values:
+            return {}
+        return dict(
+            rmse=float(np.mean(values["episode_rmse"])), coverage=values["coverage"]
+        )
+
+    metric_review = {
+        k: paired_profile(
+            metrics(primary["ensemble"]),
+            metrics(v),
+            dict(rmse=("lower", "mixed_state"), coverage=("higher", "fraction")),
+        )
+        for k, v in primary.items()
+        if k != "ensemble"
+    }
     result = dict(
+        metric_review=metric_review,
         state=contract.state,
         units=contract.units,
         primary="episode_rmse_h10",
@@ -234,3 +271,45 @@ class SampledRollout:
         mean, sd = paths.mean(axis=0), paths.std(axis=0)
         mean[0], sd[0] = x0, 0
         return mean, sd
+
+
+def residual_predictor(methods, groups):
+    """Choose a simple predictor on development episodes, fit train-only corrections."""
+    lanes = [
+        set(r.family for r in groups[k]) for k in ("train", "calibration", "evaluation")
+    ]
+    if not all(lanes) or sum(map(len, lanes)) != len(set.union(*lanes)):
+        raise ValueError("empty or overlapping regimes")
+    train, cal = groups["train"], groups["calibration"]
+    if any(r.count < 10 for r in train + cal):
+        raise ValueError("insufficient development windows")
+    choices = {
+        k: float(np.mean([np.mean(forecast(methods[k], r, 10) ** 2) for r in train]))
+        for k in ("velocity", "persistence")
+        if k in methods
+    }
+    key = min(choices, key=choices.get)
+    base = methods[key]
+    x, u, y = arrays(train)
+    features = np.hstack((x, u))
+    center = features.mean(0)
+    scale = np.maximum(features.std(0), 1e-6)
+    z = (features - center) / scale
+    offset = (y - base(x, u)).mean(0)
+    w = np.linalg.solve(z.T @ z + np.eye(z.shape[1]), z.T @ (y - base(x, u) - offset))
+    cx, cu, _ = arrays(cal)
+    bound = float(
+        np.quantile(np.max(abs((np.hstack((cx, cu)) - center) / scale), axis=1), 0.95)
+    )
+
+    def prediction(x, u):
+        raw = base(x, u)
+        features = (np.hstack((x, u)) - center) / scale
+        outside = np.max(abs(features), axis=1) > bound
+        return np.where(outside[:, None], raw, raw + offset + features @ w), outside
+
+    def predict(x, u):
+        return prediction(x, u)[0]
+
+    predict.with_mask = prediction
+    return predict, dict(base=key, development_mse=choices, threshold=bound)

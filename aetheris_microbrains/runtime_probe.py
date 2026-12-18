@@ -54,7 +54,9 @@ def adapters():
                 )
             if not rows[1]["skipped"] and not rows[1]["errors"]:
                 raise ValueError("unreported malformed evidence")
-            if not all(a["chain_length"] < b["chain_length"] for a,b in zip(rows,rows[1:])):
+            if not all(
+                a["chain_length"] < b["chain_length"] for a, b in zip(rows, rows[1:])
+            ):
                 raise ValueError("resumed chain did not grow")
             result[name] = rows
     return result
@@ -137,12 +139,12 @@ def native():
     from .core.rust_shim import NativeRTGateLib, find_aetheris_gate_cdylib
 
     with tempfile.TemporaryDirectory() as work:
-        candidate=Path(work)/"incompatible.bin"
+        candidate = Path(work) / "incompatible.bin"
         for path in (candidate, candidate.with_name("missing.bin")):
             candidate.write_bytes(b"fixture")
             try:
                 NativeRTGateLib(path)
-            except (OSError,ValueError,RuntimeError,AttributeError):
+            except (OSError, ValueError, RuntimeError, AttributeError):
                 continue
             raise ValueError("invalid native artifact accepted")
     path = find_aetheris_gate_cdylib()
@@ -156,6 +158,28 @@ def native():
 
 def worker(target):
     try:
+        if target == "candidate":
+            from .core.analytical_micro_transformer import (
+                AnalyticalMicroTransformer as Model,
+            )
+            from .tools.microbrain import _load_brain
+            from .model_registry import store, artifacts, check_name
+            import shutil
+
+            name, folder = json.loads(os.environ["MB_PROBE_MODEL"])
+            check_name(name)
+            store().mkdir(parents=True, exist_ok=True)
+            meta, weights = artifacts(Path(folder), name)
+            for path in (meta, weights):
+                shutil.copyfile(path, store() / path.name)
+            model = _load_brain(name)
+            if not isinstance(model, Model) or model.weights_sha256 != identity(
+                weights
+            ):
+                raise ValueError("worker did not load candidate")
+            data = asyncio.run(host_matrix())
+            data.update(revision=model.revision_id, weights=identity(weights))
+            return data
         if target == "hosts":
             return asyncio.run(host_matrix())
         if target == "native":
@@ -167,7 +191,7 @@ def worker(target):
         return dict(status="failed", reason=type(exc).__name__)
 
 
-def probe():
+def probe(candidate=None):
     package = Path(__file__).resolve().parent
     revision = hashlib.sha256()
     for path in sorted(package.rglob("*.py")):
@@ -175,7 +199,9 @@ def probe():
             revision.update(path.relative_to(package).as_posix().encode())
             revision.update(bytes.fromhex(identity(path)))
     results = {}
-    for target in ("hosts", "native", "adapters", "optimized"):
+    for target in (
+        ("candidate",) if candidate else ("hosts", "native", "adapters", "optimized")
+    ):
         with tempfile.TemporaryDirectory() as tmp:
             env = {
                 k: v
@@ -187,6 +213,8 @@ def probe():
                 PYTHONDONTWRITEBYTECODE="1",
                 AETHERIS_STATE_DIR=tmp,
             )
+            if candidate:
+                env["MB_PROBE_MODEL"] = json.dumps(candidate)
             flags = ["-O"] if target == "optimized" else []
             if sys.flags.no_site:
                 flags.append("-S")
@@ -208,7 +236,7 @@ def probe():
                 results[target] = json.loads(proc.stdout)
             except (ValueError, OSError, subprocess.SubprocessError):
                 results[target] = dict(status="failed", reason="worker_failure")
-    if results["adapters"] != results["optimized"]:
+    if not candidate and results["adapters"] != results["optimized"]:
         results["optimized"] = dict(status="failed", reason="optimization_mismatch")
     return dict(
         python=sys.version.split()[0],

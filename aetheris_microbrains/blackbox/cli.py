@@ -161,6 +161,19 @@ def _cmd_redteam(_args: argparse.Namespace) -> int:
     return 0 if report.missed == 0 else 1
 
 
+def _cmd_metrics(args: argparse.Namespace) -> int:
+    from .judge.gates import compare_metrics
+
+    try:
+        data = json.loads(args.report.read_bytes())
+        result = compare_metrics(data["profile"], data["baseline"], data["candidate"])
+        print(json.dumps(result, allow_nan=False))
+        return 0 if result["accepted"] else 1
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
+        print(json.dumps(dict(accepted=False, status="invalid")))
+        return 2
+
+
 def _cmd_gate(args: argparse.Namespace) -> int:
     from .verdicts import evaluate_evolution_run, record_decision
 
@@ -344,6 +357,11 @@ def main(argv: list[str] | None = None) -> int:
         help="reject if any referenced artifact blob is missing from blobs/",
     )
     gate.set_defaults(func=_cmd_gate)
+    metrics = sub.add_parser(
+        "metrics", help="compare declared metric directions offline"
+    )
+    metrics.add_argument("report", type=Path)
+    metrics.set_defaults(func=_cmd_metrics)
 
     lineage = sub.add_parser("lineage", help="print a run's ancestor chain")
     lineage.add_argument("target", type=Path, help="run directory or index database")

@@ -370,7 +370,8 @@ def test_retry_charges_and_preview(tmp_path):
     assert reg.decide(tmp_path, pid)["verdict"] == "BLOCKED"
 
 
-def test_study(tmp_path):
+@pytest.mark.parametrize("with_history", [False, True])
+def test_study(tmp_path, with_history):
     from aetheris_microbrains.trials.study import run_study
 
     import sqlite3
@@ -382,13 +383,29 @@ def test_study(tmp_path):
             pytest.skip("SQLite FTS5 unavailable")
     R = recorder()
     with R.open(tmp_path / "history") as rec:
-        rec.record(
+        failure = rec.record(
             reg.EventKind.FAILURE,
             dict(summary="task repair", family="older", taxonomy="fixture"),
         )
+        if with_history:
+            rec.record(
+                reg.EventKind.EVAL_RESULT,
+                dict(
+                    failure_event_hash=failure.hash,
+                    passed=False,
+                    fix_outcome="failed",
+                    approach="retry",
+                ),
+                actor=reg.Actor.JUDGE,
+                refs=[rec.blob(b"failure witness")],
+            )
     cutoff = int(time.time()) + 1
     time.sleep(cutoff + 1.01 - time.time())
     (tmp_path / "solver.py").write_text("open('example.py','w').write('a=1')")
+    if with_history:
+        (tmp_path / "solver.py").write_text(
+            "import json;open('example.py','w').write('a=1');json.dump(dict(approach='retry',events=[dict(id='x',model_tokens=3,tool_tokens=5,microusd=15)]),open('usage.json','w'))"
+        )
     (tmp_path / "test.py").write_text("import example; assert example.a==1")
     (tmp_path / "broken.py").write_text("a=0")
     case = dict(
@@ -408,6 +425,8 @@ def test_study(tmp_path):
         time_ms=15000,
         cutoff=cutoff,
     )
+    if with_history:
+        p.update(baseline="signature+fts", recall="signature+fts+failed")
     with pytest.raises(ValueError):
         reg.register(tmp_path, dict(p, cutoff=1599999999))
     pid = reg.register(tmp_path, p)["plan_id"]
@@ -416,6 +435,18 @@ def test_study(tmp_path):
     state = run_study(tmp_path, pid, execute=True)
     assert state["dispositions"]["complete"] == 2
     assert reg.decide(tmp_path, pid)["verdict"] == "INCONCLUSIVE"
+    if with_history:
+        stats = reg.explain(tmp_path, pid)["decision"]["report"]["study"]
+        assert (
+            stats["recall"]["failed_context"] == 1
+            and stats["baseline"]["failed_context"] == 0
+        )
+        assert (
+            stats["baseline"]["repeated_approach"]
+            == stats["recall"]["repeated_approach"]
+            == 1
+        )
+        assert stats["recall"]["microusd"] == 15
     assert all(a["success"] for a in reg.explain(tmp_path, pid)["decision"]["attempts"])
     (tmp_path / "test.py").write_text("pass")
     assert reg.preview(tmp_path, pid)["live"] == "invalid"
@@ -483,7 +514,9 @@ def test_reproduction_funnel(tmp_path, monkeypatch):
     parent = "b" * 40
     fix = "a" * 40
     monkeypatch.setattr(
-        review, "git", lambda root, *args: parent.encode() if "--format=%P" in args else test
+        review,
+        "git",
+        lambda root, *args: parent.encode() if "--format=%P" in args else test,
     )
 
     def pin(name, raw):
@@ -534,3 +567,26 @@ def test_reproduction_funnel(tmp_path, monkeypatch):
     assert result["funnel"] == {"invalid_evidence": 5, "awaiting_reproduction": 1}
     assert [error["line"] for error in result["errors"]] == [1, 3, 4, 5, 7]
     assert not result["review_candidate"]
+
+
+def test_allocated_trial(tmp_path):
+    cfg = dict(
+        group="family",
+        allocation={"better recall": 25000, "other": 25000},
+        powered_families=30,
+    )
+    spec = plan(tmp_path, family_test=cfg)
+    pid = reg.register(tmp_path, spec)["plan_id"]
+    with pytest.raises(ValueError, match="spent"):
+        reg.register(tmp_path, dict(spec, name="repeat"))
+    with pytest.raises(ValueError, match="invalid family"):
+        reg.register(
+            tmp_path,
+            dict(
+                spec,
+                name="larger",
+                family_test=dict(cfg, allocation={"better recall": 50001}),
+            ),
+        )
+    evidence(tmp_path, pid)
+    assert reg.decide(tmp_path, pid)["paired_test"]["alpha"] == 0.025

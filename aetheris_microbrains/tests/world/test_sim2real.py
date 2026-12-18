@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from aetheris_microbrains.world.adapters import ToyLinearEnv, collect_episodes
 
 from aetheris_microbrains.world.models.ensemble import EnsembleConfig
@@ -46,6 +48,12 @@ def test_sim_to_real_gap_detects_domain_shift_and_cli(tmp_path: Path) -> None:
     real_eps = _shift_episodes(sim_eps, bias=1.5)
 
     same_report = compute_sim_to_real_gap(model, sim_eps, sim_eps, horizon=5)
+    assert same_report.horizon == 5
+    assert same_report.samples == [90, 90]
+    assert all(value == 1 for value in same_report.support_overlap)
+    for bad in ([], sim_eps):
+        with pytest.raises(ValueError):
+            compute_sim_to_real_gap(model, sim_eps, bad, horizon=16 if bad else 5)
     assert same_report.real_gap == 0.0
     assert same_report.nll_gap == 0.0
 

@@ -41,6 +41,10 @@ def register(sub):
                 "candidates",
                 "shadow",
                 "promote",
+                "review",
+                "approve",
+                "revoke",
+                "publication",
             ):
                 action = actions.add_parser(name)
                 if name == "validate":
@@ -50,9 +54,29 @@ def register(sub):
                     action.add_argument("name")
                 if name in ("rollback", "promote"):
                     action.add_argument("revision")
+                if name in ("review", "approve", "promote"):
+                    action.add_argument("--trial")
+                if name in ("approve", "revoke"):
+                    action.add_argument("--operator", required=True)
+                    action.add_argument("--review-id", required=True)
+                if name == "approve":
+                    action.add_argument(
+                        "--scope", required=True, choices=["promotion", "release"]
+                    )
+                if name == "rollback":
+                    action.add_argument("--expected", required=True)
                 if name == "compare":
                     action.add_argument("challenger")
-                if name in ("evaluate", "compare", "export", "import", "shadow", "promote"):
+                if name in (
+                    "evaluate",
+                    "compare",
+                    "export",
+                    "import",
+                    "shadow",
+                    "promote",
+                    "review",
+                    "approve",
+                ):
                     action.add_argument("path", type=Path)
         if command == "council":
             parser.add_argument("text")
@@ -156,7 +180,13 @@ def run(args):
     if args.action == "history":
         return registry.history(name)
     if args.action == "rollback":
-        return registry.activate(name, args.revision)
+        return registry.activate(name, args.revision, expected=args.expected)
+    if args.action == "publication":
+        return registry.publication(name)
+    if args.action == "revoke":
+        return registry.authorize_review(
+            name, [], workspace, args.review_id, args.operator, "revoked"
+        )
     if args.action == "import":
         return registry.transfer(name, args.path, registry.store())
     if args.action in ("inspect", "export"):
@@ -170,7 +200,19 @@ def run(args):
     if args.action == "shadow":
         return registry.shadow(name, rows, workspace)
     if args.action == "promote":
-        return registry.promote(name, args.revision, rows, workspace)
+        return registry.promote(name, args.revision, rows, workspace, trial=args.trial)
+    if args.action == "review":
+        return registry.review(name, rows, workspace, trial=args.trial)
+    if args.action == "approve":
+        return registry.authorize_review(
+            name,
+            rows,
+            workspace,
+            args.review_id,
+            args.operator,
+            args.scope,
+            trial=args.trial,
+        )
     if args.action == "compare":
         return sdk.compare(sdk.Specialist(name), sdk.Specialist(args.challenger), rows, workspace)
     return sdk.evaluate(sdk.Specialist(name), rows, workspace)

@@ -1,5 +1,7 @@
 # Offline trials and robotics coverage
 
+The [review cycle guide](MIXBRAINS_RESULTS.md) describes the optional failed-repair context comparison and fixed family error allocation.
+
 The [design](AIMIX_INTEGRATION_PLAN.md) led to four local tools. No hook or controller consults them. The registry, shared wire verifier, statistical calculations, priority report and sweep use Python's standard library. Creating new evidence with the existing Black Box Recorder requires the blackbox extra. Simulations require the world extra.
 
 ## AM1 and AM2. Register before collecting outcomes

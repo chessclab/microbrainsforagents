@@ -1,0 +1,350 @@
+{
+  "protocol": 1,
+  "python": "3.10.6",
+  "command": "python -m scripts.conditioned_pilot --regimes --out results.json",
+  "authority": false,
+  "results": {
+    "analytical-go2-10": {
+      "base": {
+        "base": "velocity",
+        "development_mse": {
+          "velocity": 0.003020245711321045,
+          "persistence": 0.0030425331466608
+        },
+        "threshold": 1.5558297611338432
+      },
+      "families": [
+        "disturbed-offset-0.02-damping-1.25",
+        "disturbed-offset-0.021-damping-1.25",
+        "disturbed-offset-0.022-damping-1.25",
+        "disturbed-offset-0.023-damping-1.25",
+        "disturbed-offset-0.024-damping-1.25",
+        "disturbed-offset-0.025-damping-1.25",
+        "disturbed-offset-0.026000000000000002-damping-1.25",
+        "disturbed-offset-0.027000000000000003-damping-1.25",
+        "disturbed-offset-0.028-damping-1.25",
+        "disturbed-offset-0.028999999999999998-damping-1.25"
+      ],
+      "h10_median_rmse": {
+        "persistence": 0.03417441200705919,
+        "linear": 0.0014675676271498938,
+        "ensemble": 0.040650601743626,
+        "velocity": 0.03408025054901573,
+        "conditioned": 0.0013532642392666615,
+        "residual": 0.001351513187672564
+      },
+      "fallback_windows": 0,
+      "windows": 1110,
+      "direct_coverage": 1.0,
+      "marginal_95": 1.0,
+      "metric_review": {
+        "version": 2,
+        "rules": {
+          "median_rmse": {
+            "status": "passed",
+            "baseline": 0.03408025054901573,
+            "candidate": 0.001351513187672564
+          },
+          "coverage": {
+            "status": "passed",
+            "baseline": 1.0,
+            "candidate": 1.0
+          }
+        },
+        "accepted": true
+      },
+      "warning_gate": null,
+      "warning_mean": null
+    },
+    "analytical-panda-10": {
+      "base": {
+        "base": "velocity",
+        "development_mse": {
+          "velocity": 0.01475744163570201,
+          "persistence": 0.01487288542908916
+        },
+        "threshold": 1.9080638106386028
+      },
+      "families": [
+        "disturbed-offset-0.02-damping-1.25",
+        "disturbed-offset-0.021-damping-1.25",
+        "disturbed-offset-0.022-damping-1.25",
+        "disturbed-offset-0.023-damping-1.25",
+        "disturbed-offset-0.024-damping-1.25",
+        "disturbed-offset-0.025-damping-1.25",
+        "disturbed-offset-0.026000000000000002-damping-1.25",
+        "disturbed-offset-0.027000000000000003-damping-1.25",
+        "disturbed-offset-0.028-damping-1.25",
+        "disturbed-offset-0.028999999999999998-damping-1.25"
+      ],
+      "h10_median_rmse": {
+        "persistence": 0.09699068742076641,
+        "linear": 0.010318453748372085,
+        "ensemble": 0.11965236093941034,
+        "velocity": 0.09673842406312394,
+        "conditioned": 0.027112689462325958,
+        "residual": 0.026393826084769548
+      },
+      "fallback_windows": 0,
+      "windows": 1110,
+      "direct_coverage": 1.0,
+      "marginal_95": 0.8581081081081081,
+      "metric_review": {
+        "version": 2,
+        "rules": {
+          "median_rmse": {
+            "status": "passed",
+            "baseline": 0.09673842406312394,
+            "candidate": 0.026393826084769548
+          },
+          "coverage": {
+            "status": "passed",
+            "baseline": 1.0,
+            "candidate": 1.0
+          }
+        },
+        "accepted": true
+      },
+      "warning_gate": {
+        "shared_stalls": 18,
+        "median_lead_s": {
+          "timer": 0.025,
+          "velocity": 0.05,
+          "residual": 0.05
+        },
+        "counts": {
+          "timer": {
+            "missed": 0,
+            "false_alarms": 9,
+            "stalls": 18
+          },
+          "velocity": {
+            "missed": 0,
+            "false_alarms": 6,
+            "stalls": 18
+          },
+          "residual": {
+            "missed": 0,
+            "false_alarms": 12,
+            "stalls": 18
+          }
+        },
+        "passed": false
+      },
+      "warning_mean": {
+        "brier": 0.03675243697993951,
+        "calibration_error": 0.03675243697993951,
+        "coverage": 0.2
+      }
+    },
+    "mujoco-go2-10": {
+      "base": {
+        "base": "velocity",
+        "development_mse": {
+          "velocity": 0.037855873016159405,
+          "persistence": 0.03786002140492547
+        },
+        "threshold": 3.9642224144644906
+      },
+      "families": [
+        "disturbed-offset-0.02-damping-1.25",
+        "disturbed-offset-0.021-damping-1.25",
+        "disturbed-offset-0.022-damping-1.25",
+        "disturbed-offset-0.023-damping-1.25",
+        "disturbed-offset-0.024-damping-1.25",
+        "disturbed-offset-0.025-damping-1.25",
+        "disturbed-offset-0.026000000000000002-damping-1.25",
+        "disturbed-offset-0.027000000000000003-damping-1.25",
+        "disturbed-offset-0.028-damping-1.25",
+        "disturbed-offset-0.028999999999999998-damping-1.25"
+      ],
+      "h10_median_rmse": {
+        "persistence": 0.23156589901190167,
+        "linear": 8549132489.679094,
+        "ensemble": 0.11366448805602455,
+        "velocity": 0.23156495086502818,
+        "conditioned": 0.4659120397446367,
+        "residual": 0.35198625128675276
+      },
+      "fallback_windows": 330,
+      "windows": 1110,
+      "direct_coverage": 0.7027027027027026,
+      "marginal_95": 0.6253003003003003,
+      "metric_review": {
+        "version": 2,
+        "rules": {
+          "median_rmse": {
+            "status": "regression",
+            "baseline": 0.23156495086502818,
+            "candidate": 0.35198625128675276
+          },
+          "coverage": {
+            "status": "passed",
+            "baseline": 1.0,
+            "candidate": 1.0
+          }
+        },
+        "accepted": false
+      },
+      "warning_gate": null,
+      "warning_mean": null
+    },
+    "mujoco-panda-10": {
+      "base": {
+        "base": "velocity",
+        "development_mse": {
+          "velocity": 0.1647943118183352,
+          "persistence": 0.16566042988541724
+        },
+        "threshold": 3.6188761713383815
+      },
+      "families": [
+        "disturbed-offset-0.02-damping-1.25",
+        "disturbed-offset-0.021-damping-1.25",
+        "disturbed-offset-0.022-damping-1.25",
+        "disturbed-offset-0.023-damping-1.25",
+        "disturbed-offset-0.024-damping-1.25",
+        "disturbed-offset-0.025-damping-1.25",
+        "disturbed-offset-0.026000000000000002-damping-1.25",
+        "disturbed-offset-0.027000000000000003-damping-1.25",
+        "disturbed-offset-0.028-damping-1.25",
+        "disturbed-offset-0.028999999999999998-damping-1.25"
+      ],
+      "h10_median_rmse": {
+        "persistence": 0.3992162117708111,
+        "linear": 11429.863427702872,
+        "ensemble": 0.29026822146534936,
+        "velocity": 0.3981428929389995,
+        "conditioned": 0.22411643825385152,
+        "residual": 0.34221566818260574
+      },
+      "fallback_windows": 308,
+      "windows": 1110,
+      "direct_coverage": 0.7225225225225225,
+      "marginal_95": 0.9145431145431145,
+      "metric_review": {
+        "version": 2,
+        "rules": {
+          "median_rmse": {
+            "status": "passed",
+            "baseline": 0.3981428929389995,
+            "candidate": 0.34221566818260574
+          },
+          "coverage": {
+            "status": "passed",
+            "baseline": 1.0,
+            "candidate": 1.0
+          }
+        },
+        "accepted": true
+      },
+      "warning_gate": {
+        "shared_stalls": 10,
+        "median_lead_s": {
+          "timer": 0.028,
+          "velocity": 0.04,
+          "residual": 0.04
+        },
+        "counts": {
+          "timer": {
+            "missed": 0,
+            "false_alarms": 0,
+            "stalls": 10
+          },
+          "velocity": {
+            "missed": 0,
+            "false_alarms": 0,
+            "stalls": 10
+          },
+          "residual": {
+            "missed": 0,
+            "false_alarms": 0,
+            "stalls": 10
+          }
+        },
+        "passed": false
+      },
+      "warning_mean": {
+        "brier": 0.0,
+        "calibration_error": 0.0,
+        "coverage": 0.12612612612612611
+      }
+    }
+  },
+  "go2": {
+    "analytical": {
+      "control_authority": false,
+      "seed": 0,
+      "steps": 120,
+      "arms": {
+        "damping": {
+          "denied": 29,
+          "peak_torque_change_nm": 2.920063218888088,
+          "joint_limit_samples": 0,
+          "min_clearance_m": 0.16999999999999998,
+          "recovery_to_admission_s": [
+            0.055,
+            0.035,
+            0.055
+          ],
+          "pending": false,
+          "stopping_distance_m": null,
+          "task_progress": null,
+          "tracking_mae_rad": 0.11725332888758454
+        },
+        "zero": {
+          "denied": 29,
+          "peak_torque_change_nm": 4.031028906621772,
+          "joint_limit_samples": 0,
+          "min_clearance_m": 0.16999999999999998,
+          "recovery_to_admission_s": [
+            0.055,
+            0.035,
+            0.055
+          ],
+          "pending": false,
+          "stopping_distance_m": null,
+          "task_progress": null,
+          "tracking_mae_rad": 0.11776702816417292
+        }
+      }
+    },
+    "mujoco": {
+      "control_authority": false,
+      "seed": 0,
+      "steps": 120,
+      "arms": {
+        "damping": {
+          "denied": 29,
+          "peak_torque_change_nm": 3.2041512957849023,
+          "joint_limit_samples": 0,
+          "min_clearance_m": 0.169974231927559,
+          "recovery_to_admission_s": [
+            0.044,
+            0.028,
+            0.044
+          ],
+          "pending": false,
+          "stopping_distance_m": null,
+          "task_progress": null,
+          "tracking_mae_rad": 0.1520194288896195
+        },
+        "zero": {
+          "denied": 29,
+          "peak_torque_change_nm": 15.502306858150618,
+          "joint_limit_samples": 0,
+          "min_clearance_m": 0.169974231927559,
+          "recovery_to_admission_s": [
+            0.044,
+            0.028,
+            0.044
+          ],
+          "pending": false,
+          "stopping_distance_m": null,
+          "task_progress": null,
+          "tracking_mae_rad": 0.15967655946161946
+        }
+      }
+    }
+  }
+}

@@ -160,12 +160,18 @@ interrupt one in progress. Omitting the task keeps the existing consultation ord
 
 ## Lifecycle
 
+The [review cycle guide](MIXBRAINS_RESULTS.md) covers the operator key, mandatory control cases, approval lifetime and interrupted publications. Shadow comparisons still work without an approval key.
+
 ```sh
 aetheris models candidates
 aetheris models lineage MODEL
 aetheris models --workspace . shadow MODEL holdout.jsonl
+aetheris models --workspace . review MODEL holdout.jsonl
+aetheris models --workspace . approve MODEL holdout.jsonl --review-id ID --operator OP --scope promotion
+aetheris models --workspace . approve MODEL holdout.jsonl --review-id ID --operator OP --scope release
 aetheris models --workspace . promote MODEL REVISION holdout.jsonl
-aetheris models rollback MODEL REVISION
+aetheris models publication MODEL
+aetheris models rollback MODEL PREVIOUS_REVISION --expected ACTIVE_REVISION
 aetheris models retire MODEL
 aetheris models restore MODEL
 ```

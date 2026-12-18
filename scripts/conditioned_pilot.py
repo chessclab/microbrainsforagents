@@ -7,10 +7,15 @@ from statistics import median
 from aetheris_microbrains.world import simulation, registry, experiment
 
 
-def warning_gate(rows):
+def warning_gate(rows, candidate="ensemble"):
     if not rows:
         return None
-    methods = ("timer", "velocity", "ensemble")
+    methods = ("timer", "velocity", candidate)
+    if any(
+        any(m not in r for m in methods) or len({r[m]["windows"] for m in methods}) != 1
+        for r in rows
+    ):
+        return dict(passed=False, reason="unmatched_coverage")
     shared = [
         triple
         for r in rows
@@ -26,9 +31,9 @@ def warning_gate(rows):
         for m in methods
     }
     passed = bool(shared) and all(
-        lead["ensemble"] > lead[m]
+        lead[candidate] > lead[m]
         and all(
-            counts["ensemble"][k] <= counts[m][k] for k in ("missed", "false_alarms")
+            counts[candidate][k] <= counts[m][k] for k in ("missed", "false_alarms")
         )
         for m in methods[:2]
     )
@@ -74,6 +79,19 @@ def evaluate(robot, backend, size, regimes=False):
         model, _ = registry.read(root / "models", key, split)
         methods = experiment.predictors(contract, groups["train"], model)
         methods["conditioned"], fit = experiment.conditioned_linear(groups["train"])
+        from aetheris_microbrains.blackbox.judge.gates import paired_profile
+
+        methods["residual"], policy = experiment.residual_predictor(methods, groups)
+        warnings = (
+            [
+                simulation.panda_warnings(
+                    r, None, set(range(r.count)), methods["residual"]
+                )
+                for r in held
+            ]
+            if robot == "panda"
+            else []
+        )
         scores = {}
         for name, method in methods.items():
             scores[name] = {}
@@ -85,6 +103,17 @@ def evaluate(robot, backend, size, regimes=False):
         shadow = simulation.shadow(model, held)
         return dict(
             scores=scores,
+            residual_policy=policy,
+            residual_warnings=warnings,
+            residual_gate=warning_gate(warnings, "residual"),
+            metric_review=paired_profile(
+                scores["residual"][10],
+                scores[policy["base"]][10],
+                {
+                    "median_rmse": ("lower", "state_mixed"),
+                    "coverage": ("higher", "fraction"),
+                },
+            ),
             warning_gate=warning_gate(shadow["panda"]),
             coverage=shadow["counters"],
             regimes=regimes,

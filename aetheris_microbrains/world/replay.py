@@ -443,8 +443,115 @@ def run(robot, backend, tick=None):
         result = panda(backend)
     else:
         result = go2(sim.collect("go2", 0, 120, backend=backend))
+        if tick is None:
+            result["fallback_trial"] = fallback_trial(backend)
         if tick is not None:
             if not 1 <= tick <= len(result["traces"]):
                 raise ValueError("tick out of range")
             result["explanation"] = result.pop("traces")[tick - 1]
     return dict(robot=robot, backend=backend, simulation_only=True, **result)
+
+
+def fallback_trial(backend, seed=0, steps=120):
+    """Simulation only. Each plant feeds its own state back into the benchmark."""
+    import math
+    import random
+    import numpy as np
+
+    hil = sim.hil
+    spec = hil.HIL_ROBOT_SPECS["unitree_go2"]
+    n = spec.n_dof
+    if backend not in ("analytical", "mujoco"):
+        raise ValueError("simulation only")
+    results = {}
+    for mode in ("damping", "zero"):
+        rng = random.Random(seed)
+        guard = hil._build_ril(spec)
+        q = np.array(spec.nominal_q, dtype=float)
+        dq = np.zeros(n)
+        pos = [0.0, 0.0, spec.nominal_z_m]
+        vel = [0.0] * 3
+        tilt = 0.02
+        dt = 0.005  # Same integration step as the analytical HIL fixture.
+        if backend == "mujoco":
+            import mujoco
+
+            model = mujoco.MjModel.from_xml_string(hil._build_mjcf_for_spec(spec))
+            data = mujoco.MjData(model)
+            data.qpos[:7] = [*pos, 1.0, 0.0, 0.0, 0.0]
+            data.qpos[7 : 7 + n] = q
+            mujoco.mj_forward(model, data)
+            dt = float(model.opt.timestep)
+        previous = np.zeros(n)
+        peak = violations = blocked = 0
+        clearance = math.inf
+        onset = None
+        recovery = []
+        travel = 0.0
+        stops = []
+        errors = []
+        for i in range(steps):
+            if backend == "mujoco":
+                pos = data.qpos[:3].tolist()
+                vel = data.qvel[:3].tolist()
+                tilt = math.acos(np.clip(1 - 2 * sum(data.qpos[4:6] ** 2), -1, 1))
+            clearance = min(
+                clearance, hil._dist_to_obstacle(pos, spec, body_radius=0.05)
+            )
+            proposal = hil._generate_vla_step_proposal(spec, i, steps, rng, True)
+            log = []
+            tau, _, _ = hil._evaluate_safety_step(
+                spec=spec,
+                ril=guard,
+                native_lib=None,
+                q=q.tolist(),
+                dq=dq.tolist(),
+                pos=pos,
+                vel_vec=vel,
+                tilt_rad=tilt,
+                proposal=proposal,
+                review_log=log,
+                now_s=i * dt,
+                dt=dt,
+            )
+            if not log[0]["admitted"]:
+                blocked += 1
+                if onset is None:
+                    onset = i
+                    travel = 0.0 if np.linalg.norm(vel[:2]) >= 0.01 else -math.inf
+                if mode == "zero":
+                    tau = [0.0] * n
+            elif onset is not None:
+                recovery.append((i - onset) * dt)
+                onset = None
+            cmd = np.array(tau)
+            peak = max(peak, float(np.max(abs(cmd - previous))))
+            previous = cmd
+            if backend == "mujoco":
+                data.ctrl[:n] = cmd
+                mujoco.mj_step(model, data)
+                q = data.qpos[7 : 7 + n].copy()
+                dq = data.qvel[6 : 6 + n].copy()
+                if onset is not None:
+                    travel += float(np.linalg.norm(data.qpos[:2] - pos[:2]))
+                    if np.linalg.norm(data.qvel[:2]) < 0.01 and travel > 0:
+                        stops.append(travel)
+                        travel = -math.inf
+            else:
+                limit = 1.5 * np.array(spec.dq_max)
+                dq = np.clip(dq + (cmd - 0.8 * dq) * dt / 0.35, -limit, limit)
+                q = q + dq * dt
+            violations += int(np.sum((q < spec.q_min) | (q > spec.q_max)))
+            errors.append(float(np.mean(abs(q - proposal["q_target"]))))
+        results[mode] = dict(
+            denied=blocked,
+            peak_torque_change_nm=peak,
+            joint_limit_samples=violations,
+            min_clearance_m=clearance,
+            recovery_to_admission_s=recovery,
+            pending=onset is not None,
+            stopping_distance_m=stops or None,
+            task_progress=None,
+            tracking_mae_rad=float(np.mean(errors)),
+        )
+    return dict(control_authority=False, seed=seed, steps=steps, arms=results)
