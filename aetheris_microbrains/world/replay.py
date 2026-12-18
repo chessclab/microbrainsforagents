@@ -1,5 +1,7 @@
 """Offline one-factor diagnostics. Never forward a replayed command."""
 
+from collections import Counter
+
 from . import simulation as sim
 from .evidence import digest, encode
 from ..core.robotics_runtime_factory import build_hardened_stack
@@ -38,6 +40,17 @@ def go2(record):
     recovery.pipeline.ril.recovery_hysteresis_steps = ril.recovery_hysteresis_steps
     measured_guard = sim.hil._build_ril(spec)
     full_stack = build_hardened_stack("go2", fixture_id="packet-context")
+    # Independent histories preserve recovery state. Only add checks in replay.
+    probes = {}
+    for key in ("tube", "dwell", "both"):
+        probe = build_hardened_stack("go2", fixture_id="probe-" + key)
+        if key in ("tube", "both"):
+            probe.pipeline.ril.constraints["obstacle_tube"] = ril.constraints[
+                "obstacle_tube"
+            ]
+        if key in ("dwell", "both"):
+            probe.pipeline.ril.recovery_hysteresis_steps = ril.recovery_hysteresis_steps
+        probes[key] = probe
     rows = []
     for tick, t in enumerate(record.episode.transitions, 1):
         info = t.info
@@ -108,17 +121,22 @@ def go2(record):
         state = envelope.plan(target=False)
         state.pop("tau")
         state["control_mode"] = "torque"
-        full = full_stack.step(
-            list(envelope.pos),
-            [list(envelope.torque)],
-            dt=record.contract.dt,
-            now_s=envelope.now + 1,
-            state_observed_at_s=envelope.observed + 1,
-            plan_step=state,
-            pipeline_kwargs=dict(
-                confidence=envelope.confidence, packet_fresh=envelope.packet_fresh
-            ),
-        )
+
+        def run_stack(stack):
+            return stack.step(
+                list(envelope.pos),
+                [list(envelope.torque)],
+                dt=record.contract.dt,
+                now_s=envelope.now + 1,
+                state_observed_at_s=envelope.observed + 1,
+                plan_step=dict(state),
+                pipeline_kwargs=dict(
+                    confidence=envelope.confidence, packet_fresh=envelope.packet_fresh
+                ),
+            )
+
+        full = run_stack(full_stack)
+        probes_out = {key: run_stack(stack) for key, stack in probes.items()}
         comparison = dict(
             stack_execution_reason=full["execution"]["reason"],
             stack_execution_stage=full["execution"]["decision_stage"],
@@ -193,7 +211,46 @@ def go2(record):
             (name for name, stage in stages.items() if stage["status"] == "mismatched"),
             None,
         )
+        cause = None
+        if stages["final_action"]["status"] == "mismatched":
+            cause = "unresolved"
+            if (
+                not replay.admitted
+                and not review["backup"]
+                and vector_match(review["candidate"], info["filtered"]) == "matched"
+            ):
+                if (
+                    not full["allowed"]
+                    and execution["reason"] == replay.reason
+                    and vector_match(full["action"], [0.0] * n) == "matched"
+                ):
+                    cause = "damping_vs_zero"
+                elif (
+                    full["allowed"]
+                    and vector_match(full["action"], nominal) == "matched"
+                ):
+                    if (
+                        "obstacle_tube" in measured.violated_constraints
+                        and probes_out["tube"]["execution"]["reason"]
+                        == "constraint_violation"
+                        and not probes_out["tube"]["allowed"]
+                    ):
+                        if probes_out["dwell"]["allowed"]:
+                            cause = "obstacle_tube"
+                        elif probes_out["dwell"]["execution"]["reason"].startswith(
+                            "recovery_hysteresis:"
+                        ):
+                            cause = "tube_and_dwell_independently_block"
+                    elif (
+                        replay.reason.startswith("recovery_hysteresis:")
+                        and probes_out["both"]["execution"]["reason"] == replay.reason
+                        and not probes_out["both"]["allowed"]
+                        and probes_out["tube"]["allowed"]
+                    ):
+                        cause = "recovery_dwell"
         comparison.update(
+            action_difference_kind=cause,
+            probe_reasons={k: v["execution"]["reason"] for k, v in probes_out.items()},
             stages=stages,
             first_mismatch=first,
             stack_stages=execution["stages"],
@@ -204,9 +261,7 @@ def go2(record):
             units=execution["units"],
             joint_order=record.contract.joints,
             simulator_clock=record.contract.clock,
-            output_difference_unattributed=stages["final_action"]["status"]
-            == "mismatched"
-            and not comparison["disagreement"],
+            output_difference_unattributed=cause == "unresolved",
         )
         rows.append(
             dict(
@@ -236,6 +291,13 @@ def go2(record):
         )
     return dict(
         traces=rows,
+        action_difference_counts=dict(
+            Counter(
+                r["shared_review"]["action_difference_kind"]
+                for r in rows
+                if r["shared_review"]["action_difference_kind"]
+            )
+        ),
         comparison_counts={
             stage: {
                 status: sum(

@@ -76,7 +76,11 @@ def check(root, row):
         if run["status"] in ("build_failure", "missing_dependency"):
             return "environment"
         if rev == parent:
-            if run["status"] != "failed" or not row["signature"] or run["signature"] != row["signature"]:
+            if (
+                run["status"] != "failed"
+                or not row["signature"]
+                or run["signature"] != row["signature"]
+            ):
                 return "flaky_or_wrong_failure"
         elif run["status"] != "passed":
             return "flaky_or_unfixed"
@@ -118,16 +122,34 @@ def check(root, row):
 
 
 def review(root, path):
-    rows = [
-        json.loads(line)
-        for line in source(root, str(path)).read_bytes().splitlines()
-        if line.strip()
-    ]
+    rows = []
+    errors = []
     counts = Counter()
-    families = Counter(normalized(row["family"]) for row in rows)
-    selectors = Counter((r["test_sha256"], r["selector"]) for r in rows)
-    fixes = Counter(r["fix"] for r in rows)
-    for row in rows:
+    for number, line in enumerate(source(root, str(path)).read_bytes().splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except (ValueError, RecursionError):
+            errors.append(dict(line=number, reason="invalid_json"))
+            counts["invalid_evidence"] += 1
+            continue
+        if (
+            not isinstance(row, dict)
+            or not all(
+                reg.text(row.get(k))
+                for k in ("family", "fix", "test_sha256", "selector")
+            )
+            or not normalized(row["family"])
+        ):
+            errors.append(dict(line=number, reason="invalid_identity"))
+            counts["invalid_evidence"] += 1
+            continue
+        rows.append((number, row))
+    families = Counter(normalized(row["family"]) for _, row in rows)
+    selectors = Counter((r["test_sha256"], r["selector"]) for _, r in rows)
+    fixes = Counter(r["fix"] for _, r in rows)
+    for number, row in rows:
         try:
             family = normalized(row["family"])
             if (
@@ -149,9 +171,11 @@ def review(root, path):
             subprocess.TimeoutExpired,
         ):
             reason = "invalid_evidence"
+            errors.append(dict(line=number, reason=reason))
         counts[reason] += 1
     return dict(
-        candidates=len(rows),
+        candidates=sum(counts.values()),
+        errors=sorted(errors, key=lambda e: e["line"]),
         funnel=dict(counts),
         verified_confirmation=False,
         verdict="INCONCLUSIVE",

@@ -8,6 +8,17 @@ The local Windows C++17 tests exercised pure C++ and the Rust ABI on shared watc
 
 ## Replay and forecasts
 
+On the 120-tick seed-0 Go2 fixture, both analytical and MuJoCo replay yield the following breakdown. Three isolated stacks replay the entire sequence with the benchmark obstacle tube, its two-step recovery dwell, or both. These probes change no live settings.
+
+| Ticks | Observed command difference |
+|---:|---|
+| 16 | Both rejected the proposal. The benchmark returned damping toward nominal posture and the stack returned zero effort. |
+| 2 | Adding the tube check blocked the nominal command. Changing dwell alone admitted it. |
+| 8 | Either change independently blocked admission, with different reasons. |
+| 3 | Adding dwell to the tube probe reproduced the benchmark recovery rejection. |
+
+All 29 benchmark actions matched the pre-CBF damping candidate within tolerance. The stack returned nominal effort on the 13 admission differences. Blocking a command does not establish equivalent fallback effort. The report retains unresolved cases when the observed signatures fail to match.
+
 Run `aetheris robo-replay --simulation go2 --backend mujoco` and repeat with panda or analytical. A matched comparison means that the recorded values agree for that stage. Action comparisons use 1e-6 absolute tolerance. The controller's measured input and the benchmark's target differed on 119 ticks. The shared target review agreed on 117 ticks and all 120 after matching recovery dwell. The final effort comparison still shows 29 differences, 26 without a simultaneous target-review difference. The two command pipelines expose different chunk and CBF intermediates, so those comparisons are explicitly unavailable. Time alignment alone cannot establish cause.
 
 Panda's median guarded minus baseline segment times were +0.044, +1.404 and +0.696 seconds on MuJoCo. The largest observed delay occurred on the second segment. Segment records include intervention duration, intervention runs and recovery dwell. These associations need controlled ablations before changing the controller.

@@ -14,6 +14,13 @@ def test_matched_go2():
         r["tick"] for r in report["traces"] if r["shared_review"]["disagreement"]
     ] == [31, 47, 71]
     assert report["recovery_disagreements"] == 0
+    assert report["action_difference_counts"] == {
+        "damping_vs_zero": 16,
+        "obstacle_tube": 2,
+        "tube_and_dwell_independently_block": 8,
+        "recovery_dwell": 3,
+    }
+    assert report["unattributed_ticks"] == []
     assert report["comparison_counts"]["shared_target_review"]["mismatched"] == 3
     assert report["comparison_counts"]["simulator_input"]["matched"] == 120
     assert report["comparison_counts"]["cbf"]["unavailable"] == 120

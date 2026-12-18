@@ -525,3 +525,12 @@ def test_reproduction_funnel(tmp_path, monkeypatch):
         review.check(tmp_path, item)
     pin("rows", reg.encode(item) + b"\n" + reg.encode(item))
     assert review.review(tmp_path, Path("rows"))["funnel"] == {"overlap": 2}
+
+    pending = reg.encode(dict(item, runs=[]))
+    partial = reg.encode(dict(item, family="other", fix="a", selector="other", runs=[]))
+    pin("mixed", b"{}\n\n{bad\nnull\n\xff\n" + pending + b"\n" + partial)
+    result = review.review(tmp_path, Path("mixed"))
+    assert result["candidates"] == 6
+    assert result["funnel"] == {"invalid_evidence": 5, "awaiting_reproduction": 1}
+    assert [error["line"] for error in result["errors"]] == [1, 3, 4, 5, 7]
+    assert not result["review_candidate"]
