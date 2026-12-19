@@ -54,6 +54,8 @@ def _cmd_sign(args: argparse.Namespace) -> int:
 def _cmd_report(args: argparse.Namespace) -> int:
     from .report import generate_pilot_report, render_markdown
 
+    if args.agents or args.agent:
+        return _agents(args.root,args.agent,args.out)
     report = generate_pilot_report(args.root)
     output = (
         json.dumps(report.model_dump(), indent=2)
@@ -82,21 +84,69 @@ def _cmd_stats(args: argparse.Namespace) -> int:
     return 0
 
 
+def _agents(path, agent, out=None):
+    from .report import agent_report
+    from .log import ChainError
+
+    try:
+        data = json.dumps(agent_report(path, agent), indent=2)
+        if out is None:
+            print(data)
+        else:
+            out.write_text(data, encoding="utf-8")
+        return 0
+    except (ValueError, KeyError, TypeError, OSError, ChainError):
+        print(json.dumps({"error": "invalid snapshot or unknown agent"}))
+        return 2
+
+
 def _cmd_timeline(args: argparse.Namespace) -> int:
     from .replay import Replayer
 
+    if args.agent:
+        return _agents(args.run_dir, args.agent)
     for entry in Replayer(args.run_dir).timeline():
         print(f"{entry.seq:>5}  {entry.kind:<18}  {entry.summary}")
     return 0
 
 
 def _cmd_import(args: argparse.Namespace) -> int:
-    from .adapters import ADAPTERS
+    from .adapters import ADAPTERS, STAGED_ADAPTERS
     from .recorder import Recorder
 
+    if args.adapter in STAGED_ADAPTERS:
+        factory = STAGED_ADAPTERS[args.adapter]
+        from .log import ChainError
+
+        try:
+            if args.task_id:
+                raise ValueError("task filtering unsupported")
+            print(json.dumps(factory.publish(args.source, args.run_dir)))
+            return 0
+        except (
+            ValueError,
+            OSError,
+            ChainError,
+            TimeoutError,
+            KeyError,
+            TypeError,
+        ) as exc:
+            message = str(exc)
+            print(
+                json.dumps(
+                    {
+                        "error": message
+                        if message.startswith("invalid audit line ")
+                        else "invalid audit or destination"
+                    }
+                )
+            )
+            return 2
     factory = ADAPTERS[args.adapter]
     accepts_task_id = "task_id" in inspect.signature(factory.__init__).parameters
-    adapter = factory(task_id=args.task_id) if args.task_id and accepts_task_id else factory()
+    adapter = (
+        factory(task_id=args.task_id) if args.task_id and accepts_task_id else factory()
+    )
     with Recorder.open(args.run_dir, agent=args.adapter) as recorder:
         report = adapter.import_run(args.source, recorder)
     print(json.dumps(report.model_dump(), indent=2))
@@ -307,7 +357,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="bb", description="Black Box agent recorder")
     sub = parser.add_subparsers(dest="command", required=True)
     from .incident_store import register
+    from .workers import register as register_workers
+
     register(sub)
+    register_workers(sub)
 
     verify = sub.add_parser("verify", help="verify a run log's hash chain")
     verify.add_argument("log", type=Path)
@@ -328,6 +381,8 @@ def main(argv: list[str] | None = None) -> int:
     report_p.add_argument("root", type=Path)
     report_p.add_argument("--out", type=Path, default=None)
     report_p.add_argument("--json", action="store_true")
+    report_p.add_argument("--agents", action="store_true", help="treat root as a single verified run and show per-agent JSON")
+    report_p.add_argument("--agent", help="filter one verified run by agent ID")
     report_p.set_defaults(func=_cmd_report)
 
     mcp_p = sub.add_parser("mcp", help="run the Black Box MCP server over stdio")
@@ -341,10 +396,11 @@ def main(argv: list[str] | None = None) -> int:
 
     timeline = sub.add_parser("timeline", help="print a run's event timeline")
     timeline.add_argument("run_dir", type=Path)
+    timeline.add_argument("--agent", help="show one agent after full snapshot verification")
     timeline.set_defaults(func=_cmd_timeline)
 
     imp = sub.add_parser("import", help="import an external log into a Black Box run")
-    imp.add_argument("--adapter", required=True, choices=["ouroboros", "rsi", "microbrains", "aura"])
+    imp.add_argument("--adapter", required=True, choices=["hypervisor", "ouroboros", "rsi", "microbrains", "aura"])
     imp.add_argument("--source", required=True, type=Path)
     imp.add_argument("--run-dir", required=True, type=Path)
     imp.add_argument("--task-id", default=None, help="filter to one task (adapters that support it)")

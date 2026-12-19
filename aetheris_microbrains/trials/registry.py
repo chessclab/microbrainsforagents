@@ -12,11 +12,16 @@ import tempfile
 import time
 
 from ..core.runtime_paths import file_lock
-from ..evidence_snapshot import Actor, EventKind, inside, snapshot
+from ..evidence_snapshot import Actor, EventKind, inside, snapshot as _snapshot
 
 ARMS = ("baseline", "recall")
 DISPOSITIONS = ("complete", "failed", "timeout", "stale", "unsupported")
 SCORER = "paired-family-v1"
+
+
+def snapshot(root, *, inspect=None):
+    # No forensic override for any trial consumer, including review and freeze.
+    return _snapshot(root, inspect=inspect, forensic=False)
 
 
 def encode(value):

@@ -145,7 +145,18 @@ def clean(text):
     return " ".join(redact_secrets(text).split())[:300]
 
 
-def snapshot(root, *, event_type=WireEvent, inspect=None, max_bytes=None):
+def external_observation(events):
+    """The chain, not mutable manifest metadata, carries the trust boundary."""
+    return any(
+        e.payload.get("external_observation") is True
+        or (e.kind == EventKind.RUN_START and e.payload.get("agent") == "hypervisor")
+        for e in events
+    )
+
+
+def snapshot(
+    root, *, event_type=WireEvent, inspect=None, max_bytes=None, forensic=False
+):
     """Optionally bound total bytes read from the log, manifest and linked blobs."""
 
     def read(path):
@@ -199,6 +210,8 @@ def snapshot(root, *, event_type=WireEvent, inspect=None, max_bytes=None):
                 ):
                     raise ValueError("invalid end")
                 ended = True
+        if external_observation(events) and not forensic:
+            raise ValueError("external observation excluded from evidence")
         if not ended:
             raise ValueError("incomplete")
         for ref in {r for e in events for r in e.refs}:

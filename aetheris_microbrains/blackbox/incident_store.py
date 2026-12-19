@@ -143,6 +143,7 @@ def record(root, run, **options):
                 dict(
                     finding,
                     scan_coverage=report["coverage"],
+                    external_observation=report["external_observation"],
                     state=state,
                     action="none",
                     first=old["first"] if old else now,
@@ -169,6 +170,7 @@ def transition(root, key, status, operator, reason, *, run=None, until=None, **o
                 report = scan(root, run, **options)
                 check(
                     report["complete"]
+                    and not report["external_observation"]
                     and report["head"] == row["head"]
                     and any(
                         all(row[k] == v for k, v in finding.items())

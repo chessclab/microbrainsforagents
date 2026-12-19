@@ -10,6 +10,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from ..evidence_snapshot import external_observation
 from .budget import BudgetLedger
 from .events import Event, EventKind
 from .failuredb import FailureDB
@@ -103,9 +104,10 @@ def generate_pilot_report(root: Path | str) -> PilotReport:
             verify_error = str(exc)
             tampered_runs += 1
 
+        external = external_observation(events) or info.agent == "hypervisor"
         last_decision: str | None = None
         for event in events:
-            if event.kind == EventKind.GATE_DECISION:
+            if not external and event.kind == EventKind.GATE_DECISION:
                 dec = str(event.payload.get("decision") or "unknown").lower()
                 decisions[dec] = decisions.get(dec, 0) + 1
                 last_decision = dec
@@ -123,7 +125,12 @@ def generate_pilot_report(root: Path | str) -> PilotReport:
                             for attempt in rec.fix_attempts:
                                 if attempt.outcome == "failed":
                                     failed_fix_keys.add(
-                                        (rec.signature, attempt.fix, attempt.run_id, attempt.ts)
+                                        (
+                                            rec.signature,
+                                            attempt.fix,
+                                            attempt.run_id,
+                                            attempt.ts,
+                                        )
                                     )
             except sqlite3.Error:
                 pass
@@ -138,6 +145,7 @@ def generate_pilot_report(root: Path | str) -> PilotReport:
                 "agent": info.agent,
                 "events": info.events,
                 "verified": verified,
+                "external_observation": external,
                 "verify_error": verify_error,
                 "decision": last_decision,
                 "failures": run_failures,
@@ -211,6 +219,8 @@ def render_markdown(report: PilotReport) -> str:
         )
         for row in report.runs:
             chain = "OK" if row["verified"] else "TAMPERED"
+            if row.get("external_observation"):
+                chain += " (external observation)"
             dec = row["decision"] or "-"
             lines.append(
                 f"| `{row['run_id']}` | {row['agent']} | {row['events']} "
@@ -219,3 +229,128 @@ def render_markdown(report: PilotReport) -> str:
         lines.append("")
 
     return "\n".join(lines)
+
+
+def agent_report(run_dir, agent=None):
+    """Filter only after verifying the whole snapshot. Never pair legacy calls by order."""
+    from ..evidence_snapshot import external_observation, snapshot
+    from collections import Counter
+
+    events, head, _ = snapshot(Path(run_dir), forensic=True)
+    external = external_observation(events)
+    imported = events[0].payload.get("agent") == "hypervisor"
+    groups = {}
+
+    def group(key):
+        return groups.setdefault(
+            key,
+            dict(
+                calls=0,
+                results=0,
+                denials=0,
+                errors=0,
+                starts=0,
+                stops=[],
+                measured={},
+                timeline=[],
+                uncorrelated=0,
+                ambiguous=0,
+                matched=0,
+                matched_calls=[],
+            ),
+        )
+
+    if external:
+        for key in events[0].payload.get("roster", []):
+            group(key)
+    pairs = {}
+    for e in events:
+        p = e.payload
+        key = p.get("agent_id")
+        if not isinstance(key, str) or not key:
+            key = "<shared>"
+        g = group(key)
+        tag = p.get("event")
+        g["timeline"].append(
+            dict(
+                seq=e.seq,
+                source_seq=p.get("source_seq"),
+                source_ts=p.get("source_ts", e.ts),
+                op=p.get("op"),
+                ok=p.get("ok"),
+                denied=p.get("denied"),
+                kind=e.kind.value,
+                event=tag
+                if tag
+                in (
+                    "agent.start",
+                    "agent.exit",
+                    "spawn.error",
+                    "protocol.error",
+                    "hypercall",
+                    "hypercall.result",
+                    "budget.exhausted",
+                )
+                else None,
+            )
+        )
+        if tag == "agent.start":
+            g["starts"] += 1
+        if tag in ("agent.exit", "spawn.error", "budget.exhausted"):
+            g["stops"].append(
+                dict(reason=tag, status=p.get("status"), exit_code=p.get("exit_code"))
+            )
+        if (
+            e.kind == EventKind.BUDGET
+            and not imported
+            and p.get("host_measured") is True
+        ):
+            for unit in ("tokens", "microusd", "calls", "worker_ms"):
+                v = p.get(unit)
+                if type(v) is int and v >= 0:
+                    g["measured"][unit] = g["measured"].get(unit, 0) + v
+        if e.kind not in (EventKind.TOOL_CALL, EventKind.TOOL_RESULT):
+            continue
+        call = e.kind == EventKind.TOOL_CALL
+        g["calls" if call else "results"] += 1
+        if not call:
+            g["denials"] += int(p.get("denied") is True)
+            g["errors"] += int(p.get("ok") is False and not p.get("denied"))
+        generation, rid = p.get("generation"), p.get("request_id")
+        if (
+            imported
+            or key == "<shared>"
+            or not all(isinstance(s, str) and s for s in (generation, rid))
+        ):
+            g["uncorrelated"] += 1
+        else:
+            pairs.setdefault((key, generation, rid), []).append(e)
+    for (key, generation, rid), order in pairs.items():
+        if [e.kind for e in order] != [EventKind.TOOL_CALL, EventKind.TOOL_RESULT]:
+            groups[key]["ambiguous"] += 1
+            continue
+        groups[key]["matched"] += 1
+        elapsed = order[1].payload.get("elapsed_ns")
+        groups[key]["matched_calls"].append(
+            dict(
+                generation=generation,
+                request_id=rid,
+                call_seq=order[0].seq,
+                result_seq=order[1].seq,
+                elapsed_ns=elapsed if type(elapsed) is int and elapsed >= 0 else None,
+            )
+        )
+    total = Counter()
+    for g in groups.values():
+        total.update({k: g[k] for k in ("calls", "results", "denials", "errors")})
+        g["coverage_gaps"] = [k for k in ("starts", "stops", "measured") if not g[k]]
+        if g["uncorrelated"] or g["ambiguous"]:
+            g["coverage_gaps"].append("correlation")
+    if agent is not None and agent not in groups:
+        raise ValueError("unknown agent")
+    return dict(
+        head=head,
+        external_observation=external,
+        totals=dict(total),
+        agents=groups if agent is None else {agent: groups[agent]},
+    )

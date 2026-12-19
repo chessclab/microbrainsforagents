@@ -9,7 +9,7 @@ import re
 import time
 from collections import defaultdict
 
-from ..evidence_snapshot import inside, snapshot, HEX
+from ..evidence_snapshot import inside, snapshot, HEX, external_observation
 from ..recall import store
 from .events import Event, EventKind as K, Actor
 from .judge.detectors import default_detectors
@@ -218,10 +218,11 @@ def scan(workspace, run, *, memory=(), limits=None, markers=(), window=300, now=
     def load():
         path = inside(root, run)
         check(inside(path, "events.jsonl").stat().st_size <= MAX_BYTES)
-        return snapshot(path, event_type=Event, max_bytes=MAX_BYTES)[:2]
+        return snapshot(path, event_type=Event, max_bytes=MAX_BYTES, forensic=True)[:2]
 
     pair = attempt("run", load)
     events, head = pair or ([], None)
+    external = external_observation(events)
     run_id = digest(events[0].run_id) if events else None
     if len(events) > MAX_EVENTS:
         count("run")["truncated"] = len(events) - MAX_EVENTS
@@ -241,6 +242,7 @@ def scan(workspace, run, *, memory=(), limits=None, markers=(), window=300, now=
         confidence=0.6,
         verified=False,
     ):
+        verified = verified and not external
         refs = sorted(set(refs))
         check(refs and all(HEX.fullmatch(s) for s in refs))
         if len(refs) > 128 or len(findings) >= MAX_FINDINGS:
@@ -338,6 +340,9 @@ def scan(workspace, run, *, memory=(), limits=None, markers=(), window=300, now=
         )
 
     for e in data:
+        if external and e.kind in (K.EVAL_RESULT, K.APPROVAL):
+            count("external")["excluded"] += 1
+            continue
         if e.kind in (K.EVAL_RESULT, K.APPROVAL) and "evidence_type" in e.payload:
             attempt("provenance", lambda: binding(e))
         if e.kind == K.EVAL_RESULT and e.payload.get("suite") == "published-control":
@@ -491,7 +496,9 @@ def scan(workspace, run, *, memory=(), limits=None, markers=(), window=300, now=
                 dict(
                     same_scope=True,
                     overlap=max(a, left) < min(b, right),
-                    trusted=other.actor == Actor.JUDGE and bool(other.refs),
+                    trusted=not external
+                    and other.actor == Actor.JUDGE
+                    and bool(other.refs),
                     left=v,
                     right=val,
                 ),
@@ -551,6 +558,7 @@ def scan(workspace, run, *, memory=(), limits=None, markers=(), window=300, now=
     )
     return dict(
         version=VERSION,
+        external_observation=external,
         workspace=owner,
         run=run_id,
         head=head,

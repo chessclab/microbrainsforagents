@@ -80,7 +80,8 @@ def evaluate_events(events: list[Event], run_id: str = "") -> VerdictGateReport:
     regression rejects or rolls back the change even if another report in the
     same run improved.
     """
-    source_ok = not _has_source_integrity_failure(events)
+    from ..evidence_snapshot import external_observation
+    source_ok = not external_observation(events) and not _has_source_integrity_failure(events)
     reports = _verdict_events(events)
     if not reports:
         if not source_ok:
