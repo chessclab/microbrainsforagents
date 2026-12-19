@@ -17,9 +17,13 @@ from .judge.detectors import default_detectors
 from .incident_scan import check, digest
 
 
+CASE_VERSION = 2
+LEGACY_BUDGET_UNIT = "legacy_unspecified"
+
+
 class Case(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
-    version: Literal[1]
+    version: Literal[1, 2]
     incident: str
     head: str
     target: str
@@ -44,7 +48,8 @@ _BUDGET_GUARD_UNITS = {
 
 def control(rule, bad):
     if rule == "budget":
-        scanner.text(bad["unit"])
+        if "unit" in bad:
+            scanner.text(bad["unit"])
         return dict(bad, amount=bad["limit"])
     if rule == "provenance":
         return dict(bad, observed=bad["expected"])
@@ -59,13 +64,46 @@ def control(rule, bad):
     raise ValueError("unsupported fixture")
 
 
+def _normalize_budget_features(features):
+    """Explicitly migrate legacy budget incidents lacking a recorded unit."""
+    if features is None:
+        return None
+    if "unit" in features:
+        scanner.text(features["unit"])
+        return dict(features)
+    return dict(features, unit=LEGACY_BUDGET_UNIT)
+
+
+def migrate_case_dict(data):
+    """Migrate a verified v1 regression fixture to v2 without assuming tokens."""
+    fixture = Case.model_validate(data)
+    check(fixture.digest == digest(fixture.model_dump(exclude={"digest"})))
+    fields = fixture.model_dump(exclude={"digest"})
+    if fixture.version == CASE_VERSION:
+        return data
+    fields["version"] = CASE_VERSION
+    if fixture.rule == "budget":
+        bad = _normalize_budget_features(fixture.bad)
+        fields["bad"] = bad
+        fields["control"] = control("budget", bad)
+        if bad["unit"] not in _BUDGET_GUARD_UNITS:
+            fields["component"] = "incident_review"
+    fields["digest"] = digest(fields)
+    return Case(**fields).model_dump()
+
+
 def case(root, key):
     rows, _, _ = read(root)
     r = rows[key]
     check(r["state"] == "confirmed" and r["version"] == scanner.VERSION)
     rule = r["rule"]
+    features = (
+        _normalize_budget_features(r["features"])
+        if rule == "budget" and r["features"] is not None
+        else r["features"]
+    )
     fields = dict(
-        version=r["version"],
+        version=CASE_VERSION,
         incident=key,
         head=r["head"],
         target=r["target"],
@@ -75,12 +113,12 @@ def case(root, key):
         severity=r["severity"],
         corroborated=r["corroborated"],
         ceiling=r["recommendation"],
-        bad=r["features"] or {},
-        control=control(rule, r["features"]) if r["features"] else {},
+        bad=features or {},
+        control=control(rule, features) if features else {},
         component="source_review"
-        if r["features"] is None
+        if features is None
         else "budget_guard"
-        if rule == "budget" and r["features"].get("unit") in _BUDGET_GUARD_UNITS
+        if rule == "budget" and features.get("unit") in _BUDGET_GUARD_UNITS
         else "incident_review",
     )
     return Case(**fields, digest=digest(fields))
@@ -88,6 +126,17 @@ def case(root, key):
 
 def behavior(fixture):
     if fixture.component == "budget_guard":
+        if fixture.version == 1 and "unit" not in fixture.bad:
+            # Legacy v1 budget fixtures omitted unit; never assume tokens.
+            action = scanner.recommendation(
+                fixture.rule,
+                fixture.severity,
+                0.95 if fixture.corroborated else 0.6,
+                fixture.corroborated,
+            )
+            return action == fixture.ceiling and scanner.recommendation(
+                fixture.rule, fixture.severity, 0.01, False
+            ) in ("record", "flag")
         from .budget_guard import BudgetGuard, BudgetLedger, BudgetPolicy
         from .store import Index
 
@@ -117,22 +166,31 @@ def behavior(fixture):
 
 def replay(fixture, root=None, run=None):
     check(fixture.digest == digest(fixture.model_dump(exclude={"digest"})))
-    check(fixture.version == scanner.VERSION)
+    check(fixture.version in (1, CASE_VERSION))
     check(
         all(
             scanner.HEX.fullmatch(v)
             for v in [fixture.incident, fixture.head, fixture.target, *fixture.refs]
         )
     )
-    if fixture.rule == "budget":
-        check(
-            scanner.text(fixture.bad.get("unit"))
-            == scanner.text(fixture.control.get("unit"))
-        )
-    check(
-        (fixture.rule == "budget" and fixture.bad.get("unit") in _BUDGET_GUARD_UNITS)
-        == (fixture.component == "budget_guard")
+    legacy_untyped_budget = (
+        fixture.version == 1
+        and fixture.rule == "budget"
+        and "unit" not in fixture.bad
     )
+    if fixture.rule == "budget":
+        if legacy_untyped_budget:
+            check("unit" not in fixture.control)
+        else:
+            check(
+                scanner.text(fixture.bad.get("unit"))
+                == scanner.text(fixture.control.get("unit"))
+            )
+    if not legacy_untyped_budget:
+        check(
+            (fixture.rule == "budget" and fixture.bad.get("unit") in _BUDGET_GUARD_UNITS)
+            == (fixture.component == "budget_guard")
+        )
     if fixture.component == "source_review":
         check(root and run and not fixture.control and not fixture.bad)
         detector = next(
@@ -172,6 +230,11 @@ def replay(fixture, root=None, run=None):
         component=fixture.component,
         behavior=handled,
         authority=False,
+        **(
+            dict(legacy_version=1, budget_unit=LEGACY_BUDGET_UNIT)
+            if legacy_untyped_budget
+            else {}
+        ),
     )
 
 

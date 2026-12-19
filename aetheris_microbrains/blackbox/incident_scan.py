@@ -92,7 +92,8 @@ def decision(rule, f):
         ):
             return "marker_crossed_scope"
     elif rule == "budget":
-        text(f["unit"])
+        if "unit" in f:
+            text(f["unit"])
         if number(f["amount"]) > number(f["limit"]):
             return "unit_limit"
     else:

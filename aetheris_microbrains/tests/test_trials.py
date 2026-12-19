@@ -478,15 +478,15 @@ def test_study(tmp_path, with_history):
 def test_scoring_revision_tracks_evidence_modules(monkeypatch):
     from pathlib import Path
 
-    from aetheris_microbrains import evidence_snapshot
-    from aetheris_microbrains.recall import evidence as recall_evidence
-
+    # Resolve paths without importing recall.evidence (which pulls in optional pydantic).
+    pkg = Path(__file__).resolve().parents[1]
     baseline = reg.scoring_revision()
     orig_read = Path.read_bytes
 
-    for mod in (evidence_snapshot, recall_evidence):
-        target = Path(mod.__file__).resolve()
-
+    for target in (
+        (pkg / "evidence_snapshot.py").resolve(),
+        (pkg / "recall" / "evidence.py").resolve(),
+    ):
         def fake_read(self, _target=target):
             data = orig_read(self)
             return data + b"\n# drift" if self.resolve() == _target else data

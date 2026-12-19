@@ -239,6 +239,61 @@ def test_budget_fixture_preserves_non_token_units(tmp_path):
     assert cases.replay_file(usd_path)["passed"]
 
 
+def test_legacy_v1_budget_vaccine_replay_and_migration(tmp_path):
+    # 1. Pre-fix v1 fixture without unit replays cleanly without assuming tokens.
+    fields = dict(
+        version=1,
+        incident="a" * 64,
+        head="b" * 64,
+        target="c" * 64,
+        refs=["d" * 64],
+        rule="budget",
+        reason="unit_limit",
+        severity="warn",
+        corroborated=False,
+        ceiling="flag",
+        bad={"amount": 12, "limit": 10},
+        control={"amount": 10, "limit": 10},
+        component="budget_guard",
+    )
+    legacy = cases.Case(**fields, digest=s.digest(fields))
+    res = cases.replay(legacy)
+    assert res["passed"] is True
+    assert res["legacy_version"] == 1
+    assert res["budget_unit"] == cases.LEGACY_BUDGET_UNIT
+
+    # 2. Explicit migration converts v1 -> v2 with non-token component.
+    migrated = cases.migrate_case_dict(legacy.model_dump())
+    assert migrated["version"] == cases.CASE_VERSION
+    assert migrated["bad"]["unit"] == cases.LEGACY_BUDGET_UNIT
+    assert migrated["control"]["unit"] == cases.LEGACY_BUDGET_UNIT
+    assert migrated["component"] == "incident_review"
+    assert cases.replay(cases.Case.model_validate(migrated))["passed"] is True
+
+    # 3. Previously confirmed incident lacking features["unit"] exports without KeyError.
+    with Recorder.open(tmp_path / "legacy_run") as r:
+        r.record(K.BUDGET, dict(charge_id="legacy-1", amount=11, unit="tokens"))
+    kw = dict(limits={"tokens": 10})
+    db.record(tmp_path, "legacy_run", **kw)
+    (key,) = db.read(tmp_path)[0]
+    db.transition(tmp_path, key, "confirmed", "tester", "checked", run="legacy_run", **kw)
+    rows, _, _ = db.read(tmp_path)
+    orig_read = cases.read
+    try:
+        patched = dict(rows)
+        patched[key] = dict(rows[key], features={"amount": 11, "limit": 10})
+        cases.read = lambda root: (patched, "0" * 64, 1)
+        out = tmp_path / "migrated.json"
+        cases.export(tmp_path, key, out)
+    finally:
+        cases.read = orig_read
+    exported = cases.Case.model_validate_json(out.read_bytes())
+    assert exported.version == cases.CASE_VERSION
+    assert exported.bad["unit"] == cases.LEGACY_BUDGET_UNIT
+    assert exported.component == "incident_review"
+    assert cases.replay_file(out)["passed"] is True
+
+
 def test_stale_confirm(tmp_path):
     e = make(tmp_path)
     db.record(tmp_path, "run")
