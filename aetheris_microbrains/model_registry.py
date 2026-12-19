@@ -498,7 +498,11 @@ def _approval_summary(name, rid):
         scope = json.loads(path.read_bytes())["data"]["scope"]
         signed = _approval(name, scope, rid)
         return dict(
-            status=scope, operator=signed["operator"], expires=signed["expires"]
+            status=scope,
+            operator=signed["operator"],
+            expires=signed["expires"],
+            auth_model=signed.get("auth_model", "shared_hmac_key"),
+            independent_reviewers=bool(signed.get("independent_reviewers", False)),
         )
     except (OSError, ValueError, KeyError, TypeError):
         return dict(status="unverified_or_stale")
@@ -552,6 +556,8 @@ def authorize_review(
             scope=scope,
             review_id=review_id,
             operator=operator,
+            auth_model="shared_hmac_key",
+            independent_reviewers=False,
             issued=now,
             expires=now + 3600,
         )

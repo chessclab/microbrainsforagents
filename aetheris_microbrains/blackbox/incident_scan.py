@@ -92,6 +92,7 @@ def decision(rule, f):
         ):
             return "marker_crossed_scope"
     elif rule == "budget":
+        text(f["unit"])
         if number(f["amount"]) > number(f["limit"]):
             return "unit_limit"
     else:
@@ -426,7 +427,7 @@ def scan(workspace, run, *, memory=(), limits=None, markers=(), window=300, now=
                 unit,
                 limits[unit],
                 charges[unit],
-                dict(amount=amount, limit=limits[unit]),
+                dict(unit=unit, amount=amount, limit=limits[unit]),
             )
 
     def instruction(key, body, approved, refs, rev):

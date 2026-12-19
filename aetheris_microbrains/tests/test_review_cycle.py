@@ -85,6 +85,9 @@ def test_versioned_publication(tmp_path, monkeypatch, fail_at):
         return registry.promote(name, new, [], tmp_path)
 
     approve("promotion")
+    summary = registry._approval_summary(name, rid)
+    assert summary["auth_model"] == "shared_hmac_key"
+    assert summary["independent_reviewers"] is False
     with pytest.raises(ValueError):
         publish()
     approve("release")

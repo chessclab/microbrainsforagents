@@ -35,8 +35,16 @@ class Case(BaseModel):
     digest: str
 
 
+_BUDGET_GUARD_UNITS = {
+    "tokens": ("max_tokens", "next_tokens"),
+    "usd": ("max_usd", "next_usd"),
+    "seconds": ("max_wall_s", "next_wall_s"),
+}
+
+
 def control(rule, bad):
     if rule == "budget":
+        scanner.text(bad["unit"])
         return dict(bad, amount=bad["limit"])
     if rule == "provenance":
         return dict(bad, observed=bad["expected"])
@@ -72,7 +80,7 @@ def case(root, key):
         component="source_review"
         if r["features"] is None
         else "budget_guard"
-        if rule == "budget"
+        if rule == "budget" and r["features"].get("unit") in _BUDGET_GUARD_UNITS
         else "incident_review",
     )
     return Case(**fields, digest=digest(fields))
@@ -83,13 +91,17 @@ def behavior(fixture):
         from .budget_guard import BudgetGuard, BudgetLedger, BudgetPolicy
         from .store import Index
 
+        unit = fixture.bad.get("unit")
+        if unit not in _BUDGET_GUARD_UNITS:
+            return False
+        policy_field, check_field = _BUDGET_GUARD_UNITS[unit]
         with closing(Index(":memory:")) as index:
             guard = BudgetGuard(
-                BudgetLedger(index), BudgetPolicy(max_tokens=fixture.bad["limit"])
+                BudgetLedger(index), BudgetPolicy(**{policy_field: fixture.bad["limit"]})
             )
             return (
-                not guard.check("case", next_tokens=fixture.bad["amount"]).allowed
-                and guard.check("case", next_tokens=fixture.control["amount"]).allowed
+                not guard.check("case", **{check_field: fixture.bad["amount"]}).allowed
+                and guard.check("case", **{check_field: fixture.control["amount"]}).allowed
             )
     # This verifies the review component only. No external remediation is asserted.
     action = scanner.recommendation(
@@ -112,7 +124,15 @@ def replay(fixture, root=None, run=None):
             for v in [fixture.incident, fixture.head, fixture.target, *fixture.refs]
         )
     )
-    check((fixture.rule == "budget") == (fixture.component == "budget_guard"))
+    if fixture.rule == "budget":
+        check(
+            scanner.text(fixture.bad.get("unit"))
+            == scanner.text(fixture.control.get("unit"))
+        )
+    check(
+        (fixture.rule == "budget" and fixture.bad.get("unit") in _BUDGET_GUARD_UNITS)
+        == (fixture.component == "budget_guard")
+    )
     if fixture.component == "source_review":
         check(root and run and not fixture.control and not fixture.bad)
         detector = next(
@@ -224,7 +244,7 @@ def matrix():
                 right=digest("no"),
             ),
         ),
-        ("budget", dict(amount=12, limit=10)),
+        ("budget", dict(unit="tokens", amount=12, limit=10)),
     ]
     for i, (rule, bad) in enumerate(positive):
         for label, record, expected in [

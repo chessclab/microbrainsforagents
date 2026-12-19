@@ -475,6 +475,27 @@ def test_study(tmp_path, with_history):
     assert reg.preview(tmp_path, pid)["live"] == "invalid"
 
 
+def test_scoring_revision_tracks_evidence_modules(monkeypatch):
+    from pathlib import Path
+
+    from aetheris_microbrains import evidence_snapshot
+    from aetheris_microbrains.recall import evidence as recall_evidence
+
+    baseline = reg.scoring_revision()
+    orig_read = Path.read_bytes
+
+    for mod in (evidence_snapshot, recall_evidence):
+        target = Path(mod.__file__).resolve()
+
+        def fake_read(self, _target=target):
+            data = orig_read(self)
+            return data + b"\n# drift" if self.resolve() == _target else data
+
+        monkeypatch.setattr(Path, "read_bytes", fake_read)
+        assert reg.scoring_revision() != baseline
+        monkeypatch.undo()
+
+
 def test_weak_gateway():
     from aetheris_microbrains.core.domain_conformance import route_suite
 

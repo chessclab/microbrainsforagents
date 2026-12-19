@@ -48,12 +48,18 @@ def integer(n):
 
 
 def scoring_revision():
-    """Pin the decision implementation as well as the human-readable protocol."""
-    from ..recall import benchmark
-
-    return digest(
-        encode([digest(Path(f).read_bytes()) for f in (__file__, benchmark.__file__)])
+    """Pin the decision implementation and shared evidence-verification components."""
+    # Resolve by path so minimal (stdlib-only, no pydantic) invocations stay green.
+    pkg = Path(__file__).resolve().parents[1]
+    files = (
+        Path(__file__).resolve(),
+        pkg / "evidence_snapshot.py",
+        pkg / "recall" / "benchmark.py",
+        pkg / "recall" / "evidence.py",
+        pkg / "recall" / "ranking.py",
+        pkg / "recall" / "store.py",
     )
+    return digest(encode([digest(f.read_bytes()) for f in files]))
 
 
 def frame(root, plan):

@@ -195,10 +195,48 @@ def test_budget_fixture(tmp_path, monkeypatch):
     db.transition(tmp_path, key, "confirmed", "tester", "checked", run="run", **kw)
     db.transition(tmp_path, key, "recommended", "tester", "review")
     cases.export(tmp_path, key, path)
+    exported = cases.Case.model_validate_json(path.read_bytes())
+    assert exported.bad["unit"] == "tokens"
+    assert exported.control["unit"] == "tokens"
+    assert exported.component == "budget_guard"
     assert cases.replay_file(path)["passed"]
     assert not list(tmp_path.rglob("*.py"))
     monkeypatch.setattr(s, "decision", lambda *a: "other_reason")
     assert not cases.replay_file(path)["passed"]
+
+
+def test_budget_fixture_preserves_non_token_units(tmp_path):
+    with Recorder.open(tmp_path / "calls_run") as r:
+        r.record(K.BUDGET, dict(charge_id="c1", amount=5, unit="calls"))
+    kw = dict(limits={"calls": 4})
+    db.record(tmp_path, "calls_run", **kw)
+    (key,) = db.read(tmp_path)[0]
+    db.transition(
+        tmp_path, key, "confirmed", "tester", "checked", run="calls_run", **kw
+    )
+    path = tmp_path / "calls_case.json"
+    cases.export(tmp_path, key, path)
+    exported = cases.Case.model_validate_json(path.read_bytes())
+    assert exported.bad["unit"] == "calls"
+    assert exported.control["unit"] == "calls"
+    # Non-BudgetGuard units must never be silently tested against token caps.
+    assert exported.component == "incident_review"
+    assert cases.replay_file(path)["passed"]
+
+    with Recorder.open(tmp_path / "usd_run") as r:
+        r.record(K.BUDGET, dict(charge_id="u1", amount=10, unit="usd"))
+    usd_kw = dict(limits={"usd": 5})
+    db.record(tmp_path, "usd_run", **usd_kw)
+    usd_key = next(k for k, v in db.read(tmp_path)[0].items() if v["features"]["unit"] == "usd")
+    db.transition(
+        tmp_path, usd_key, "confirmed", "tester", "checked", run="usd_run", **usd_kw
+    )
+    usd_path = tmp_path / "usd_case.json"
+    cases.export(tmp_path, usd_key, usd_path)
+    usd_exported = cases.Case.model_validate_json(usd_path.read_bytes())
+    assert usd_exported.bad["unit"] == "usd"
+    assert usd_exported.component == "budget_guard"
+    assert cases.replay_file(usd_path)["passed"]
 
 
 def test_stale_confirm(tmp_path):
