@@ -24,10 +24,45 @@ def normalized(value):
     return " ".join(re.findall(r"[^\W_]+", value.casefold()))
 
 
+INCIDENT_ARM = "signature+fts+incidents"
+HISTORY_ARMS = ("signature+fts+failed", INCIDENT_ARM)
+
+
+def annotations(root, cutoff, heads):
+    from ..blackbox.incident_store import read, effective
+
+    rows, _, _ = read(root)
+    return {
+        key: dict(
+            rule=row["rule"],
+            head=row["head"],
+            refs=row["refs"],
+            reviewed=row["confirmed_at"],
+            review_delay_s=row["review_delay_s"],
+            operator=row["reviewer"],
+            reason=row["reason"],
+        )
+        for key, row in sorted(rows.items())
+        if row["head"] in heads
+        and row["last"] <= cutoff
+        and effective(row) == "confirmed"
+        and row["rule"]
+        in (
+            "provenance",
+            "post_change",
+            "instruction",
+            "canary",
+            "contradiction",
+            "retry_storm",
+            "budget",
+        )
+    }
+
+
 def freeze(root, plan):
     """Pin inputs, tests and source heads independently. No execution here."""
     config = plan["study"]
-    if plan["recall"] == "signature+fts+failed" and plan["lane"] != "development":
+    if plan["recall"] in HISTORY_ARMS and plan["lane"] != "development":
         require("family_test" in plan, "confirmation requires fixed allocation")
     require(
         set(config) == {"solver", "cases", "corpus"} and config["corpus"],
@@ -38,6 +73,7 @@ def freeze(root, plan):
         in (
             ("signature+substring", "signature+fts"),
             ("signature+fts", "signature+fts+failed"),
+            ("signature+fts", INCIDENT_ARM),
         ),
         "unknown study arms",
     )
@@ -131,9 +167,13 @@ def freeze(root, plan):
             ]
         )
     )
-    return dict(
+    frozen = dict(
         solver=solver, inputs=inputs, heads=heads, runner=revision, python=sys.version
     )
+    if plan["recall"] == INCIDENT_ARM:
+        frozen["incidents"] = annotations(root, plan["cutoff"], set(heads.values()))
+        require(frozen["incidents"], "no confirmed incidents before cutoff")
+    return frozen
 
 
 def read_checked(root, path, want):
@@ -290,14 +330,15 @@ def attempt(root, registration, task, arm):
     status = "complete"
     telemetry = (
         {"usage_missing": 1, "retrieval_tokens": 0}
-        if spec["recall"] == "signature+fts+failed"
+        if spec["recall"] in HISTORY_ARMS
         else {}
     )
     try:
         with tempfile.TemporaryDirectory() as temp:
             bench = Path(temp).resolve()
             history = {}
-            experiment = spec["recall"] == "signature+fts+failed"
+            past = {}
+            experiment = spec["recall"] in HISTORY_ARMS
             # Copy only the pinned evidence, never labels, live DB files or future sources.
             for i, (path, head) in enumerate(sorted(frozen["heads"].items())):
                 raw = source(root, path)
@@ -305,7 +346,23 @@ def attempt(root, registration, task, arm):
                 def copy(folder, events):
                     if experiment:
                         for key, item in failed_history(events):
-                            history.setdefault(key, []).append(item)
+                            past.setdefault(key, []).append(item)
+                    if spec["recall"] == INCIDENT_ARM:
+                        for incident, row in frozen["incidents"].items():
+                            if head == row["head"]:
+                                for ref in row["refs"]:
+                                    history.setdefault(ref, []).append(
+                                        dict(
+                                            id=incident,
+                                            signature=ref,
+                                            status="reviewed",
+                                            approach=row["rule"],
+                                            body="Operator confirmed incident category "
+                                            + row["rule"],
+                                        )
+                                    )
+                    elif experiment:
+                        history.update(past)
                     target = bench / str(i)
                     target.mkdir()
                     (target / "manifest.json").write_bytes(
@@ -333,7 +390,7 @@ def attempt(root, registration, task, arm):
                 item["approach"]
                 for hit in result["hits"]
                 for key in hit["event_hashes"]
-                for item in history.get(key, ())
+                for item in past.get(key, ())
             }
             added = displaced = 0
             if experiment and arm == "recall":
@@ -349,7 +406,11 @@ def attempt(root, registration, task, arm):
             if experiment:
                 require("usage.json" not in case["files"], "reserved solver report")
                 telemetry.update(
-                    failed_context=added,
+                    **(
+                        {"incident_context": added}
+                        if spec["recall"] == INCIDENT_ARM
+                        else {"failed_context": added}
+                    ),
                     displaced=displaced,
                     usage_missing=1,
                     retrieval_tokens=tokens,

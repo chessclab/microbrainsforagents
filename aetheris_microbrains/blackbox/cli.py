@@ -306,6 +306,8 @@ def _cmd_rollover(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="bb", description="Black Box agent recorder")
     sub = parser.add_subparsers(dest="command", required=True)
+    from .incident_store import register
+    register(sub)
 
     verify = sub.add_parser("verify", help="verify a run log's hash chain")
     verify.add_argument("log", type=Path)

@@ -73,6 +73,15 @@ Registration and closure use a workspace file lock. The SQLite projection can be
 
 ### Optional paired repair study
 
+For [incident review](INCIDENT_REVIEW.md), compare `signature+fts` with
+`signature+fts+incidents` under the same budgets. The candidate annotates matching
+Recall hits using confirmed pre-cutoff evidence tied to the verified run head.
+Freeze the evidence before evaluation and verify it again at close. Inspect
+incident context, displaced context and repeated approaches alongside successful
+repairs, time and cost. Displacement alone cannot establish loss of useful evidence.
+Exclude development fixtures from confirmation. Require at least 30 independent
+families and the preregistered power threshold before claiming benefit.
+
 Use a development plan first. Set baseline to signature+substring, recall to signature+fts and time_ms high enough for cold verification. Add a study object like the following.
 
 ```json

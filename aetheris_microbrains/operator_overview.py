@@ -126,6 +126,21 @@ def display(args):
                 runtime["previous"] = "unavailable"
     import os
 
+    if os.getenv("AETHERIS_INCIDENT_OVERVIEW") == "1":
+        try:
+            from .blackbox.incident_store import summary
+
+            report["incidents"] = summary(args.workspace, details=True)
+        except (
+            ImportError,
+            ValueError,
+            TypeError,
+            KeyError,
+            OSError,
+            RuntimeError,
+        ) as exc:
+            report["incidents"] = dict(complete=False, reason=type(exc).__name__)
+            failed = True
     if os.getenv("AETHERIS_REVIEW_MODEL"):
         from .model_registry import review
         from pathlib import Path

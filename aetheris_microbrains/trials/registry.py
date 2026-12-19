@@ -382,6 +382,7 @@ def collect(root, registration, cases):
                             "citations",
                             "negative_hit",
                             "failed_context",
+                            "incident_context",
                             "displaced",
                             "retrieval_tokens",
                             "repeated_approach",
@@ -397,6 +398,7 @@ def collect(root, registration, cases):
                             integer(metrics[key][k])
                             for k in (
                                 "failed_context",
+                                "incident_context",
                                 "displaced",
                                 "retrieval_tokens",
                                 "repeated_approach",
@@ -485,9 +487,9 @@ def collect(root, registration, cases):
             if "study" in registration["sealed"]:
                 require(set(metrics) == reported, "missing study notes")
                 for key in reported:
-                    if (
-                        registration["sealed"]["plan"]["recall"]
-                        == "signature+fts+failed"
+                    if registration["sealed"]["plan"]["recall"] in (
+                        "signature+fts+failed",
+                        "signature+fts+incidents",
                     ):
                         note = metrics[key]
                         require(
@@ -582,7 +584,10 @@ def summarize(registration, attempts):
         and stats["families"] >= 30
         and stats["ci95"][0] > spec["min_effect"]
     )
-    if spec.get("family_test") or spec["recall"] == "signature+fts+failed":
+    if spec.get("family_test") or spec["recall"] in (
+        "signature+fts+failed",
+        "signature+fts+incidents",
+    ):
         import math
 
         changes = Counter()
@@ -783,6 +788,7 @@ def close(root, pid, *, preview=False, submitted=None):
                         *(
                             (
                                 "failed_context",
+                                "incident_context",
                                 "displaced",
                                 "retrieval_tokens",
                                 "repeated_approach",
@@ -792,17 +798,25 @@ def close(root, pid, *, preview=False, submitted=None):
                                 "microusd",
                             )
                             if plan["sealed"]["plan"]["recall"]
-                            == "signature+fts+failed"
+                            in ("signature+fts+failed", "signature+fts+incidents")
                             else ()
                         ),
                     )
                 }
                 for arm in ARMS
             }
-        if spec["recall"] == "signature+fts+failed" and "study" in spec:
+        if (
+            spec["recall"] in ("signature+fts+failed", "signature+fts+incidents")
+            and "study" in spec
+        ):
             summary = report["study"]
             report["efficiency_claim"] = False
-            if not summary["recall"]["failed_context"] and report["review_candidate"]:
+            exposure = (
+                "incident_context"
+                if spec["recall"] == "signature+fts+incidents"
+                else "failed_context"
+            )
+            if not summary["recall"][exposure] and report["review_candidate"]:
                 report.update(review_candidate=False, verdict="INCONCLUSIVE")
         if pending:
             report.update(

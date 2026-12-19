@@ -145,9 +145,24 @@ def clean(text):
     return " ".join(redact_secrets(text).split())[:300]
 
 
-def snapshot(root, *, event_type=WireEvent, inspect=None):
-    raw = inside(root, "events.jsonl").read_bytes()
-    manifest = json.loads(inside(root, "manifest.json").read_bytes())
+def snapshot(root, *, event_type=WireEvent, inspect=None, max_bytes=None):
+    """Optionally bound total bytes read from the log, manifest and linked blobs."""
+
+    def read(path):
+        nonlocal max_bytes
+        if max_bytes is None:
+            return path.read_bytes()
+        if path.stat().st_size > max_bytes:
+            raise ValueError("snapshot byte limit")
+        with path.open("rb") as stream:
+            data = stream.read(max_bytes + 1)
+        max_bytes -= len(data)
+        if max_bytes < 0:
+            raise ValueError("snapshot byte limit")
+        return data
+
+    raw = read(inside(root, "events.jsonl"))
+    manifest = json.loads(read(inside(root, "manifest.json")))
     with TemporaryDirectory() as tmp:
         folder = Path(tmp)
         path = folder / "events.jsonl"
@@ -190,7 +205,7 @@ def snapshot(root, *, event_type=WireEvent, inspect=None):
             if not HEX.fullmatch(ref):
                 raise ValueError("invalid blob reference")
             relative = Path("blobs") / ref[:2] / ref[2:]
-            blob = inside(root, relative).read_bytes()
+            blob = read(inside(root, relative))
             if sha256(blob).hexdigest() != ref:
                 raise ValueError("corrupt artifact")
             (folder / relative).parent.mkdir(parents=True, exist_ok=True)
