@@ -259,6 +259,7 @@ def test_legacy_v1_budget_vaccine_replay_and_migration(tmp_path):
     legacy = cases.Case(**fields, digest=s.digest(fields))
     res = cases.replay(legacy)
     assert res["passed"] is True
+    assert res["component"] == "incident_review"
     assert res["legacy_version"] == 1
     assert res["budget_unit"] == cases.LEGACY_BUDGET_UNIT
 

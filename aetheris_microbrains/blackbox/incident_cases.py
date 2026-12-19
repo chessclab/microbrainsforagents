@@ -227,7 +227,7 @@ def replay(fixture, root=None, run=None):
         passed=bool(detected and benign and handled),
         detector=detected,
         benign=benign,
-        component=fixture.component,
+        component="incident_review" if legacy_untyped_budget else fixture.component,
         behavior=handled,
         authority=False,
         **(
