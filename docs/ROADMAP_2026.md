@@ -30,6 +30,9 @@ Goal: the gate becomes a boundary, not advice. A verdict is not a containment me
    decision and execute the tool inside them. CI runs an escape corpus: write outside the
    workspace, outbound connect, fork bomb - all must be blocked by the OS even with the
    hook disabled.
+   *Status (open):* `deny_net` propagation, fail-closed checks, truthful capabilities, and the
+   Linux Bubblewrap escape corpus are tracked in [Issue #9](https://github.com/drtikov/microbrainsforagents/issues/9)
+   and documented in [OS_SANDBOX.md](OS_SANDBOX.md); exit criterion stays open until CI is green.
 2. **Egress broker.** Domain allowlist plus pinned resolved IPs, enforced by a local proxy
    (not only string matching). Defends against DNS spoofing / shared-IP bypasses.
 3. **Lethal-trifecta state machine.** On top of the IFC taint: untrusted input ingested +
@@ -113,7 +116,7 @@ Also:
 7. C/C++ AST sinks: add bounds-sensitive (`memcpy`, `strcpy`) and privilege (`setuid`,
    `chmod`) sinks to the existing shell-exec detection.
 8. MCP: re-verify the schema hash on every `tools/list`.
-9. OS sandbox: bwrap profile generator + escape corpus.
+9. OS sandbox: bwrap profile generator + escape corpus (open — see [OS_SANDBOX.md](OS_SANDBOX.md) and [Issue #9](https://github.com/drtikov/microbrainsforagents/issues/9)).
 10. AgentDojo adapter in CI with a regression threshold.
 
 ## Risks

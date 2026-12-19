@@ -87,7 +87,9 @@ def test_openclaw_pre_tool_verdicts_and_cron_fail_closed():
     assert derived_res["hookSpecificOutput"]["block"] is True
 
 
-def test_openclaw_shadow_mode_and_sandbox_wrap():
+def test_openclaw_shadow_mode_and_sandbox_wrap(monkeypatch):
+    import shutil
+
     shadow_res = evaluate_hook_payload(
         {"toolName": "exec", "params": {"command": "rm -rf /"}},
         host="openclaw",
@@ -97,6 +99,7 @@ def test_openclaw_shadow_mode_and_sandbox_wrap():
     assert shadow_res["hookSpecificOutput"] == {}
     assert shadow_res["exit_code"] == 0
 
+    monkeypatch.setattr(shutil, "which", lambda cmd: "/usr/local/bin/srt" if cmd == "srt" else None)
     wrapped_res = evaluate_hook_payload(
         {"toolName": "exec", "params": {"command": "ls -la", "workdir": "/tmp"}},
         host="openclaw",

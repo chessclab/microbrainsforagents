@@ -79,13 +79,17 @@ jobs:
           python -m aetheris_microbrains.doctor --project . --compliance --json > compliance.json
           python -m aetheris_microbrains.cli sbom --output sbom.json
           python -m aetheris_microbrains.cli verify-domains --conformance
+      - name: Run OS sandbox escape-corpus boundary checks on Windows
+        run: python -m pytest aetheris_microbrains/tests/test_os_sandbox_escape_corpus.py -q -rs --junitxml=sandbox-windows.xml
       - name: Upload assurance artifacts
         uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: assurance-artifacts
           path: |
             compliance.json
             sbom.json
+            sandbox-windows.xml
           retention-days: 30
 
   tla-model-check:
@@ -407,3 +411,32 @@ jobs:
           cmake -S ros2_ws/src/aetheris_safety_controller -B /tmp/controller -DBUILD_TESTING=ON
           cmake --build /tmp/controller -j2
           ctest --test-dir /tmp/controller --output-on-failure --no-tests=error
+
+  sandbox-escape-corpus:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install Bubblewrap and prlimit
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap util-linux
+      - name: Allow unprivileged user namespaces on Ubuntu runners
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - name: Install package with server + dev extras
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[server,dev,mcp]"
+      - name: Run mandatory Linux Bubblewrap escape corpus
+        env:
+          AETHERIS_REQUIRE_BWRAP: "1"
+        run: python -m pytest aetheris_microbrains/tests/test_os_sandbox_escape_corpus.py -q -rs --junitxml=sandbox-linux.xml
+      - name: Upload Linux sandbox escape-corpus report
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sandbox-escape-corpus-linux
+          path: sandbox-linux.xml
+          retention-days: 30

@@ -107,6 +107,10 @@ def test_hypervisor_macaroon_enforcement_subagent_attenuation_and_sandbox_rewrit
     assert child_tok["caveats"][-1]["subagent_id"] == "Audit src module"
 
     # 3. Attenuated token compiled into deny_net sandbox command when sandbox_wrap="aetheris-gate"
+    from aetheris_microbrains.core import os_sandbox
+
+    if os_sandbox.find_aetheris_gate_binary() is None:
+        monkeypatch.setattr(os_sandbox, "find_aetheris_gate_binary", lambda: "/usr/local/bin/aetheris-gate")
     no_net_root = mint_root_capability(
         "test-hypervisor-secret",
         subject="worker",

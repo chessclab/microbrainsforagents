@@ -20,7 +20,7 @@ import socketserver
 import sys
 import threading
 from pathlib import Path
-from typing import Dict, Optional, Sequence, Tuple
+from typing import Dict, FrozenSet, Optional, Sequence, Tuple
 from urllib.parse import urlsplit
 
 _BLOCKED_LITERAL_HOSTS = frozenset({
@@ -240,6 +240,128 @@ def _win_quote(tok: str) -> str:
     return s
 
 
+DEFAULT_MAX_PROCS = 512
+
+
+class SandboxUnavailableError(PermissionError):
+    """Raised when a required OS sandbox backend or limit helper is unavailable."""
+
+
+def _parse_optional_pos_int(raw: Optional[str], *, default: Optional[int] = None, zero_disables: bool = False) -> Optional[int]:
+    if raw is None or str(raw).strip() == "":
+        return default
+    try:
+        val = int(str(raw).strip())
+    except ValueError:
+        return default
+    if zero_disables and val == 0:
+        return None
+    return val if val > 0 else default
+
+
+def sandbox_limits_from_env() -> Dict[str, Optional[int]]:
+    """Read OS sandbox resource limits from environment variables."""
+    return {
+        "max_procs": _parse_optional_pos_int(
+            os.getenv("AETHERIS_SANDBOX_MAX_PROCS"),
+            default=DEFAULT_MAX_PROCS,
+            zero_disables=True,
+        ),
+        "max_mem_mb": _parse_optional_pos_int(
+            os.getenv("AETHERIS_SANDBOX_MAX_MEM_MB"),
+            default=None,
+        ),
+        "max_cpu_s": _parse_optional_pos_int(
+            os.getenv("AETHERIS_SANDBOX_MAX_CPU_S"),
+            default=None,
+        ),
+    }
+
+
+def resolve_sandbox_backend(
+    sandbox_mode: str = "none",
+    *,
+    gate_bin: Optional[str] = None,
+    platform: Optional[str] = None,
+) -> Optional[str]:
+    """Resolve `sandbox_mode` to an actually available backend name, or `None`."""
+    mode = str(sandbox_mode or "none").strip().lower()
+    if mode in {"", "none", "off", "false"}:
+        return None
+    plat = str(platform or sys.platform).strip().lower()
+    if mode == "auto":
+        if shutil.which("srt"):
+            return "srt"
+        if plat.startswith("linux") and shutil.which("bwrap"):
+            return "bwrap"
+        if plat == "darwin" and shutil.which("sandbox-exec"):
+            return "seatbelt"
+        if (gate_bin or find_aetheris_gate_binary()) is not None:
+            return "aetheris-gate"
+        return None
+    if mode == "srt":
+        return "srt" if shutil.which("srt") else None
+    if mode == "bwrap":
+        if not plat.startswith("linux"):
+            return None
+        return "bwrap" if shutil.which("bwrap") else None
+    if mode == "seatbelt":
+        if plat != "darwin":
+            return None
+        return "seatbelt" if shutil.which("sandbox-exec") else None
+    if mode in {"aetheris-gate", "landlock", "job"}:
+        return "aetheris-gate" if (gate_bin or find_aetheris_gate_binary()) is not None else None
+    return None
+
+
+def sandbox_capabilities(
+    backend: Optional[str],
+    *,
+    deny_net: bool = False,
+    seccomp_profile: Optional[str] = None,
+    unshare: bool = False,
+    limits_applied: bool = False,
+    platform: Optional[str] = None,
+) -> FrozenSet[str]:
+    """Single source of truth for OS sandbox capabilities enforced by `backend`."""
+    plat = str(platform or sys.platform).strip().lower()
+    b = str(backend or "").strip().lower()
+    if b in {"landlock", "job"}:
+        b = "aetheris-gate"
+    if b == "bwrap":
+        caps = {"filesystem_containment", "user_namespace", "ipc_restriction"}
+        if limits_applied:
+            caps.add("process_restriction")
+        if deny_net:
+            caps.add("network_denial")
+        # Bubblewrap itself does not install seccomp or Landlock filters here.
+        return frozenset(caps)
+    if b == "seatbelt":
+        caps = {"filesystem_containment"}
+        if deny_net:
+            caps.add("network_denial")
+        return frozenset(caps)
+    if b == "srt":
+        return frozenset({"filesystem_containment"})
+    if b == "aetheris-gate":
+        if plat.startswith("linux"):
+            caps = {"landlock", "filesystem_containment"}
+            if deny_net:
+                caps.add("network_denial")
+            if seccomp_profile:
+                caps.add("seccomp")
+            if unshare:
+                caps.add("user_namespace")
+            return frozenset(caps)
+        if plat == "win32":
+            # rust/aetheris-gate/src/sandbox.rs on Windows enforces only a Job Object
+            # (kill-on-close, active process limit, optional memory/CPU caps). It has
+            # no AppContainer, restricted token, filesystem containment, or WFP/firewall.
+            return frozenset({"job_object", "process_restriction"})
+        return frozenset()
+    return frozenset()
+
+
 def build_os_sandbox_command(
     raw_cmd: str,
     sandbox_mode: str = "none",
@@ -251,42 +373,62 @@ def build_os_sandbox_command(
     seccomp_profile: Optional[str] = None,
     max_mem_mb: Optional[int] = None,
     max_cpu_pct: Optional[int] = None,
+    max_procs: Optional[int] = None,
+    max_cpu_s: Optional[int] = None,
     allow_domains: Optional[Sequence[str]] = None,
     unshare: bool = False,
 ) -> Optional[str]:
     """Wrap an allowed shell command with OS sandboxing (`srt`, `bwrap`, `seatbelt`, `aetheris-gate`)."""
-    mode = str(sandbox_mode or "none").strip().lower()
-    if mode in {"", "none", "off", "false"}:
-        return None
-    if mode in {"bwrap", "seatbelt"} and sys.platform == "win32":
+    backend = resolve_sandbox_backend(sandbox_mode, gate_bin=gate_bin)
+    if backend is None:
         return None
     resolved_gate: Optional[str] = None
-    if mode in {"auto", "aetheris-gate", "landlock", "job"}:
+    if backend == "aetheris-gate":
         resolved_gate = gate_bin or find_aetheris_gate_binary()
-    if mode == "auto":
-        if shutil.which("srt"):
-            mode = "srt"
-        elif sys.platform.startswith("linux") and shutil.which("bwrap"):
-            mode = "bwrap"
-        elif sys.platform == "darwin" and shutil.which("sandbox-exec"):
-            mode = "seatbelt"
-        elif resolved_gate is not None:
-            mode = "aetheris-gate"
-        else:
-            return None
 
-    if mode == "srt":
+    if backend == "srt":
+        if deny_net:
+            # Cannot prove `srt` enforces network denial with this invocation config; fail closed.
+            return None
         return f"srt -- /bin/sh -c {shlex.quote(raw_cmd)}"
 
     proj = str(Path(project_dir or os.getcwd()).resolve())
     quoted_cmd = shlex.quote(raw_cmd)
-    if mode == "bwrap":
-        return (
-            f"bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp "
-            f"--bind {shlex.quote(proj)} {shlex.quote(proj)} --chdir {shlex.quote(proj)} "
-            f"-- /bin/sh -c {quoted_cmd}"
-        )
-    if mode == "seatbelt":
+    if backend == "bwrap":
+        limit_flags = []
+        if max_procs is not None and int(max_procs) > 0:
+            n = int(max_procs)
+            limit_flags.append(f"--nproc={n}:{n}")
+        if max_mem_mb is not None and int(max_mem_mb) > 0:
+            mem_bytes = int(max_mem_mb) * 1024 * 1024
+            limit_flags.append(f"--as={mem_bytes}:{mem_bytes}")
+        if max_cpu_s is not None and int(max_cpu_s) > 0:
+            cpu_s = int(max_cpu_s)
+            limit_flags.append(f"--cpu={cpu_s}:{cpu_s}")
+        argv = []
+        if limit_flags:
+            prlimit_bin = shutil.which("prlimit")
+            if not prlimit_bin:
+                return None
+            argv.extend([prlimit_bin, *limit_flags, "--"])
+        argv.extend([
+            "bwrap",
+            "--ro-bind", "/", "/",
+            "--dev", "/dev",
+            "--proc", "/proc",
+            "--tmpfs", "/tmp",
+            "--bind", proj, proj,
+            "--chdir", proj,
+            "--unshare-pid",
+            "--unshare-ipc",
+            "--unshare-uts",
+            *(["--unshare-net"] if deny_net else []),
+            "--die-with-parent",
+            "--new-session",
+            "--", "/bin/sh", "-c", raw_cmd,
+        ])
+        return " ".join(shlex.quote(tok) for tok in argv)
+    if backend == "seatbelt":
         sbpl_proj = proj.replace("\\", "\\\\").replace('"', '\\"')
         net_clause = "(deny network*)" if deny_net else ""
         profile = (
@@ -296,7 +438,7 @@ def build_os_sandbox_command(
             f'(allow file-write* (subpath "{sbpl_proj}") (subpath "/tmp") (subpath "/private/tmp") (subpath "/private/var/folders"))'
         )
         return f"sandbox-exec -p {shlex.quote(profile)} /bin/sh -c {quoted_cmd}"
-    if mode in {"aetheris-gate", "landlock", "job"}:
+    if backend == "aetheris-gate":
         if resolved_gate is None:
             return None
         flags = ["--cwd", proj, "--rw", proj]

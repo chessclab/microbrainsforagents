@@ -63,15 +63,18 @@ def test_null_provider_only_satisfies_empty_requirements():
 
 
 def test_os_sandbox_provider_reports_reality():
+    import sys
+
     provider = OsSandboxProvider(mode="none")
     assert provider.available() is False
     assert provider.capabilities().names == frozenset()
 
     auto = OsSandboxProvider(mode="auto")
-    # Environment-dependent: never claim anything the wrapper does not produce.
+    # Environment-dependent: never claim anything the backend does not enforce.
+    expected_cap = "job_object" if (sys.platform == "win32" and auto.describe()["backend"] == "aetheris-gate") else "filesystem_containment"
     if auto.available():
         assert auto.wrap("true") is not None
-        assert auto.capabilities().has("filesystem_containment")
-    report = isolation_report(auto, ["filesystem_containment"])
+        assert auto.capabilities().has(expected_cap)
+    report = isolation_report(auto, [expected_cap])
     assert report["provider"] == "os_sandbox"
-    assert report["satisfied"] == auto.capabilities().has("filesystem_containment")
+    assert report["satisfied"] == auto.capabilities().has(expected_cap)

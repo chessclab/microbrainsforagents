@@ -88,35 +88,56 @@ class OsSandboxProvider:
     mode: str = "auto"
     project_dir: Optional[str] = None
     deny_net: bool = False
+    seccomp_profile: Optional[str] = None
+    unshare: bool = False
     name: str = "os_sandbox"
 
-    def wrap(self, command: str) -> Optional[str]:
-        from .os_sandbox import build_os_sandbox_command
+    def _resolved_backend(self) -> Optional[str]:
+        from .os_sandbox import resolve_sandbox_backend
 
+        return resolve_sandbox_backend(self.mode)
+
+    def wrap(self, command: str) -> Optional[str]:
+        from .os_sandbox import build_os_sandbox_command, sandbox_limits_from_env
+
+        limits = sandbox_limits_from_env()
         return build_os_sandbox_command(
-            command, self.mode, self.project_dir, deny_net=self.deny_net,
+            command,
+            self.mode,
+            self.project_dir,
+            deny_net=self.deny_net,
+            seccomp_profile=self.seccomp_profile,
+            unshare=self.unshare,
+            **limits,
         )
 
     def available(self) -> bool:
-        return self.wrap("true") is not None
+        return self._resolved_backend() is not None and self.wrap("true") is not None
 
     def capabilities(self) -> IsolationCapabilities:
-        if not self.available():
+        import shutil
+        from .os_sandbox import sandbox_capabilities, sandbox_limits_from_env
+
+        backend = self._resolved_backend()
+        if backend is None or self.wrap("true") is None:
             return IsolationCapabilities()
-        caps = {"filesystem_containment"}
-        if self.deny_net:
-            caps.add("network_denial")
-        if sys.platform == "win32":
-            caps.add("job_object")
-        elif sys.platform.startswith("linux"):
-            caps |= {"seccomp", "landlock", "process_restriction", "user_namespace"}
-        elif sys.platform == "darwin":
-            caps.add("process_restriction")
-        return IsolationCapabilities(frozenset(caps))
+        limits = sandbox_limits_from_env()
+        has_limits = any(v is not None and v > 0 for v in limits.values())
+        limits_applied = bool(backend == "bwrap" and has_limits and shutil.which("prlimit"))
+        return IsolationCapabilities(
+            sandbox_capabilities(
+                backend,
+                deny_net=self.deny_net,
+                seccomp_profile=self.seccomp_profile,
+                unshare=self.unshare,
+                limits_applied=limits_applied,
+            )
+        )
 
     def describe(self) -> Dict[str, Any]:
         return {
             "name": self.name,
+            "backend": self._resolved_backend(),
             "available": self.available(),
             "mode": self.mode,
             "deny_net": self.deny_net,

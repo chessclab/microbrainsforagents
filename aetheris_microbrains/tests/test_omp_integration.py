@@ -85,7 +85,7 @@ def test_omp_control_plane_protected_by_default():
         assert decide({"tool": "read_file", "path": p}, policy=pol)["decision"] == "escalate"
 
 
-def test_omp_pre_and_post_hook_contract():
+def test_omp_pre_and_post_hook_contract(monkeypatch):
     allow_v = evaluate_hook_payload(
         {"toolName": "bash", "params": {"command": "git status"}},
         host="omp",
@@ -116,6 +116,9 @@ def test_omp_pre_and_post_hook_contract():
     assert esc_v["decision"] == "escalate"
     assert esc_v["hookSpecificOutput"]["escalate"] is True
 
+    import shutil
+
+    monkeypatch.setattr(shutil, "which", lambda cmd: "/usr/local/bin/srt" if cmd == "srt" else None)
     wrap_v = evaluate_hook_payload(
         {"toolName": "bash", "params": {"command": "ls -la"}},
         host="omp",

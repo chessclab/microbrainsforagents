@@ -387,6 +387,8 @@ def evaluate_request(
             profile=flags.get("profile"),
             policy_path=resolved_policy,
             sandbox_wrap=str(flags.get("sandbox_wrap") or "none"),
+            sandbox_deny_net=bool(flags["sandbox_deny_net"]) if "sandbox_deny_net" in flags else None,
+            sandbox_required=bool(flags["sandbox_required"]) if "sandbox_required" in flags else None,
             context_guard=bool(flags.get("context_guard")),
             approve_once=bool(flags.get("approve_once")),
             approvals_path=resolved_approvals,
@@ -985,6 +987,18 @@ def main(argv: Optional[list] = None) -> int:
         default="none",
         help="Optional OS sandbox wrapper (`srt`, `bwrap`, `seatbelt`, `landlock`, `job`, `aetheris-gate`, `auto`) emitted via updatedInput on allowed Bash calls",
     )
+    parser.add_argument(
+        "--sandbox-deny-net",
+        action="store_true",
+        default=os.getenv("AETHERIS_SANDBOX_DENY_NET") == "1",
+        help="Deny network access inside the selected OS sandbox passthrough",
+    )
+    parser.add_argument(
+        "--sandbox-required",
+        action="store_true",
+        default=os.getenv("AETHERIS_SANDBOX_REQUIRED") == "1",
+        help="Fail closed if OS sandboxing cannot be applied passthrough",
+    )
     parser.add_argument("--idle-timeout", type=float, default=0.0, help="Auto-shutdown after N idle seconds (0 = unlimited)")
     parser.add_argument("--uds", action="store_true", help="Bind Unix domain socket (<state_dir>/hook_daemon.sock) on POSIX hosts")
     parser.add_argument("--context-guard", action="store_true", help="Enable context-hygiene gating passthrough")
@@ -1015,6 +1029,8 @@ def main(argv: Optional[list] = None) -> int:
         "replace_tool_output": bool(args.replace_tool_output),
         "semantic_guard": bool(args.semantic_guard),
         "sandbox_wrap": str(args.sandbox_wrap or "none"),
+        "sandbox_deny_net": bool(args.sandbox_deny_net or os.getenv("AETHERIS_SANDBOX_DENY_NET") == "1"),
+        "sandbox_required": bool(args.sandbox_required or os.getenv("AETHERIS_SANDBOX_REQUIRED") == "1"),
         "context_guard": bool(args.context_guard),
         "hypervisor": bool(args.hypervisor),
         "domain": args.domain,

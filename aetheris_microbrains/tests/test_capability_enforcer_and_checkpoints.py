@@ -255,7 +255,10 @@ def test_compile_sandbox_policy_monotonic_narrowing() -> None:
     assert disjoint_policy["deny_net"] is True
 
 
-def test_build_capability_sandbox_command_and_domain_proxy() -> None:
+def test_build_capability_sandbox_command_and_domain_proxy(monkeypatch) -> None:
+    import shutil
+
+    monkeypatch.setattr(shutil, "which", lambda cmd: "/usr/local/bin/srt" if cmd == "srt" else None)
     no_shell = _make_root_token(CapabilityCaveat(allow_shell=False, allowed_domains=("api.github.com",)))
     blocked = build_capability_sandbox_command("echo hi", no_shell, sandbox_mode="srt")
     assert blocked["allowed"] is False

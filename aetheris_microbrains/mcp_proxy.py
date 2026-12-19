@@ -403,7 +403,7 @@ class StdioMCPDownstreamClient:
         """Return argv wrapped with ``aetheris-gate sandbox`` when ``sandbox_mode != 'none'``."""
         if self.sandbox_mode in {"", "none", "off", "false"}:
             return list(self.command)
-        from .core.os_sandbox import find_aetheris_gate_binary
+        from .core.os_sandbox import SandboxUnavailableError, find_aetheris_gate_binary
 
         gate_bin = find_aetheris_gate_binary()
         if gate_bin and self.sandbox_mode in {"auto", "aetheris-gate", "landlock", "job"}:
@@ -420,7 +420,10 @@ class StdioMCPDownstreamClient:
             wrapped.append("--")
             wrapped.extend(self.command)
             return wrapped
-        return list(self.command)
+        raise SandboxUnavailableError(
+            f"OS sandbox backend '{self.sandbox_mode}' unavailable for downstream MCP server; "
+            "refusing to run unsandboxed"
+        )
 
     def start(self) -> None:
         if self._proc is not None and self._proc.poll() is None:
@@ -1841,9 +1844,15 @@ def main(argv: Optional[List[str]] = None) -> int:
             embodied_mode=bool(args.embodied_ros2),
             domain_mode=str(getattr(args, "domain", "none") or "none"),
         )
+        from .core.os_sandbox import SandboxUnavailableError
+
         for sname, cl in clients.items():
             try:
                 gw.register_or_verify_server(sname, cl.fetch_tools(), auto_pin_first_seen=True)
+            except SandboxUnavailableError as exc:
+                _LOG.error("Refusing to start MCP proxy for server %s: %s", sname, exc)
+                print(f"aetheris-mcp-proxy: {exc}", file=sys.stderr)
+                return 2
             except (OSError, RuntimeError, ValueError, TimeoutError, urllib.error.URLError) as exc:
                 _LOG.warning("Failed initial MCP tool registration/pin verification for server %s: %s", sname, exc)
         if args.http:

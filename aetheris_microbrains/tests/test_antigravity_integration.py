@@ -138,6 +138,9 @@ def test_antigravity_pre_and_post_hook_contract_and_cli(monkeypatch, capsys):
     assert allow_res["exit_code"] == 0
     assert allow_res["hookSpecificOutput"]["decision"] == "allow"
 
+    import shutil
+
+    monkeypatch.setattr(shutil, "which", lambda cmd: "/usr/local/bin/srt" if cmd == "srt" else None)
     wrapped_res = evaluate_hook_payload(
         {"toolCall": {"id": "t2b", "name": "run_command", "args": {"CommandLine": "git status"}}},
         host="antigravity",

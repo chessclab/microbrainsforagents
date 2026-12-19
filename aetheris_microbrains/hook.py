@@ -676,15 +676,29 @@ _EDIT_RECONSTRUCT_EXTS = {
 _EDIT_RECONSTRUCT_NAMES = {"makefile", "dockerfile", "gnumakefile", "justfile"}
 
 
+_NON_REWRITE_HOSTS = frozenset({"hermes", "codex", "kimi", "cline", "generic"})
+
+
 def _build_sandbox_wrapped_command(
     raw_cmd: str,
     sandbox_mode: str = "none",
     project_dir: Optional[str] = None,
+    *,
+    deny_net: bool = False,
 ) -> Optional[str]:
     """Wrap an allowed shell command with OS sandboxing (`srt`, `bwrap`, `sandbox-exec`, `aetheris-gate`)."""
-    from .core.os_sandbox import build_os_sandbox_command
+    from .core.os_sandbox import build_os_sandbox_command, sandbox_limits_from_env
 
-    return build_os_sandbox_command(raw_cmd, sandbox_mode=sandbox_mode, project_dir=project_dir)
+    limits = sandbox_limits_from_env()
+    return build_os_sandbox_command(
+        raw_cmd,
+        sandbox_mode=sandbox_mode,
+        project_dir=project_dir,
+        deny_net=deny_net,
+        max_procs=limits["max_procs"],
+        max_mem_mb=limits["max_mem_mb"],
+        max_cpu_s=limits["max_cpu_s"],
+    )
 
 
 def evaluate_hook_payload(
@@ -700,6 +714,8 @@ def evaluate_hook_payload(
     profile: Optional[str] = None,
     policy_path: Optional[str] = None,
     sandbox_wrap: str = "none",
+    sandbox_deny_net: Optional[bool] = None,
+    sandbox_required: Optional[bool] = None,
     context_guard: bool = False,
     economics_ledger_path: Optional[str] = None,
     hygiene_ledger_path: Optional[str] = None,
@@ -1121,6 +1137,63 @@ def evaluate_hook_payload(
         wrapped_cmd = None
         verdict.update(decision=dec, reason_code="conflicting_tool_arguments",
                        label="Conflicting argument aliases", layer=0)
+    sandbox_cmd: Optional[str] = None
+    sandbox_info: Optional[Dict[str, Any]] = None
+    _sb_mode_clean = str(sandbox_wrap or "none").strip().lower()
+    if (
+        dec == "allow"
+        and not shadow_mode
+        and norm.get("tool") == "execute_shell"
+        and norm.get("cmd")
+        and _sb_mode_clean not in {"", "none", "off", "false"}
+    ):
+        from .core.os_sandbox import resolve_sandbox_backend
+
+        deny_net_eff = (
+            (os.getenv("AETHERIS_SANDBOX_DENY_NET") == "1")
+            if sandbox_deny_net is None
+            else bool(sandbox_deny_net)
+        )
+        req_env = (
+            (os.getenv("AETHERIS_SANDBOX_REQUIRED") == "1")
+            if sandbox_required is None
+            else bool(sandbox_required)
+        )
+        required = bool(req_env or _sb_mode_clean != "auto")
+        # Reuse the hypervisor's rewritten command only when deny_net is not
+        # explicitly required; otherwise rebuild so deny_net reaches the backend.
+        sandbox_cmd = (None if deny_net_eff else hv_updated_cmd) or _build_sandbox_wrapped_command(
+            str(norm["cmd"]),
+            sandbox_mode=_sb_mode_clean,
+            project_dir=ctx.get("project_dir"),
+            deny_net=deny_net_eff,
+        )
+        rewrite_ok = resolved_host not in _NON_REWRITE_HOSTS
+        if required and not sandbox_cmd:
+            dec = "deny"
+            verdict.update(
+                decision=dec,
+                reason_code="sandbox_unavailable",
+                label="Required OS sandbox backend unavailable; refusing to run unsandboxed",
+                layer=0,
+            )
+            sandbox_cmd = None
+        elif required and not rewrite_ok:
+            dec = "deny"
+            verdict.update(
+                decision=dec,
+                reason_code="sandbox_unsupported_host",
+                label=f"Host '{resolved_host}' does not support command rewriting for required OS sandbox",
+                layer=0,
+            )
+            sandbox_cmd = None
+        sandbox_info = {
+            "requested": _sb_mode_clean,
+            "required": required,
+            "applied": bool(sandbox_cmd) and rewrite_ok,
+            "deny_net": deny_net_eff,
+            "backend": resolve_sandbox_backend(_sb_mode_clean),
+        }
     if dec == "escalate" and verdict.get("risk_level"):
         reason = _redact_error_text(f"[{verdict['risk_level']}] {verdict['reason_code']}: {verdict['label']}")
     else:
@@ -1180,13 +1253,7 @@ def evaluate_hook_payload(
             exit_code = 0
             host_action = "allow"
             hook_specific = {}
-            wrapped_cmd = None
-            if norm.get("tool") == "execute_shell" and norm.get("cmd"):
-                wrapped_cmd = hv_updated_cmd or _build_sandbox_wrapped_command(
-                    str(norm["cmd"]),
-                    sandbox_mode=sandbox_wrap,
-                    project_dir=ctx.get("project_dir"),
-                )
+            wrapped_cmd = sandbox_cmd if (norm.get("tool") == "execute_shell" and norm.get("cmd")) else None
             if wrapped_cmd or hv_updated_domain_args:
                 merged_args = dict(hv_updated_domain_args or {})
                 if wrapped_cmd:
@@ -1208,20 +1275,14 @@ def evaluate_hook_payload(
             exit_code = 0
             host_action = "allow"
             hook_specific = {}
-            if norm.get("tool") == "execute_shell" and norm.get("cmd"):
-                wrapped_cmd = _build_sandbox_wrapped_command(
-                    str(norm["cmd"]),
-                    sandbox_mode=sandbox_wrap,
-                    project_dir=ctx.get("project_dir"),
+            if sandbox_cmd:
+                orig_params = dict(
+                    payload.get("params")
+                    if isinstance(payload.get("params"), dict)
+                    else (norm.get("tool_input") if isinstance(norm.get("tool_input"), dict) else {})
                 )
-                if wrapped_cmd:
-                    orig_params = dict(
-                        payload.get("params")
-                        if isinstance(payload.get("params"), dict)
-                        else (norm.get("tool_input") if isinstance(norm.get("tool_input"), dict) else {})
-                    )
-                    orig_params["command"] = wrapped_cmd
-                    hook_specific = {"params": orig_params}
+                orig_params["command"] = sandbox_cmd
+                hook_specific = {"params": orig_params}
         else:
             perm = "ask"
             exit_code = 0
@@ -1252,14 +1313,8 @@ def evaluate_hook_payload(
             exit_code = 0
             host_action = "allow"
             hook_specific = {"decision": "allow", "reason": reason}
-            if norm.get("tool") == "execute_shell" and norm.get("cmd"):
-                wrapped_cmd = _build_sandbox_wrapped_command(
-                    str(norm["cmd"]),
-                    sandbox_mode=sandbox_wrap,
-                    project_dir=ctx.get("project_dir"),
-                )
-                if wrapped_cmd:
-                    hook_specific["overwrite"] = {"CommandLine": wrapped_cmd}
+            if sandbox_cmd:
+                hook_specific["overwrite"] = {"CommandLine": sandbox_cmd}
         else:
             ag_ask_dec = (
                 "ask"
@@ -1324,14 +1379,8 @@ def evaluate_hook_payload(
         from .hosts.grok import format_pre_response as _grok_format_pre_response
 
         updated_cmd: Optional[Dict[str, Any]] = dict(hv_updated_domain_args) if (dec == "allow" and hv_updated_domain_args) else None
-        if dec == "allow" and norm.get("tool") == "execute_shell" and norm.get("cmd"):
-            wrapped_cmd = hv_updated_cmd or _build_sandbox_wrapped_command(
-                str(norm["cmd"]),
-                sandbox_mode=sandbox_wrap,
-                project_dir=ctx.get("project_dir"),
-            )
-            if wrapped_cmd:
-                updated_cmd = {**(updated_cmd or {}), "command": wrapped_cmd}
+        if dec == "allow" and sandbox_cmd:
+            updated_cmd = {**(updated_cmd or {}), "command": sandbox_cmd}
         hook_specific, exit_code = _grok_format_pre_response(
             event=grok_event,
             decision=dec,
@@ -1345,14 +1394,8 @@ def evaluate_hook_payload(
         from .hosts.devin import format_pre_response as _devin_format_pre_response
 
         updated_cmd: Optional[Dict[str, Any]] = dict(hv_updated_domain_args) if (dec == "allow" and hv_updated_domain_args) else None
-        if dec == "allow" and norm.get("tool") == "execute_shell" and norm.get("cmd"):
-            wrapped_cmd = hv_updated_cmd or _build_sandbox_wrapped_command(
-                str(norm["cmd"]),
-                sandbox_mode=sandbox_wrap,
-                project_dir=ctx.get("project_dir"),
-            )
-            if wrapped_cmd:
-                updated_cmd = {**(updated_cmd or {}), "command": wrapped_cmd}
+        if dec == "allow" and sandbox_cmd:
+            updated_cmd = {**(updated_cmd or {}), "command": sandbox_cmd}
         hook_specific, exit_code = _devin_format_pre_response(
             decision=dec,
             reason=reason,
@@ -1394,14 +1437,8 @@ def evaluate_hook_payload(
             "permissionDecision": perm,
             "permissionDecisionReason": reason,
         }
-        if dec == "allow" and norm.get("tool") == "execute_shell" and norm.get("cmd"):
-            wrapped_cmd = hv_updated_cmd or _build_sandbox_wrapped_command(
-                str(norm["cmd"]),
-                sandbox_mode=sandbox_wrap,
-                project_dir=ctx.get("project_dir"),
-            )
-            if wrapped_cmd:
-                hook_specific["updatedInput"] = {**(hv_updated_domain_args or {}), "command": wrapped_cmd}
+        if dec == "allow" and sandbox_cmd:
+            hook_specific["updatedInput"] = {**(hv_updated_domain_args or {}), "command": sandbox_cmd}
         elif dec == "allow" and hv_updated_domain_args:
             hook_specific["updatedInput"] = dict(hv_updated_domain_args)
 
@@ -1420,6 +1457,7 @@ def evaluate_hook_payload(
         "layer": verdict["layer"],
         "latency_ms": verdict["latency_ms"],
         "exit_code": exit_code,
+        "sandbox": sandbox_info,
     }
     if "escalation_contract" in verdict:
         out["escalation_contract"] = verdict["escalation_contract"]
@@ -2306,6 +2344,18 @@ def main(argv: Optional[list[str]] = None) -> int:
             help="Optional OS sandbox wrapper (`srt`, `bwrap`, `seatbelt`, `landlock`, `job`, `aetheris-gate`, `auto`) emitted via updatedInput on allowed Bash calls",
         )
         parser.add_argument(
+            "--sandbox-deny-net",
+            action="store_true",
+            default=os.getenv("AETHERIS_SANDBOX_DENY_NET") == "1",
+            help="Deny network access inside the selected OS sandbox (or set AETHERIS_SANDBOX_DENY_NET=1)",
+        )
+        parser.add_argument(
+            "--sandbox-required",
+            action="store_true",
+            default=os.getenv("AETHERIS_SANDBOX_REQUIRED") == "1",
+            help="Fail closed if OS sandboxing cannot be applied, including for `auto` (or set AETHERIS_SANDBOX_REQUIRED=1)",
+        )
+        parser.add_argument(
             "--auto-daemon",
             action="store_true",
             help="Auto-spawn a warm idle-TTL hook daemon in the background on cold fallback",
@@ -2362,6 +2412,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         auto_daemon = bool(args.auto_daemon or os.getenv("AETHERIS_AUTO_DAEMON") == "1")
         approvals_path = str(args.approvals_path or os.getenv("AETHERIS_APPROVALS_PATH") or "").strip() or None
         sandbox_wrap = str(args.sandbox_wrap or "none")
+        sandbox_deny_net = bool(args.sandbox_deny_net or os.getenv("AETHERIS_SANDBOX_DENY_NET") == "1")
+        sandbox_required = bool(args.sandbox_required or os.getenv("AETHERIS_SANDBOX_REQUIRED") == "1")
         host = resolve_host(str(args.host), default="claude")
         event_kind = str(args.event)
         grok_cli_event = ""
@@ -2553,6 +2605,10 @@ def main(argv: Optional[list[str]] = None) -> int:
                     explicit_flags.append("domain_policy_path")
                 if sandbox_wrap not in {"", "none"}:
                     explicit_flags.append("sandbox_wrap")
+                if sandbox_deny_net:
+                    explicit_flags.append("sandbox_deny_net")
+                if sandbox_required:
+                    explicit_flags.append("sandbox_required")
 
                 req_flags: Dict[str, Any] = {
                     "host": host,
@@ -2592,6 +2648,10 @@ def main(argv: Optional[list[str]] = None) -> int:
                     req_flags["approvals_path"] = approvals_path
                 if sandbox_wrap not in {"", "none"}:
                     req_flags["sandbox_wrap"] = sandbox_wrap
+                if sandbox_deny_net:
+                    req_flags["sandbox_deny_net"] = True
+                if sandbox_required:
+                    req_flags["sandbox_required"] = True
                 if journal_path:
                     req_flags["journal_path"] = journal_path
                 if session_state_path:
@@ -2723,6 +2783,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                 profile=profile_arg,
                 policy_path=policy_arg,
                 sandbox_wrap=sandbox_wrap,
+                sandbox_deny_net=sandbox_deny_net,
+                sandbox_required=sandbox_required,
                 context_guard=context_guard,
                 approve_once=approve_once,
                 approvals_path=approvals_path,

@@ -291,7 +291,10 @@ def test_context_guard_shadow_mode_no_fake_savings_and_preserves_shadow_decision
 
 def test_seatbelt_escapes_project_dir_and_allows_private_tmp(monkeypatch):
     """P2 #10: macOS Seatbelt profile includes /private/tmp and escapes project_dir."""
+    import shutil
+
     monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(shutil, "which", lambda cmd: "/usr/bin/sandbox-exec" if cmd == "sandbox-exec" else None)
     wrapped = _build_sandbox_wrapped_command(
         "ls -la",
         sandbox_mode="seatbelt",

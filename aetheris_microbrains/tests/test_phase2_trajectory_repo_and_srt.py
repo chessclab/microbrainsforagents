@@ -189,15 +189,16 @@ def test_repo_context_pagerank_sbfl_and_build_scripts(tmp_path):
 
 
 def test_sandbox_wrap_srt_auto_and_seatbelt_folders(monkeypatch):
-    # Explicit srt works on any platform when requested
+    # Explicit srt requires srt on PATH (fails closed when missing)
+    monkeypatch.setattr(shutil, "which", lambda cmd: "/usr/local/bin/srt" if cmd == "srt" else None)
     assert _build_sandbox_wrapped_command("pytest -q", sandbox_mode="srt") == "srt -- /bin/sh -c 'pytest -q'"
 
     # Auto prefers srt if on PATH
-    monkeypatch.setattr(shutil, "which", lambda cmd: "/usr/local/bin/srt" if cmd == "srt" else None)
     assert _build_sandbox_wrapped_command("ls -la", sandbox_mode="auto") == "srt -- /bin/sh -c 'ls -la'"
 
     # Seatbelt includes /private/tmp and /private/var/folders
     monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(shutil, "which", lambda cmd: "/usr/bin/sandbox-exec" if cmd == "sandbox-exec" else None)
     sb = _build_sandbox_wrapped_command("ls -la", sandbox_mode="seatbelt", project_dir="/tmp/proj")
     assert sb is not None
     assert '(subpath "/private/tmp")' in sb
