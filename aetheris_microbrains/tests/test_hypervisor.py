@@ -324,3 +324,27 @@ def test_cancel_leaf(tmp_path):
 
     asyncio.run(cancel())
     assert agent_report(run)["agents"]["worker-0"]["stops"][0]["status"] == "cancelled"
+
+
+def test_oversized_frame_does_not_crash_pilot(tmp_path):
+    loud = tmp_path / "loud.py"
+    loud.write_text("import sys; sys.stdout.write('x' * 32768); sys.stdout.flush()")
+    run = tmp_path / "pilot"
+    result = asyncio.run(pilot(tmp_path, run, [loud], per_agent=1, seconds=3))
+    assert result == {"worker-0": "frame_limit"}
+    raw = (run / "events.jsonl").read_bytes()
+    assert b"protocol.error" in raw
+
+
+def test_coordinator_create_false_on_empty_db_raises_value_error(tmp_path):
+    import sqlite3
+
+    db_path = tmp_path / "ledger.db"
+    limit = {"calls": 4}
+    c = Coordinator(db_path, "r", limit, {"a": limit})
+    empty_path = tmp_path / "empty.db"
+    sqlite3.connect(empty_path).close()
+    c.path = empty_path
+    with pytest.raises(ValueError, match="run or policy changed"):
+        with c.transaction(create=False):
+            pass

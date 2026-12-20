@@ -67,12 +67,10 @@ class Coordinator:
                             "INSERT OR IGNORE INTO hv_policy VALUES(1,?)",
                             (self.policy,),
                         )
-                    if (
-                        db.execute(
-                            "SELECT policy FROM hv_policy WHERE id=1"
-                        ).fetchone()[0]
-                        != self.policy
-                    ):
+                    row = db.execute(
+                        "SELECT policy FROM hv_policy WHERE id=1"
+                    ).fetchone()
+                    if row is None or row[0] != self.policy:
                         raise ValueError("run or policy changed")
                     yield db, ledger
 

@@ -65,7 +65,16 @@ async def run_worker(script, agent, root, rec, coord, seconds, authorize):
     async def serve():
         seen = set()
         for _ in range(256):
-            line = await proc.stdout.readline()
+            try:
+                line = await proc.stdout.readline()
+            except (asyncio.LimitOverrunError, ValueError):
+                note("protocol.error")
+                try:
+                    proc.stdin.write(b'{"v":1,"ok":false,"error":"protocol"}\n')
+                    await proc.stdin.drain()
+                except (OSError, RuntimeError):
+                    pass
+                return "frame_limit"
             if not line:
                 return "exited" if await proc.wait() == 0 else "failed"
             try:
@@ -158,7 +167,7 @@ async def run_worker(script, agent, root, rec, coord, seconds, authorize):
         status = await asyncio.wait_for(serve(), timeout=seconds)
     except asyncio.TimeoutError:
         status = "timeout"
-    except (OSError, ValueError, RuntimeError):
+    except (OSError, ValueError, RuntimeError, asyncio.LimitOverrunError):
         status = "failed"
     finally:
         if proc.returncode is None:
