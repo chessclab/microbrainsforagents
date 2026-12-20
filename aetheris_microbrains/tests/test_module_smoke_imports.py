@@ -59,11 +59,17 @@ def test_module_imports(module: str):
 
 
 def test_decorative_values_use_illustrative_naming():
+    import pytest
     from aetheris_microbrains.experimental.auto_dreamer_consolidator import MemoryNote
 
     note = MemoryNote(
         note_id="n", category="c", target_component="t", rule_or_trap="r", supporting_evidence_count=1,
     )
     payload = note.to_dict()
-    assert "illustrative_salience" in payload
+    assert "not_telemetry_salience" in payload
     assert "salience" not in payload
+    with pytest.raises(ValueError, match="not_telemetry_salience"):
+        MemoryNote(
+            note_id="n", category="c", target_component="t", rule_or_trap="r",
+            supporting_evidence_count=1, not_telemetry_salience=0.42,
+        )

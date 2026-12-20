@@ -36,9 +36,16 @@ class MemoryNote:
     created_at: float = field(default_factory=time.time)
     # Editorial placeholder, not a measurement: nothing computes salience and
     # no consumer ranks by it — every note gets the same constant (0.85 here,
-    # 0.90 for trap notes below). The `illustrative_` prefix marks it as
+    # 0.90 for trap notes below). The `not_telemetry_` prefix marks it as
     # non-telemetry until a real scorer lands.
-    illustrative_salience: float = 0.85
+    not_telemetry_salience: float = 0.85
+
+    def __post_init__(self) -> None:
+        if self.not_telemetry_salience not in (0.85, 0.90):
+            raise ValueError(
+                "not_telemetry_salience is a decorative placeholder constant; "
+                "wire a real scorer before passing computed values"
+            )
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -137,7 +144,7 @@ class AutoDreamerConsolidator:
                     target_component=cluster_key,
                     rule_or_trap=rule_text,
                     supporting_evidence_count=count,
-                    illustrative_salience=0.90,  # same decorative placeholder as the field default
+                    not_telemetry_salience=0.90,  # same decorative placeholder as the field default
                 )
                 new_notes.append(note)
 

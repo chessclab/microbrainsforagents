@@ -88,7 +88,6 @@ lab = [
 mujoco = [
     "mujoco>=3.0.0",
 ]
-otel = []
 
 [project.scripts]
 aetheris = "aetheris_microbrains.cli:main"
