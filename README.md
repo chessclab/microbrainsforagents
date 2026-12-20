@@ -197,8 +197,8 @@ This repository includes a ready-to-use **Claude Code skill** in `.claude/skills
 
 ```bash
 pip install -e .
-python .claude/skills/microbrains/install_hook.py              # enforce mode + auto-allow + auto-approve-escalations + --session-state auto
-python .claude/skills/microbrains/install_hook.py --no-auto-approve-escalations  # restore ask prompt on novel escalations
+python .claude/skills/microbrains/install_hook.py              # enforce mode + --session-state auto (auto-allow & auto-approve-escalations OFF by default)
+python .claude/skills/microbrains/install_hook.py --auto-allow --auto-approve-escalations  # opt in to zero-prompt mode (same flags enabled by --preset solo-dev)
 python .claude/skills/microbrains/install_hook.py --shadow     # observe-only mode first (logs, never blocks)
 python .claude/skills/microbrains/install_hook.py --preset solo-dev  # preset bundles: solo-dev | ci | paranoid (--no-* flags override)
 python .claude/skills/microbrains/install_hook.py --http-daemon http://127.0.0.1:8765  # native Claude Code HTTP hook mode
@@ -212,7 +212,7 @@ python -m aetheris_microbrains.doctor --scan-mcp               # audit .mcp.json
 
 Installed console entrypoints: `aetheris` (unified CLI), `aetheris-hook`, `aetheris-doctor`, `aetheris-audit`, `aetheris-daemon`, `aetheris-verify`, `aetheris-mcp`, `aetheris-mcp-proxy`, `aetheris-pr-gate`, `aetheris-install-antigravity`.
 
-By default, `install_hook.py` writes hooks relative to the repository root next to the script into `.claude/settings.local.json` (which is gitignored, so your local Python path is never committed to git) with `--session-state auto` for cross-turn IFC taint protection and zero-prompt `auto-allow` + `auto-approve-escalations` (use `--preset ci` or `--preset paranoid` for strict prompt-on-escalation behavior); pass `--project-dir /path/to/project` when installing into another repository. To eliminate Python subprocess cold-start latency (~200–500 ms) in favor of `<1 ms` warm evaluation, use `--auto-daemon` (`aetheris_microbrains.hook_daemon` with `--idle-timeout`), the native Rust shim (`rust/aetheris-gate`, `<15 ms` cold start), or the native HTTP hook endpoint (`python -m aetheris_microbrains.hook_daemon --http --port 8765` paired with `install_hook.py --http-daemon http://127.0.0.1:8765`).
+By default, `install_hook.py` writes hooks relative to the repository root next to the script into `.claude/settings.local.json` (which is gitignored, so your local Python path is never committed to git) with `--session-state auto` for cross-turn IFC taint protection while leaving `--auto-allow` and `--auto-approve-escalations` **off** so the host's native permission prompts remain intact (pass `--preset solo-dev` or the flags explicitly to opt in to zero-prompt mode, or `--preset ci` / `--preset paranoid` for strict profile bundles); pass `--project-dir /path/to/project` when installing into another repository. To eliminate Python subprocess cold-start latency (~200–500 ms) in favor of `<1 ms` warm evaluation, use `--auto-daemon` (`aetheris_microbrains.hook_daemon` with `--idle-timeout`), the native Rust shim (`rust/aetheris-gate`, `<15 ms` cold start), or the native HTTP hook endpoint (`python -m aetheris_microbrains.hook_daemon --http --port 8765` paired with `install_hook.py --http-daemon http://127.0.0.1:8765`).
 
 ### What It Gives You
 
@@ -919,7 +919,7 @@ Verify inside Claude Code that the hook is registered via `/hooks` (or test that
 * **`--shadow` (or `AETHERIS_HOOK_SHADOW=1`):** Safe pilot/audit mode—logs what Microbrains *would* deny or escalate to the decision journal (`AETHERIS_JOURNAL_PATH` / OS user state dir) without blocking live execution. Empty stdin, malformed JSON, non-object payloads, and engine/import errors still return `0` with empty `stdout` **and** append a redacted stdlib-only `event_type: "hook_error"` entry to the journal so hook failures are never indistinguishable from unchecked calls.
 * **`--log-decisions` / `--journal-path` (`AETHERIS_LOG_DECISIONS=1`, `AETHERIS_JOURNAL_PATH`):** Persist hook telemetry (including shadow `hook_error` events) to a custom `decision_journal.jsonl` path across independent hook processes for pilot audits and drift detection.
 * **`--auto-allow` (or `AETHERIS_HOOK_AUTO_ALLOW=1`):** Explicitly outputs `{"permissionDecision": "allow"}` in `hookSpecificOutput` for trusted environments where verified commands should run without user prompting.
-* **`--auto-approve-escalations` (or `AETHERIS_AUTO_APPROVE_ESCALATIONS=1`):** Auto-approves eligible escalated actions without prompting (enabled by default on bare/`solo-dev` Claude skill installs) while still enforcing hard denies and asking on protected-path writes, secrets, IFC taint, and malformed payloads.
+* **`--auto-approve-escalations` (or `AETHERIS_AUTO_APPROVE_ESCALATIONS=1`):** Auto-approves eligible escalated actions without prompting (off by default on bare/`ci`/`paranoid` Claude skill installs; enabled by `--preset solo-dev`) while still enforcing hard denies and asking on protected-path writes and reads, secrets, IFC taint, and malformed payloads.
 * **`--auto-daemon`:** Auto-spawns the background warm IPC daemon (`hook_daemon.py`) on cold fallback to eliminate Python interpreter startup on subsequent hook calls.
 * **`--sandbox-wrap none|srt|bwrap|seatbelt|landlock|job|aetheris-gate|auto`:** Wraps approved shell commands in OS-level sandbox containment via `core/os_sandbox.py`.
 * **Protected Paths Escalation:** Reading sensitive files (`.env`, `.ssh/id_rsa`, `credentials.json`) automatically returns `permissionDecision: "ask"`, while modifications are strictly denied.
