@@ -31,7 +31,7 @@ HISTORY_ARMS = ("signature+fts+failed", INCIDENT_ARM)
 def annotations(root, cutoff, heads):
     from ..blackbox.incident_store import read, effective
 
-    rows, _, _ = read(root)
+    rows, _, _ = read(root, cutoff=cutoff)
     return {
         key: dict(
             rule=row["rule"],
@@ -45,7 +45,7 @@ def annotations(root, cutoff, heads):
         for key, row in sorted(rows.items())
         if row["head"] in heads
         and row["last"] <= cutoff
-        and effective(row) == "confirmed"
+        and effective(row, at=cutoff) == "confirmed"
         and row["rule"]
         in (
             "provenance",

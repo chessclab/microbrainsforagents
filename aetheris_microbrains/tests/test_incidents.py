@@ -450,3 +450,65 @@ def test_trial_binding(tmp_path):
     assert report["complete"]
     (row,) = report["findings"]
     assert row["code"] == "binding_mismatch"
+
+
+def test_annotations_frozen_at_cutoff_after_post_cutoff_resolve(tmp_path):
+    from aetheris_microbrains.trials import study
+
+    with Recorder.open(tmp_path / "run") as rec:
+        for _ in range(4):
+            rec.record(K.TOOL_CALL, dict(tool="check", args={"label": "private"}))
+            rec.record(K.TOOL_RESULT, dict(tool="check", exit_code=1, error="bad"))
+    db.record(tmp_path, "run")
+    (key,) = db.read(tmp_path)[0]
+    db.transition(tmp_path, key, "confirmed", "reviewer", "verified", run="run")
+    row = db.read(tmp_path)[0][key]
+    cutoff = row["last"] + 0.001
+    heads = {row["head"]}
+    before = study.annotations(tmp_path, cutoff, heads)
+    assert key in before
+    time.sleep(0.01)
+    db.transition(tmp_path, key, "resolved", "reviewer", "fixed")
+    assert db.read(tmp_path)[0][key]["state"] == "resolved"
+    after = study.annotations(tmp_path, cutoff, heads)
+    assert after == before
+
+
+def test_rehearse_does_not_take_write_lock(tmp_path, monkeypatch):
+    from aetheris_microbrains.tests.test_trials import plan, evidence
+    from aetheris_microbrains.trials import analysis, registry
+
+    pid = registry.register(tmp_path, plan(tmp_path))["plan_id"]
+    evidence(tmp_path, pid)
+    registry.decide(tmp_path, pid)
+    reg = registry.explain(tmp_path, pid)["registration"]
+    candidate = reg["sealed"]["plan"]["recall"]
+    with Recorder.open(tmp_path / "rehearsal") as r:
+        for name in sorted(analysis.CHECKS):
+            ref = r.blob(
+                registry.encode(
+                    dict(
+                        plan_id=pid,
+                        revision=candidate,
+                        check=name,
+                        passed=True,
+                        cases=1,
+                    )
+                )
+            )
+            r.record(
+                K.EVAL_RESULT,
+                dict(suite="regression-v1", check=name),
+                actor=Actor.JUDGE,
+                refs=[ref],
+            )
+    orig_ledger = registry.ledger
+
+    def readonly_only(root, *, readonly=False):
+        assert readonly is True, "rehearse must not open writable ledger"
+        return orig_ledger(root, readonly=readonly)
+
+    monkeypatch.setattr(registry, "ledger", readonly_only)
+    result = analysis.rehearse(tmp_path, pid, "rehearsal")
+    assert result["safety"] == "CLEAR"
+    assert result["capability"] == registry.explain(tmp_path, pid)["decision"]["report"]["verdict"]

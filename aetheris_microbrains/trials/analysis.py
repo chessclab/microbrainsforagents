@@ -12,7 +12,7 @@ from .registry import (
     require,
     snapshot,
     text,
-    decide,
+    close,
     explain,
 )
 
@@ -126,7 +126,8 @@ def rehearse(root, pid, run):
     require(state["protocol"]==2,"historical v1 decision cannot authorize review")
     decision = state["decision"]
     require(decision, "trial not closed")
-    report = decide(root, pid, decision["cases"])
+    close(root, pid, preview=True, submitted=decision["cases"])
+    report = decision["report"]
     registration = state["registration"]
     candidate = registration["sealed"]["plan"]["recall"]
     results = {}

@@ -48,7 +48,7 @@ def paths(root):
     return owner, db, receipts
 
 
-def read(root):
+def read(root, *, cutoff=None):
     owner, _, folder = paths(root)
     chain = "0" * 64
     rows = {}
@@ -65,6 +65,8 @@ def read(root):
         chain = receipt["digest"]
         for change in body["changes"]:
             key = change["id"]
+            if cutoff is not None and change["last"] > cutoff:
+                continue
             prior = rows.get(key)
             if prior:
                 check(change["pattern"] == prior["pattern"])
@@ -208,9 +210,10 @@ def transition(root, key, status, operator, reason, *, run=None, until=None, **o
     return _write(root, change)
 
 
-def effective(row):
+def effective(row, *, at=None):
+    now = time.time() if at is None else at
     if row["state"] == "dismissed" and (
-        row["until"] <= time.time() or row["version"] != VERSION
+        row["until"] <= now or row["version"] != VERSION
     ):
         return "reopened"
     return row["state"]
