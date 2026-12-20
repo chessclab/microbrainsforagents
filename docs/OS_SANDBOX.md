@@ -1,6 +1,6 @@
 # OS Sandbox Enforcement
 
-Status: **In progress — P0 escape-corpus exit criterion stays open until the `sandbox-escape-corpus` CI job is green** (see [Issue #9](https://github.com/drtikov/microbrainsforagents/issues/9)).
+Status: **Linux Bubblewrap escape-corpus CI job is green** (verified in CI run [`50528581873`](https://github.com/drtikov/microbrainsforagents/actions/runs/50528581873) and subsequent pushes including `c3f0610`; tracked in [Issue #9](https://github.com/drtikov/microbrainsforagents/issues/9)). macOS Seatbelt and Windows `aetheris-gate` retain the narrower boundaries documented below.
 
 `aetheris_microbrains/core/os_sandbox.py` is the single source of truth for backend resolution (`resolve_sandbox_backend`), command wrapping (`build_os_sandbox_command`), and truthful capability reporting (`sandbox_capabilities`). `OsSandboxProvider` delegates to those functions rather than guessing capabilities from `sys.platform`.
 
