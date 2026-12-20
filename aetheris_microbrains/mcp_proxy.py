@@ -401,9 +401,18 @@ class StdioMCPDownstreamClient:
 
     def effective_command(self) -> List[str]:
         """Return argv wrapped with ``aetheris-gate sandbox`` when ``sandbox_mode != 'none'``."""
-        if self.sandbox_mode in {"", "none", "off", "false"}:
-            return list(self.command)
         from .core.os_sandbox import SandboxUnavailableError, find_aetheris_gate_binary
+
+        if self.sandbox_mode in {"", "none", "off", "false"}:
+            if self.deny_net or self.allow_domains:
+                raise SandboxUnavailableError(
+                    "network policy requested without an OS sandbox; refusing to run unsandboxed"
+                )
+            return list(self.command)
+        if self.allow_domains and not self.deny_net:
+            raise SandboxUnavailableError(
+                "domain allowlists require the enforced egress runner; refusing to pass domains as metadata"
+            )
 
         gate_bin = find_aetheris_gate_binary()
         if gate_bin and self.sandbox_mode in {"auto", "aetheris-gate", "landlock", "job"}:

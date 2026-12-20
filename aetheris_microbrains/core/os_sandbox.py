@@ -19,8 +19,9 @@ import socket
 import socketserver
 import sys
 import threading
+from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Dict, FrozenSet, Optional, Sequence, Tuple
+from typing import Any, Dict, FrozenSet, Optional, Tuple, cast
 from urllib.parse import urlsplit
 
 _BLOCKED_LITERAL_HOSTS = frozenset({
@@ -69,9 +70,15 @@ def _resolve_and_pin_public_addrs(
     return pinned
 
 
-def _connect_pinned_upstream(host: str, port: int, timeout: float) -> socket.socket:
-    """Resolve `host` once, verify all addresses are public, and connect by pinned IP."""
-    pinned = _resolve_and_pin_public_addrs(host, port)
+def _connect_pinned_upstream(
+    host: str,
+    port: int,
+    timeout: float,
+    *,
+    pinned_addrs: Sequence[tuple[int, int, int, str, tuple]] | None = None,
+) -> socket.socket:
+    """Connect using already-validated DNS results, or resolve and validate once."""
+    pinned = pinned_addrs if pinned_addrs is not None else _resolve_and_pin_public_addrs(host, port)
     last_err: Optional[OSError] = None
     for af, socktype, proto, _canonname, sockaddr in pinned:
         sock: Optional[socket.socket] = None
@@ -152,15 +159,75 @@ class _AllowlistProxyServer(socketserver.ThreadingMixIn, socketserver.TCPServer)
     allow_reuse_address = True
     daemon_threads = True
 
-    def __init__(self, allowed_domains: Sequence[str], connect_timeout: float = 5.0) -> None:
+    def __init__(
+        self,
+        allowed_domains: Sequence[str],
+        connect_timeout: float = 5.0,
+        *,
+        unix_socket_path: str | None = None,
+        audit_callback: Callable[[dict[str, Any]], object] | None = None,
+        token_id: str | None = None,
+    ) -> None:
         self.allowed_domains = tuple(str(d).strip().lower() for d in allowed_domains if str(d).strip())
         self.connect_timeout = float(connect_timeout)
-        super().__init__(("127.0.0.1", 0), _AllowlistProxyHandler)
+        self.audit_callback = audit_callback
+        self.token_id = str(token_id or "").strip()[:128]
+        unix_path = os.path.abspath(unix_socket_path) if unix_socket_path else None
+        self.unix_socket_path = unix_path
+        if unix_path is not None:
+            af_unix = getattr(socket, "AF_UNIX", None)
+            if af_unix is None:
+                raise RuntimeError("Unix-domain sockets are unavailable")
+            if os.path.lexists(unix_path):
+                raise FileExistsError(unix_path)
+            if not os.path.isdir(os.path.dirname(unix_path)):
+                raise FileNotFoundError(os.path.dirname(unix_path))
+            self.address_family = cast(int, af_unix)
+            super().__init__(cast(Any, unix_path), _AllowlistProxyHandler)
+            os.chmod(unix_path, 0o600)
+        else:
+            super().__init__(("127.0.0.1", 0), _AllowlistProxyHandler)
+
+
+def _record_proxy_decision(
+    server: _AllowlistProxyServer,
+    decision: str,
+    reason_code: str,
+    host: str,
+    port: int,
+) -> bool:
+    event: dict[str, Any] = {
+        "decision": decision,
+        "reason_code": reason_code,
+        "domain": str(host or "").strip().lower().rstrip("."),
+        "port": int(port),
+    }
+    if server.token_id:
+        event["token_id"] = server.token_id
+    if server.audit_callback is None:
+        return True
+    try:
+        return server.audit_callback(event) is not False
+    except Exception:  # noqa: BLE001 -- audit failures must deny the proxy request
+        return False
 
 
 class _AllowlistProxyHandler(socketserver.StreamRequestHandler):
     def handle(self) -> None:
         server: _AllowlistProxyServer = self.server  # type: ignore[assignment]
+
+        def respond(status: str, reason_code: str, body_text: str) -> None:
+            body = body_text.encode("ascii", errors="replace")
+            self.wfile.write(
+                f"HTTP/1.1 {status}\r\n".encode("ascii")
+                + b"Content-Type: text/plain\r\n"
+                + f"Content-Length: {len(body)}\r\n".encode("ascii")
+                + f"X-Aetheris-Reason: {reason_code}\r\n".encode("ascii")
+                + b"Connection: close\r\n\r\n"
+                + body
+            )
+            self.wfile.flush()
+
         try:
             raw_line = self.rfile.readline(8192).decode("latin-1", errors="replace").strip()
             if not raw_line:
@@ -178,31 +245,52 @@ class _AllowlistProxyHandler(socketserver.StreamRequestHandler):
 
             host, port, method = _extract_host_port(raw_line, headers)
             if not _is_domain_allowlisted(host, server.allowed_domains):
-                body = b"domain_not_allowlisted"
-                self.wfile.write(
-                    b"HTTP/1.1 403 Forbidden\r\n"
-                    b"Content-Type: text/plain\r\n"
-                    + f"Content-Length: {len(body)}\r\n".encode("ascii")
-                    + b"X-Aetheris-Reason: domain_not_allowlisted\r\n"
-                    b"Connection: close\r\n\r\n"
-                    + body
+                audit_ok = _record_proxy_decision(
+                    server, "deny", "domain_not_allowlisted", host, port
                 )
-                self.wfile.flush()
+                respond(
+                    "403 Forbidden" if audit_ok else "503 Service Unavailable",
+                    "domain_not_allowlisted" if audit_ok else "audit_unavailable",
+                    "domain_not_allowlisted" if audit_ok else "audit_unavailable",
+                )
                 return
 
             try:
-                upstream_sock = _connect_pinned_upstream(host, port, server.connect_timeout)
+                pinned_addrs = _resolve_and_pin_public_addrs(host, port)
             except _BlockedResolvedAddressError:
-                body = b"blocked_resolved_address"
-                self.wfile.write(
-                    b"HTTP/1.1 403 Forbidden\r\n"
-                    b"Content-Type: text/plain\r\n"
-                    + f"Content-Length: {len(body)}\r\n".encode("ascii")
-                    + b"X-Aetheris-Reason: blocked_resolved_address\r\n"
-                    b"Connection: close\r\n\r\n"
-                    + body
+                audit_ok = _record_proxy_decision(
+                    server, "deny", "blocked_resolved_address", host, port
                 )
-                self.wfile.flush()
+                respond(
+                    "403 Forbidden" if audit_ok else "503 Service Unavailable",
+                    "blocked_resolved_address" if audit_ok else "audit_unavailable",
+                    "blocked_resolved_address" if audit_ok else "audit_unavailable",
+                )
+                return
+            except OSError:
+                audit_ok = _record_proxy_decision(
+                    server, "deny", "dns_resolution_failed", host, port
+                )
+                respond(
+                    "502 Bad Gateway" if audit_ok else "503 Service Unavailable",
+                    "dns_resolution_failed" if audit_ok else "audit_unavailable",
+                    "dns_resolution_failed" if audit_ok else "audit_unavailable",
+                )
+                return
+
+            if not _record_proxy_decision(server, "allow", "domain_allowlisted", host, port):
+                respond("503 Service Unavailable", "audit_unavailable", "audit_unavailable")
+                return
+
+            try:
+                upstream_sock = _connect_pinned_upstream(
+                    host,
+                    port,
+                    server.connect_timeout,
+                    pinned_addrs=pinned_addrs,
+                )
+            except OSError:
+                respond("502 Bad Gateway", "upstream_connect_failed", "upstream_connect_failed")
                 return
 
             with upstream_sock as upstream:
@@ -232,9 +320,20 @@ class _AllowlistProxyHandler(socketserver.StreamRequestHandler):
 class DomainAllowlistProxy:
     """Loopback HTTP/CONNECT egress proxy restricting outbound traffic to `allowed_domains`."""
 
-    def __init__(self, allowed_domains: Sequence[str], *, connect_timeout: float = 5.0) -> None:
+    def __init__(
+        self,
+        allowed_domains: Sequence[str],
+        *,
+        connect_timeout: float = 5.0,
+        unix_socket_path: str | None = None,
+        audit_callback: Callable[[dict[str, Any]], object] | None = None,
+        token_id: str | None = None,
+    ) -> None:
         self.allowed_domains = tuple(str(d).strip().lower() for d in allowed_domains if str(d).strip())
         self.connect_timeout = float(connect_timeout)
+        self._unix_socket_path = str(Path(unix_socket_path).resolve()) if unix_socket_path else None
+        self._audit_callback = audit_callback
+        self._token_id = str(token_id or "").strip()[:128]
         self._srv: Optional[_AllowlistProxyServer] = None
         self._thread: Optional[threading.Thread] = None
 
@@ -242,7 +341,15 @@ class DomainAllowlistProxy:
     def port(self) -> int:
         if self._srv is None:
             raise RuntimeError("DomainAllowlistProxy is not running")
+        if self._unix_socket_path:
+            raise RuntimeError("Unix-domain proxy does not expose a TCP port")
         return int(self._srv.server_address[1])
+
+    @property
+    def unix_socket_path(self) -> str:
+        if self._srv is None or not self._unix_socket_path:
+            raise RuntimeError("DomainAllowlistProxy is not running on a Unix socket")
+        return self._unix_socket_path
 
     @property
     def proxy_url(self) -> str:
@@ -254,7 +361,13 @@ class DomainAllowlistProxy:
 
     def start(self) -> "DomainAllowlistProxy":
         if self._srv is None:
-            self._srv = _AllowlistProxyServer(self.allowed_domains, connect_timeout=self.connect_timeout)
+            self._srv = _AllowlistProxyServer(
+                self.allowed_domains,
+                connect_timeout=self.connect_timeout,
+                unix_socket_path=self._unix_socket_path,
+                audit_callback=self._audit_callback,
+                token_id=self._token_id,
+            )
             self._thread = threading.Thread(target=self._srv.serve_forever, daemon=True)
             self._thread.start()
         return self
@@ -267,6 +380,11 @@ class DomainAllowlistProxy:
             except OSError:
                 pass
             self._srv = None
+        if self._unix_socket_path and os.path.lexists(self._unix_socket_path):
+            try:
+                os.unlink(self._unix_socket_path)
+            except OSError:
+                pass
         if self._thread is not None:
             self._thread.join(timeout=1.0)
             self._thread = None
@@ -449,11 +567,20 @@ def build_os_sandbox_command(
     max_procs: Optional[int] = None,
     max_cpu_s: Optional[int] = None,
     allow_domains: Optional[Sequence[str]] = None,
+    proxy_socket_dir: str | None = None,
     unshare: bool = False,
 ) -> Optional[str]:
     """Wrap an allowed shell command with OS sandboxing (`srt`, `bwrap`, `seatbelt`, `aetheris-gate`)."""
     backend = resolve_sandbox_backend(sandbox_mode, gate_bin=gate_bin)
     if backend is None:
+        return None
+    clean_domains = tuple(str(d).strip() for d in (allow_domains or ()) if str(d).strip())
+    if clean_domains and not proxy_socket_dir and not deny_net:
+        # A domain list forwarded as environment/CLI metadata is not egress enforcement.
+        return None
+    if proxy_socket_dir and (backend != "bwrap" or not deny_net or not clean_domains):
+        return None
+    if proxy_socket_dir and not Path(proxy_socket_dir).is_dir():
         return None
     resolved_gate: Optional[str] = None
     if backend == "aetheris-gate":
@@ -478,6 +605,12 @@ def build_os_sandbox_command(
         if max_cpu_s is not None and int(max_cpu_s) > 0:
             cpu_s = int(max_cpu_s)
             limit_flags.append(f"--cpu={cpu_s}:{cpu_s}")
+        runtime_socket_flags: list[str] = []
+        if proxy_socket_dir:
+            runtime_socket_flags.extend(["--tmpfs", "/run"])
+            var_run = Path("/var/run")
+            if var_run.exists() and not var_run.is_symlink():
+                runtime_socket_flags.extend(["--tmpfs", "/var/run"])
         argv = []
         if limit_flags:
             prlimit_bin = shutil.which("prlimit")
@@ -489,6 +622,7 @@ def build_os_sandbox_command(
             "--ro-bind", "/", "/",
             "--dev", "/dev",
             "--proc", "/proc",
+            *runtime_socket_flags,
             "--tmpfs", "/tmp",
             "--bind", proj, proj,
             "--chdir", proj,
@@ -496,6 +630,11 @@ def build_os_sandbox_command(
             "--unshare-ipc",
             "--unshare-uts",
             *(["--unshare-net"] if deny_net else []),
+            *(
+                ["--ro-bind", str(Path(proxy_socket_dir).resolve()), "/tmp/aetheris-egress"]
+                if proxy_socket_dir
+                else []
+            ),
             "--die-with-parent",
             "--new-session",
             "--", "/bin/sh", "-c", raw_cmd,

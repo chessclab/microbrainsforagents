@@ -258,6 +258,8 @@ def test_compile_sandbox_policy_monotonic_narrowing() -> None:
 def test_build_capability_sandbox_command_and_domain_proxy(monkeypatch) -> None:
     import shutil
 
+    from aetheris_microbrains.core import os_sandbox
+
     monkeypatch.setattr(shutil, "which", lambda cmd: "/usr/local/bin/srt" if cmd == "srt" else None)
     no_shell = _make_root_token(CapabilityCaveat(allow_shell=False, allowed_domains=("api.github.com",)))
     blocked = build_capability_sandbox_command("echo hi", no_shell, sandbox_mode="srt")
@@ -267,9 +269,17 @@ def test_build_capability_sandbox_command_and_domain_proxy(monkeypatch) -> None:
 
     with_shell = _make_root_token(CapabilityCaveat(allow_shell=True, allowed_domains=("api.github.com",)))
     compiled = build_capability_sandbox_command("echo hi", with_shell, sandbox_mode="srt")
+    assert compiled["allowed"] is False
+    assert compiled["reason"] == "domain_egress_unavailable"
+    assert compiled["command"] is None
+
+    monkeypatch.setattr(os_sandbox.sys, "platform", "linux")
+    monkeypatch.setattr(shutil, "which", lambda cmd: "/usr/bin/bwrap" if cmd == "bwrap" else None)
+    compiled = build_capability_sandbox_command("echo hi", with_shell, sandbox_mode="auto")
     assert compiled["allowed"] is True
     assert compiled["command"] is not None
-    assert "srt" in compiled["command"]
+    assert "aetheris_microbrains.core.egress_runtime" in compiled["command"]
+    assert "api.github.com" in compiled["command"]
 
     proxy = create_capability_domain_proxy(with_shell)
     assert proxy is not None

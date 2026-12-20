@@ -294,6 +294,121 @@ def test_hook_fails_closed_on_non_rewrite_host(monkeypatch, tmp_path):
     assert res["sandbox"]["applied"] is False
 
 
+def test_hook_auto_wraps_domain_scoped_shell_with_proxy_runner(monkeypatch, tmp_path):
+    from aetheris_microbrains.core.capability_tokens import (
+        CapabilityCaveat,
+        mint_root_capability,
+    )
+
+    secret = "domain-egress-hook-test-root-secret"
+    monkeypatch.setenv("AETHERIS_CAPABILITY_SECRET", secret)
+    monkeypatch.setenv("AETHERIS_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setattr(os_sandbox.sys, "platform", "linux")
+    monkeypatch.setattr(os_sandbox.shutil, "which", _fake_which({"bwrap", "prlimit"}))
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    token = mint_root_capability(
+        secret,
+        subject="agent:primary",
+        caveat=CapabilityCaveat(allow_shell=True, allowed_domains=("api.example.com",)),
+        now=1_700_000_000.0,
+    )
+
+    result = evaluate_hook_payload(
+        {
+            "tool_name": "Bash",
+            "tool_input": {"command": "echo egress-test"},
+            "cwd": str(workspace),
+            "capability_token": token.to_dict(),
+        },
+        host="claude",
+        log_decisions=False,
+    )
+
+    assert result["decision"] == "allow", result
+    assert result["sandbox"]["required"] is True
+    assert result["sandbox"]["domain_allowlist"] is True
+    command = result["hookSpecificOutput"]["updatedInput"]["command"]
+    assert "aetheris_microbrains.core.egress_runtime" in command
+    assert "api.example.com" in command
+
+    unsupported_host = evaluate_hook_payload(
+        {
+            "tool_name": "Bash",
+            "tool_input": {"command": "echo egress-test"},
+            "cwd": str(workspace),
+            "capability_token": token.to_dict(),
+        },
+        host="hermes",
+        log_decisions=False,
+    )
+    assert unsupported_host["decision"] == "deny"
+    assert unsupported_host["reason_code"] == "sandbox_unsupported_host"
+
+
+def test_hook_returned_domain_egress_command_executes_in_bwrap(monkeypatch, tmp_path):
+    _require_bwrap()
+    from aetheris_microbrains.core.capability_tokens import (
+        CapabilityCaveat,
+        mint_root_capability,
+    )
+
+    secret = "domain-egress-runtime-test-secret"
+    monkeypatch.setenv("AETHERIS_CAPABILITY_SECRET", secret)
+    monkeypatch.setenv("AETHERIS_STATE_DIR", str(tmp_path / "state"))
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    token = mint_root_capability(
+        secret,
+        subject="agent:primary",
+        caveat=CapabilityCaveat(allow_shell=True, allowed_domains=("api.example.com",)),
+        now=1_700_000_000.0,
+    )
+    original_command = "printf hook-egress-ok"
+    result = evaluate_hook_payload(
+        {
+            "tool_name": "Bash",
+            "tool_input": {"command": original_command},
+            "cwd": str(workspace),
+            "capability_token": token.to_dict(),
+        },
+        host="claude",
+        log_decisions=False,
+    )
+
+    assert result["decision"] == "allow", result
+    assert result["sandbox"]["applied"] is True
+    wrapped_command = result["hookSpecificOutput"]["updatedInput"]["command"]
+    assert wrapped_command != original_command
+    assert "aetheris_microbrains.core.egress_runtime" in wrapped_command
+    proc = subprocess.run(
+        shlex.split(wrapped_command),
+        cwd=str(workspace),
+        env=os.environ.copy(),
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == "hook-egress-ok"
+
+
+def test_egress_runner_drops_host_service_socket_environment():
+    from aetheris_microbrains.core.egress_runtime import _strip_secret_environment
+
+    safe = _strip_secret_environment(
+        {
+            "PATH": "/usr/bin",
+            "SSH_AUTH_SOCK": "/tmp/ssh-agent.sock",
+            "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus",
+            "DOCKER_HOST": "unix:///var/run/docker.sock",
+            "AETHERIS_CAPABILITY_TOKEN": "synthetic-token",
+        }
+    )
+    assert safe == {"PATH": "/usr/bin"}
+
+
 def test_sandbox_capabilities_truthful(monkeypatch, tmp_path):
     bwrap_net = sandbox_capabilities("bwrap", deny_net=True, limits_applied=True, platform="linux")
     assert "seccomp" not in bwrap_net
@@ -394,6 +509,170 @@ def test_hook_propagates_deny_net_env_and_cli_over_hypervisor(monkeypatch, tmp_p
     )
     assert hv_res["decision"] == "allow"
     assert "--unshare-net" in hv_res["hookSpecificOutput"]["updatedInput"]["command"]
+
+
+def test_domain_allowlist_proxy_serves_unix_socket_and_audits_denials(tmp_path):
+    if not hasattr(socket, "AF_UNIX"):
+        pytest.skip("Unix-domain sockets are unavailable")
+    events = []
+
+    def audit(event):
+        events.append(event)
+        return True
+
+    socket_path = tmp_path / "p.sock"
+    with os_sandbox.DomainAllowlistProxy(
+        ("allowed.example",),
+        unix_socket_path=str(socket_path),
+        audit_callback=audit,
+        token_id="test-token",
+    ) as _, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+        conn.connect(str(socket_path))
+        conn.sendall(
+            b"CONNECT blocked.example:443 HTTP/1.1\n"
+            b"Host: blocked.example:443\n\n"
+        )
+        response = conn.recv(1024).decode("latin-1")
+
+    assert "403 Forbidden" in response
+    assert events == [
+        {
+            "decision": "deny",
+            "reason_code": "domain_not_allowlisted",
+            "domain": "blocked.example",
+            "port": 443,
+            "token_id": "test-token",
+        }
+    ]
+    assert not socket_path.exists()
+
+
+def test_domain_scoped_subprocess_allows_one_domain_and_blocks_bypass(tmp_path):
+    _require_bwrap()
+    import json
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from typing import Any, cast
+
+    from aetheris_microbrains.core import egress_runtime
+
+    seen_paths = []
+
+    class _OriginHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):
+            seen_paths.append(self.path)
+            body = b"origin-ok"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    origin = ThreadingHTTPServer(("127.0.0.1", 0), _OriginHandler)
+    origin_thread = threading.Thread(target=origin.serve_forever, daemon=True)
+    origin_thread.start()
+    with socket.create_connection(("127.0.0.1", origin.server_port), timeout=2.0) as control:
+        control.sendall(
+            f"GET /positive-control HTTP/1.1\nHost: 127.0.0.1:{origin.server_port}\nConnection: close\n\n".encode()
+        )
+        control_chunks = []
+        while chunk := control.recv(2048):
+            control_chunks.append(chunk)
+        control_response = b"".join(control_chunks)
+    assert b"200 OK" in control_response and b"origin-ok" in control_response
+    seen_paths.clear()
+    original_getaddrinfo = os_sandbox.socket.getaddrinfo
+    original_connect = os_sandbox._connect_pinned_upstream
+    resolve_count = 0
+    connected_pins = []
+    journal_path = tmp_path.parent / f"{tmp_path.name}-egress.jsonl"
+
+    def fake_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
+        nonlocal resolve_count
+        if host == "api.example.com":
+            resolve_count += 1
+            ip = "93.184.216.34" if resolve_count == 1 else "127.0.0.1"
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port))]
+        return original_getaddrinfo(host, port, family, type, proto, flags)
+
+    def fake_connect(host, port, timeout, *, pinned_addrs=None):
+        assert host == "api.example.com"
+        assert pinned_addrs
+        connected_pins.append(pinned_addrs[0][4][0])
+        upstream = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        upstream.settimeout(timeout)
+        upstream.connect(("127.0.0.1", origin.server_port))
+        return upstream
+
+    os_sandbox.socket.getaddrinfo = cast(Any, fake_getaddrinfo)
+    os_sandbox._connect_pinned_upstream = cast(Any, fake_connect)
+    try:
+        result_path = tmp_path / "egress-result.json"
+        child_script = f"""
+import json, socket, urllib.error, urllib.request
+from pathlib import Path
+origin_port = {origin.server_port}
+def request(host):
+    url = f"http://{{host}}:{{origin_port}}/allowed"
+    try:
+        with urllib.request.urlopen(url, timeout=4) as response:
+            return {{"status": response.status, "body": response.read().decode(), "reason": ""}}
+    except urllib.error.HTTPError as error:
+        return {{"status": error.code, "body": error.read().decode(), "reason": error.headers.get("X-Aetheris-Reason", "")}}
+direct = "blocked"
+try:
+    with socket.create_connection(("127.0.0.1", origin_port), timeout=1.0) as conn:
+        conn.sendall(f"GET http://127.0.0.1:{{origin_port}}/direct HTTP/1.1\\r\\nHost: 127.0.0.1:{{origin_port}}\\r\\nConnection: close\\r\\n\\r\\n".encode())
+        direct_response = conn.recv(2048)
+        if b"200 OK" in direct_response and b"origin-ok" in direct_response:
+            direct = "open"
+except OSError:
+    pass
+results = {{
+    "allowed": request("api.example.com"),
+    "blocked": request("evil.example.net"),
+    "rebind": request("api.example.com"),
+    "direct": direct,
+    "run_entries": sorted(path.name for path in Path("/run").iterdir()),
+}}
+Path({str(result_path)!r}).write_text(json.dumps(results), encoding="utf-8")
+"""
+        raw_command = f"{shlex.quote(sys.executable)} -c {shlex.quote(child_script)}"
+        exit_code = egress_runtime.run_domain_scoped_subprocess(
+            raw_command,
+            ("api.example.com",),
+            project_dir=str(tmp_path),
+            token_id="integration-token",
+            journal_path=str(journal_path),
+        )
+
+        assert exit_code == 0
+        result = json.loads(result_path.read_text(encoding="utf-8"))
+        assert result["allowed"] == {"status": 200, "body": "origin-ok", "reason": ""}
+        assert result["blocked"]["status"] == 403
+        assert result["blocked"]["reason"] == "domain_not_allowlisted"
+        assert result["rebind"]["status"] == 403
+        assert result["rebind"]["reason"] == "blocked_resolved_address"
+        assert result["direct"] == "blocked"
+        assert result["run_entries"] == []
+        assert seen_paths == ["/allowed"]
+        assert connected_pins == ["93.184.216.34"]
+
+        events = [json.loads(line) for line in journal_path.read_text(encoding="utf-8").splitlines()]
+        assert any(event.get("decision") == "allow" and event.get("domain") == "api.example.com" for event in events)
+        assert any(event.get("reason_code") == "domain_not_allowlisted" for event in events)
+        assert any(event.get("reason_code") == "blocked_resolved_address" for event in events)
+    finally:
+        os_sandbox.socket.getaddrinfo = original_getaddrinfo
+        os_sandbox._connect_pinned_upstream = original_connect
+        origin.shutdown()
+        origin.server_close()
+        origin_thread.join(timeout=1.0)
+        journal_path.unlink(missing_ok=True)
 
 
 def test_domain_allowlist_proxy_blocks_dns_rebinding_and_pins_ip(monkeypatch):

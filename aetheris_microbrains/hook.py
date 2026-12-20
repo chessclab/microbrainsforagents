@@ -920,6 +920,7 @@ def evaluate_hook_payload(
     has_cap_token = (
         isinstance(payload, dict) and payload.get("capability_token") not in (None, "")
     ) or os.getenv("AETHERIS_CAPABILITY_TOKEN") not in (None, "")
+    cap_policy: Optional[Dict[str, Any]] = None
     if use_hypervisor and not shadow_mode:
         from .core.hypervisor import AgentHypervisor
 
@@ -1012,8 +1013,12 @@ def evaluate_hook_payload(
             verdict["reason_code"] = f"domain_unknown_{dv.get('reason') or 'fail_closed'}"
             verdict["label"] = str(dv.get("reason") or "Unknown domain denied (fail-closed).")
             verdict["layer"] = 1
-    if not use_hypervisor and has_cap_token and not shadow_mode:
-        from .core.capability_enforcer import enforce_capability_for_hook
+    if has_cap_token and not shadow_mode:
+        from .core.capability_enforcer import (
+            compile_sandbox_policy_from_token,
+            enforce_capability_for_hook,
+            extract_capability_token,
+        )
         from .core.capability_tokens import resolve_capability_root_secret
 
         t_raw, r_inp = _extract_tool_and_input(payload if isinstance(payload, dict) else {})
@@ -1041,6 +1046,10 @@ def evaluate_hook_payload(
             verdict["reason_code"] = f"capability_{cap_res['reason']}"
             verdict["label"] = f"Capability token rejected tool execution ({cap_res['reason']})."
             verdict["layer"] = 0
+        elif cap_res.get("enforced") and cap_res.get("allowed"):
+            cap_token = extract_capability_token(payload if isinstance(payload, dict) else {})
+            if cap_token is not None:
+                cap_policy = compile_sandbox_policy_from_token(cap_token)
     if not use_hypervisor and not shadow_mode and not (isinstance(domain_verdict, dict) and domain_verdict.get("matched")):
         from .core.security_hardening import ReplayWindowGuard, verify_action_intent_and_replay
 
@@ -1140,41 +1149,70 @@ def evaluate_hook_payload(
     sandbox_cmd: Optional[str] = None
     sandbox_info: Optional[Dict[str, Any]] = None
     _sb_mode_clean = str(sandbox_wrap or "none").strip().lower()
+    cap_network_policy = isinstance(cap_policy, dict) and cap_policy.get("allowed_domains") is not None
     if (
         dec == "allow"
         and not shadow_mode
         and norm.get("tool") == "execute_shell"
         and norm.get("cmd")
-        and _sb_mode_clean not in {"", "none", "off", "false"}
+        and (
+            _sb_mode_clean not in {"", "none", "off", "false"}
+            or cap_network_policy
+        )
     ):
         from .core.os_sandbox import resolve_sandbox_backend
 
-        deny_net_eff = (
+        explicit_deny_net = (
             (os.getenv("AETHERIS_SANDBOX_DENY_NET") == "1")
             if sandbox_deny_net is None
             else bool(sandbox_deny_net)
         )
+        compiled_cap_policy = cap_policy if isinstance(cap_policy, dict) else {}
+        deny_net_eff = bool(explicit_deny_net or (cap_network_policy and compiled_cap_policy.get("deny_net")))
+        domains = list(compiled_cap_policy.get("allowed_domains") or ()) if cap_network_policy else []
+        use_domain_proxy = bool(domains) and not explicit_deny_net
         req_env = (
             (os.getenv("AETHERIS_SANDBOX_REQUIRED") == "1")
             if sandbox_required is None
             else bool(sandbox_required)
         )
-        required = bool(req_env or _sb_mode_clean != "auto")
-        # Reuse the hypervisor's rewritten command only when deny_net is not
-        # explicitly required; otherwise rebuild so deny_net reaches the backend.
-        sandbox_cmd = (None if deny_net_eff else hv_updated_cmd) or _build_sandbox_wrapped_command(
-            str(norm["cmd"]),
-            sandbox_mode=_sb_mode_clean,
-            project_dir=ctx.get("project_dir"),
-            deny_net=deny_net_eff,
-        )
+        required = bool(req_env or _sb_mode_clean != "auto" or cap_network_policy)
+        effective_mode = _sb_mode_clean
+        if cap_network_policy and effective_mode in {"", "none", "off", "false", "auto"}:
+            effective_mode = "bwrap"
+        if use_domain_proxy and _sb_mode_clean not in {"", "none", "off", "false", "auto", "bwrap"}:
+            sandbox_cmd = None
+        elif use_domain_proxy:
+            from .core.egress_runtime import build_domain_egress_runner_command
+
+            sandbox_cmd = build_domain_egress_runner_command(
+                str(norm["cmd"]),
+                domains,
+                project_dir=ctx.get("project_dir"),
+                token_id=str(compiled_cap_policy.get("token_id") or ""),
+                journal_path=str(ctx.get("journal_path") or "") or None,
+                sandbox_mode=_sb_mode_clean,
+            )
+        else:
+            # Reuse the hypervisor's rewritten command only when the token does
+            # not require network isolation; otherwise rebuild fail-closed.
+            sandbox_cmd = (None if deny_net_eff else hv_updated_cmd) or _build_sandbox_wrapped_command(
+                str(norm["cmd"]),
+                sandbox_mode=effective_mode,
+                project_dir=ctx.get("project_dir"),
+                deny_net=deny_net_eff,
+            )
         rewrite_ok = resolved_host not in _NON_REWRITE_HOSTS
         if required and not sandbox_cmd:
             dec = "deny"
             verdict.update(
                 decision=dec,
-                reason_code="sandbox_unavailable",
-                label="Required OS sandbox backend unavailable; refusing to run unsandboxed",
+                reason_code="domain_egress_backend_unavailable" if use_domain_proxy else "sandbox_unavailable",
+                label=(
+                    "Required domain egress enforcement unavailable; refusing to run unsandboxed"
+                    if use_domain_proxy
+                    else "Required OS sandbox backend unavailable; refusing to run unsandboxed"
+                ),
                 layer=0,
             )
             sandbox_cmd = None
@@ -1192,7 +1230,8 @@ def evaluate_hook_payload(
             "required": required,
             "applied": bool(sandbox_cmd) and rewrite_ok,
             "deny_net": deny_net_eff,
-            "backend": resolve_sandbox_backend(_sb_mode_clean),
+            "backend": "bwrap" if use_domain_proxy else resolve_sandbox_backend(effective_mode),
+            "domain_allowlist": use_domain_proxy,
         }
     if dec == "escalate" and verdict.get("risk_level"):
         reason = _redact_error_text(f"[{verdict['risk_level']}] {verdict['reason_code']}: {verdict['label']}")

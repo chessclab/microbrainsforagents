@@ -108,13 +108,27 @@ def test_minios5_wal_persistence_and_autospawn(tmp_path):
 
 
 def test_minios6_7_8_proc_preempt_hierarchy_ipc_secret_egress_and_sandbox(tmp_path, monkeypatch):
-    from aetheris_microbrains.core.capability_tokens import CapabilityCaveat, attenuate_capability, mint_root_capability
+    from aetheris_microbrains.core.capability_tokens import (
+        CapabilityCaveat,
+        attenuate_capability,
+        mint_root_capability,
+    )
     from aetheris_microbrains.core.microkernel_client import MicrokernelClient
     from aetheris_microbrains.core.os_sandbox import build_os_sandbox_command
-    from aetheris_microbrains.core.resource_governor import QuotaBudget, ResourceGovernor
+    from aetheris_microbrains.core.resource_governor import (
+        QuotaBudget,
+        ResourceGovernor,
+    )
     from aetheris_microbrains.mcp_proxy import StdioMCPDownstreamClient
 
     # Mini-OS 6 + 8 sandbox flags & MCP downstream wrapping
+    assert build_os_sandbox_command(
+        "echo ok",
+        sandbox_mode="aetheris-gate",
+        project_dir=str(tmp_path),
+        gate_bin="/tmp/aetheris-gate",
+        allow_domains=["api.openai.com"],
+    ) is None
     wrapped = build_os_sandbox_command(
         "echo ok",
         sandbox_mode="aetheris-gate",
@@ -122,6 +136,7 @@ def test_minios6_7_8_proc_preempt_hierarchy_ipc_secret_egress_and_sandbox(tmp_pa
         gate_bin="/tmp/aetheris-gate",
         max_mem_mb=128,
         max_cpu_pct=40,
+        deny_net=True,
         allow_domains=["api.openai.com", "github.com"],
         unshare=True,
     )
@@ -349,6 +364,7 @@ def test_wal_tamper_detection_and_cli_vfs_and_kernel_daemon(tmp_path, capsys):
 def test_hypervisor_mcp_proxy_and_hook_minios_wiring(tmp_path, monkeypatch):
     from aetheris_microbrains import hook
     from aetheris_microbrains.core.hypervisor import AgentHypervisor
+    from aetheris_microbrains.core.os_sandbox import SandboxUnavailableError
     from aetheris_microbrains.mcp_proxy import MCPProxyGateway, StdioMCPDownstreamClient
 
     # StdioMCPDownstreamClient forwards --max-cpu-pct and --allow-domain
@@ -363,6 +379,15 @@ def test_hypervisor_mcp_proxy_and_hook_minios_wiring(tmp_path, monkeypatch):
             project_dir=tmp_path,
         )
         eff = mcp_cl.effective_command()
+        unproxied_allowlist = StdioMCPDownstreamClient(
+            ["python", "-c", "print('unsafe')"],
+            sandbox_mode="aetheris-gate",
+            deny_net=False,
+            allow_domains=["api.openai.com"],
+            project_dir=tmp_path,
+        )
+        with pytest.raises(SandboxUnavailableError, match="enforced egress runner"):
+            unproxied_allowlist.effective_command()
     assert "--max-cpu-pct" in eff and "35" in eff
     assert "--allow-domain" in eff and "api.openai.com" in eff
 

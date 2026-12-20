@@ -922,6 +922,7 @@ Verify inside Claude Code that the hook is registered via `/hooks` (or test that
 * **`--auto-approve-escalations` (or `AETHERIS_AUTO_APPROVE_ESCALATIONS=1`):** Auto-approves eligible escalated actions without prompting (off by default on bare/`ci`/`paranoid` Claude skill installs; enabled by `--preset solo-dev`) while still enforcing hard denies and asking on protected-path writes and reads, secrets, IFC taint, and malformed payloads.
 * **`--auto-daemon`:** Auto-spawns the background warm IPC daemon (`hook_daemon.py`) on cold fallback to eliminate Python interpreter startup on subsequent hook calls.
 * **`--sandbox-wrap none|srt|bwrap|seatbelt|landlock|job|aetheris-gate|auto`:** Wraps approved shell commands in OS-level sandbox containment via `core/os_sandbox.py`.
+* **Capability-token domain egress:** A shell token with `allowed_domains` auto-requires the Linux/Bubblewrap egress runner. It isolates the child with `--unshare-net`, masks host `/run` service sockets, exposes the host-side `DomainAllowlistProxy` only through a private Unix socket, and sets proxy variables for convenience; the network namespace, not those variables, blocks direct TCP bypass. DNS answers are validated/pinned by the proxy and proxy decisions are journaled as `egress_proxy_decision`. Unsupported backends or command-rewrite hosts fail closed; this does not claim macOS/Windows enforcement.
 * **Protected Paths Escalation:** Reading sensitive files (`.env`, `.ssh/id_rsa`, `credentials.json`) automatically returns `permissionDecision: "ask"`, while modifications are strictly denied.
 * **Fail-Closed on Exceptions & Import Errors (Non-Shadow):** Unexpected runtime or import errors return exit code `2` with redacted details in `stderr`, preventing unsafe actions from running if the hook fails.
 
@@ -981,7 +982,7 @@ Naively pruning tool schemas per turn destroys LLM prefix-prompt caching (result
 > [!IMPORTANT]
 > **What Microbrains IS and IS NOT:**
 > - **IT IS:** A deterministic, ultra-fast pre-flight linter, polyglot AST/deferred-execution scanner, and policy gate. It runs in `--shadow` or active enforcement mode as a defense-in-depth layer.
-> - **IT IS NOT:** A full container or VM hypervisor—though opt-in OS containment wrappers (`--sandbox-wrap`, `core/os_sandbox.py`, and `aetheris-gate sandbox` via Windows Job Objects, Linux Landlock/`bwrap`, macOS Seatbelt, and `DomainAllowlistProxy`) can wrap allowed commands and restrict egress.
+> - **IT IS NOT:** A full container or VM hypervisor. OS containment wrappers provide backend-specific controls; capability-token domain allowlists are enforced for direct hook shell subprocesses only on Linux/Bubblewrap via a network-isolated egress proxy. Other backends must not be treated as domain-allowlist enforcement.
 > - **IN-BAND DISCLOSURE:** Microbrains cannot prevent an LLM from speaking credentials out loud into chat text if raw secrets already reside in the model's context window. Keep production credentials isolated out-of-band using `core/secret_broker.py` (`$SECRET:<NAME>` handles in `aetheris-mcp-proxy`) or short-lived scoped tokens.
 > - **STATIC ANALYSIS LIMITATIONS:** Shell tokenization and AST parsing operate at static inspection time. Dynamic variable indirection (`X=.env; cat $X`) cannot be fully resolved statically; Microbrains safely **escalates** such patterns, while OS containment bounds runtime effects.
 > - **WHAT STATIC PRE-FLIGHT DOES NOT CATCH:** Runtime-assembled strings split across separate variables or modules, executing pre-existing arbitrary targets via `make` / `npm run` (while **edits** to `Makefile`, `package.json`, `.vscode/tasks.json`, `conftest.py`, `*.pth`, and CI workflows are scanned by `core/deferred_exec_guard.py`), and symlink/TOCTOU filesystem races outside OS sandboxes.
@@ -1074,7 +1075,7 @@ Upgraded `aetheris-mcp-proxy` (`mcp_proxy.py`) with out-of-band secret brokering
 
 ## Policy-as-Code (Cedar and Rego) and OS Containment Sandboxing
 
-Compilers, evaluators, and round-trip exporters for AWS Cedar (`.cedar`) and OPA Rego (`.rego`) policies (`core/policy_as_code.py`, loadable directly via `PolicyConfig.from_file()`), paired with loopback network domain allowlist proxies (`DomainAllowlistProxy`) and platform-native sandbox command builders (`build_os_sandbox_command` in `core/os_sandbox.py` for `srt`, `bwrap`, `seatbelt`, `landlock`, `job`, and `aetheris-gate`).
+Compilers, evaluators, and round-trip exporters for AWS Cedar (`.cedar`) and OPA Rego (`.rego`) policies (`core/policy_as_code.py`, loadable directly via `PolicyConfig.from_file()`), paired with the `DomainAllowlistProxy` and platform-native sandbox command builders (`build_os_sandbox_command` in `core/os_sandbox.py`). End-to-end subprocess domain enforcement currently uses the Linux/Bubblewrap hook runner; proxy environment variables or `--allow-domain` metadata alone are not enforcement.
 
 ---
 

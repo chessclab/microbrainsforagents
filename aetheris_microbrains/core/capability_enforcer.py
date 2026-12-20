@@ -421,16 +421,36 @@ def build_capability_sandbox_command(
             "command": None,
             "policy": policy,
         }
+    domains = policy.get("allowed_domains")
+    if domains:
+        from .egress_runtime import build_domain_egress_runner_command
+
+        wrapped = build_domain_egress_runner_command(
+            raw_cmd,
+            domains,
+            project_dir=project_dir,
+            token_id=str(policy.get("token_id") or ""),
+            sandbox_mode=sandbox_mode,
+        )
+        return {
+            "allowed": wrapped is not None,
+            "reason": "sandbox_compiled" if wrapped is not None else "domain_egress_unavailable",
+            "command": wrapped,
+            "policy": policy,
+        }
+    effective_mode = str(sandbox_mode or "none").strip().lower()
+    if policy["deny_net"] and effective_mode in {"", "none", "off", "false", "auto"}:
+        effective_mode = "bwrap"
     wrapped = build_os_sandbox_command(
         raw_cmd,
-        sandbox_mode=sandbox_mode,
+        sandbox_mode=effective_mode,
         project_dir=project_dir,
         deny_net=bool(policy["deny_net"]),
         strip_secrets=bool(policy["strip_secrets"]),
         gate_bin=gate_bin,
     )
     return {
-        "allowed": True,
+        "allowed": wrapped is not None,
         "reason": "sandbox_compiled" if wrapped is not None else "sandbox_unavailable",
         "command": wrapped,
         "policy": policy,
