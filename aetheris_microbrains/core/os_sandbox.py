@@ -31,6 +31,64 @@ _BLOCKED_LITERAL_HOSTS = frozenset({
 })
 
 
+class _BlockedResolvedAddressError(PermissionError):
+    """Raised when DNS resolves an allowlisted host to a non-public address."""
+
+
+def _is_disallowed_ip(raw_ip: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(str(raw_ip).strip("[]").split("%", 1)[0])
+    except ValueError:
+        return True
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return bool(
+        ip.is_loopback
+        or ip.is_private
+        or ip.is_link_local
+        or ip.is_reserved
+        or ip.is_multicast
+        or ip.is_unspecified
+    )
+
+
+def _resolve_and_pin_public_addrs(
+    host: str, port: int
+) -> Sequence[Tuple[int, int, int, str, Tuple]]:
+    infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    if not infos:
+        raise OSError(f"DNS resolution returned no addresses for {host}")
+    pinned = []
+    for af, socktype, proto, canonname, sockaddr in infos:
+        addr_ip = sockaddr[0]
+        if _is_disallowed_ip(addr_ip):
+            raise _BlockedResolvedAddressError(
+                f"allowlisted host {host!r} resolved to disallowed address {addr_ip!r}"
+            )
+        pinned.append((af, socktype, proto, canonname, sockaddr))
+    return pinned
+
+
+def _connect_pinned_upstream(host: str, port: int, timeout: float) -> socket.socket:
+    """Resolve `host` once, verify all addresses are public, and connect by pinned IP."""
+    pinned = _resolve_and_pin_public_addrs(host, port)
+    last_err: Optional[OSError] = None
+    for af, socktype, proto, _canonname, sockaddr in pinned:
+        sock: Optional[socket.socket] = None
+        try:
+            sock = socket.socket(af, socktype, proto)
+            sock.settimeout(timeout)
+            sock.connect(sockaddr)
+            return sock
+        except OSError as exc:
+            last_err = exc
+            if sock is not None:
+                sock.close()
+    if last_err is not None:
+        raise last_err
+    raise OSError(f"failed to connect to {host}:{port}")
+
+
 def _is_domain_allowlisted(host: str, allowed_domains: Sequence[str]) -> bool:
     clean = str(host or "").strip().lower().rstrip(".")
     if not clean or clean in _BLOCKED_LITERAL_HOSTS or clean.endswith(".local"):
@@ -132,7 +190,22 @@ class _AllowlistProxyHandler(socketserver.StreamRequestHandler):
                 self.wfile.flush()
                 return
 
-            with socket.create_connection((host, port), timeout=server.connect_timeout) as upstream:
+            try:
+                upstream_sock = _connect_pinned_upstream(host, port, server.connect_timeout)
+            except _BlockedResolvedAddressError:
+                body = b"blocked_resolved_address"
+                self.wfile.write(
+                    b"HTTP/1.1 403 Forbidden\r\n"
+                    b"Content-Type: text/plain\r\n"
+                    + f"Content-Length: {len(body)}\r\n".encode("ascii")
+                    + b"X-Aetheris-Reason: blocked_resolved_address\r\n"
+                    b"Connection: close\r\n\r\n"
+                    + body
+                )
+                self.wfile.flush()
+                return
+
+            with upstream_sock as upstream:
                 if method == "CONNECT":
                     self.wfile.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
                     self.wfile.flush()

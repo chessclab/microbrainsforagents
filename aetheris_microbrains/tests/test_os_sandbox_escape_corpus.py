@@ -394,3 +394,90 @@ def test_hook_propagates_deny_net_env_and_cli_over_hypervisor(monkeypatch, tmp_p
     )
     assert hv_res["decision"] == "allow"
     assert "--unshare-net" in hv_res["hookSpecificOutput"]["updatedInput"]["command"]
+
+
+def test_domain_allowlist_proxy_blocks_dns_rebinding_and_pins_ip(monkeypatch):
+    # 1. Direct helper checks for every disallowed IP class
+    for bad_ip in (
+        "127.0.0.1",
+        "::1",
+        "169.254.169.254",
+        "10.0.0.1",
+        "192.168.1.1",
+        "172.16.0.1",
+        "0.0.0.0",
+        "::",
+        "::ffff:127.0.0.1",
+        "::ffff:169.254.169.254",
+        "224.0.0.1",
+        "240.0.0.1",
+        "fe80::1%eth0",
+        "not-an-ip",
+    ):
+        assert os_sandbox._is_disallowed_ip(bad_ip) is True, bad_ip
+    assert os_sandbox._is_disallowed_ip("93.184.216.34") is False
+    assert os_sandbox._is_disallowed_ip("2606:2800:220:1:248:1893:25c8:1946") is False
+
+    # 2. Mixed public + loopback DNS answer must fail closed completely
+    orig_getaddrinfo = socket.getaddrinfo
+
+    def _fake_mixed_getaddrinfo(host, port, type=0):
+        return [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port)),
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port)),
+        ]
+
+    monkeypatch.setattr(os_sandbox.socket, "getaddrinfo", _fake_mixed_getaddrinfo)
+    with pytest.raises(os_sandbox._BlockedResolvedAddressError):
+        os_sandbox._resolve_and_pin_public_addrs("allowed.example", 443)
+
+    # 3. End-to-end proxy rejects allowlisted domain resolving to loopback/metadata/mapped-v6
+    for evil_ip, af in (
+        ("127.0.0.1", socket.AF_INET),
+        ("169.254.169.254", socket.AF_INET),
+        ("::1", socket.AF_INET6),
+        ("::ffff:127.0.0.1", socket.AF_INET6),
+    ):
+        def _fake_evil(host, port, family=0, type=0, proto=0, flags=0, _ip=evil_ip, _af=af):
+            if host == "allowed.example":
+                sa = (_ip, port) if _af == socket.AF_INET else (_ip, port, 0, 0)
+                return [(_af, socket.SOCK_STREAM, 6, "", sa)]
+            return orig_getaddrinfo(host, port, family, type, proto, flags)
+
+        monkeypatch.setattr(os_sandbox.socket, "getaddrinfo", _fake_evil)
+        with os_sandbox.DomainAllowlistProxy(("allowed.example",)) as proxy:
+            with socket.create_connection(("127.0.0.1", proxy.port), timeout=2.0) as conn:
+                conn.sendall(
+                    b"CONNECT allowed.example:443 HTTP/1.1\r\nHost: allowed.example:443\r\n\r\n"
+                )
+                resp = conn.recv(1024).decode("latin-1")
+            assert "403 Forbidden" in resp, f"{evil_ip}: {resp!r}"
+            assert "blocked_resolved_address" in resp, f"{evil_ip}: {resp!r}"
+
+    # 4. Valid public resolution connects strictly by the pinned IP sockaddr
+    calls = []
+
+    def _fake_public(host, port, type=0):
+        calls.append(("getaddrinfo", host, port))
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+
+    class _FakeSocket:
+        def __init__(self, af, socktype, proto):
+            self.af = af
+
+        def settimeout(self, timeout):
+            pass
+
+        def connect(self, sockaddr):
+            calls.append(("connect", sockaddr))
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(os_sandbox.socket, "getaddrinfo", _fake_public)
+    monkeypatch.setattr(os_sandbox.socket, "socket", _FakeSocket)
+    os_sandbox._connect_pinned_upstream("allowed.example", 443, 2.0)
+    assert calls == [
+        ("getaddrinfo", "allowed.example", 443),
+        ("connect", ("93.184.216.34", 443)),
+    ]
